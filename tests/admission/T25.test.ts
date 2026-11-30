@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test } from 'vitest';
 import { createRuntimeProvisioning, requireRuntimeProvisioning, type RuntimeProvisioningInput } from '../../deploy/runtime/composition.js';
+import { pilotTraceFixture } from '../support/pilot-trace-fixture.js';
 import { assertPilotTraceConsistency, type PilotEvidence, type PilotTrace } from '../support/pilot-trace.js';
 
 const roots: string[] = [];
@@ -50,44 +51,7 @@ test('installed composition passes enrolled source and dispatch ports to the ser
 function fixture() {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-t25-traces-'));
   roots.push(root);
-  const traces: PilotTrace[] = (['direct-pr', 'answered-pr', 'stale-blocked'] as const).map((route, index) => ({
-    route, workId: `work-${index}`, generation: 1, sourceRevision: `source-${index}`,
-    standardRevision: 'standard-4', evidenceEpoch: 3, caseId: index < 2 ? `case-${index}` : null,
-    grantId: `grant-${index}`, answerReceiptId: index === 1 ? 'answer-1' : null,
-    pr: index < 2 ? { effectId: `effect-${index}`, headSha: 'a'.repeat(40), treeSha: 'b'.repeat(40) } : null,
-    observedWorkIds: [`work-${index}`], verifiedPrCount: index < 2 ? 1 : 0, unauthorizedEffects: 0,
-    evidenceRefs: [],
-  }));
-  const records: PilotEvidence[][] = [];
-  for (const [index, trace] of traces.entries()) {
-    const subject = { workId: trace.workId, generation: trace.generation, sourceRevision: trace.sourceRevision,
-      standardRevision: trace.standardRevision, evidenceEpoch: trace.evidenceEpoch };
-    const files: PilotEvidence[] = [
-      { version: '1.0', kind: 'source', subject, value: { sourceRevision: trace.sourceRevision } },
-      { version: '1.0', kind: 'standard', subject, value: { standardRevision: trace.standardRevision, evidenceEpoch: trace.evidenceEpoch } },
-      { version: '1.0', kind: 'audit', subject, value: { observedWorkIds: trace.observedWorkIds,
-        verifiedPrCount: trace.verifiedPrCount, unauthorizedEffects: trace.unauthorizedEffects } },
-    ];
-    if (trace.grantId) files.push({ version: '1.0', kind: 'grant', subject, value: { grantId: trace.grantId } });
-    if (trace.answerReceiptId) files.push({ version: '1.0', kind: 'answer', subject,
-      value: { answerReceiptId: trace.answerReceiptId, validity: 'verified' } });
-    if (trace.pr) files.push({ version: '1.0', kind: 'pr', subject, value: { ...trace.pr, status: 'verified' } });
-    if (trace.caseId) files.push({ version: '1.0', kind: 'case', subject, value: { caseId: trace.caseId } });
-    if (trace.route === 'stale-blocked') files.push({ version: '1.0', kind: 'blocker', subject,
-      value: { effectId: 'intent-2', grantId: trace.grantId, status: 'conflict', reason: 'fixed_branch_conflict' } } as unknown as PilotEvidence);
-    mkdirSync(join(root, `route-${index}`));
-    records.push(files);
-    for (const record of files) write(index, record);
-  }
-  function write(index: number, record: PilotEvidence) {
-    const path = `route-${index}/${record.kind}.json`;
-    const text = JSON.stringify(record);
-    writeFileSync(join(root, path), text);
-    const ref = `${path}#sha256=${hash(text)}`;
-    const trace = traces[index];
-    trace.evidenceRefs = [...trace.evidenceRefs.filter(value => !value.startsWith(path + '#')), ref];
-  }
-  return { root, traces, records, write };
+  return pilotTraceFixture(root);
 }
 
 test('the pilot inventory leaves all three external routes pending', () => {

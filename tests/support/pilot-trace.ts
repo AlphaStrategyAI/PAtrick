@@ -92,7 +92,7 @@ function validateTraces(traces: readonly PilotTrace[]) {
   }
 }
 
-function readEvidence(root: string, reference: string): unknown {
+function readEvidence(root: string, reference: string): { path: string; bytes: Buffer; value: unknown } {
   const match = refPattern.exec(reference);
   if (!match || match[1].split('/').some(part => !part || part.startsWith('.'))) evidenceError();
   const parts = match[1].split('/');
@@ -120,11 +120,12 @@ function readEvidence(root: string, reference: string): unknown {
       || named.size !== before.size || after.mtimeMs !== before.mtimeMs || named.mtimeMs !== before.mtimeMs
       || after.ctimeMs !== before.ctimeMs || named.ctimeMs !== before.ctimeMs
       || createHash('sha256').update(bytes.subarray(0, size)).digest('hex') !== match[2]) evidenceError();
-    return JSON.parse(bytes.subarray(0, size).toString('utf8'));
+    const content = bytes.subarray(0, size);
+    return { path: match[1], bytes: content, value: JSON.parse(content.toString('utf8')) };
   } finally { closeSync(fd); }
 }
 
-function validateEvidence(trace: PilotTrace, root: string, references: Set<string>, effects: Set<string>) {
+function validateEvidence(trace: PilotTrace, root: string, files: Map<string, Buffer>, effects: Set<string>) {
   const subject = { workId: trace.workId, generation: trace.generation, sourceRevision: trace.sourceRevision,
     standardRevision: trace.standardRevision, evidenceEpoch: trace.evidenceEpoch };
   const expected: Record<string, unknown> = {
@@ -140,9 +141,9 @@ function validateEvidence(trace: PilotTrace, root: string, references: Set<strin
   let blockedByAnswer = false;
   let blockedByEffect = false;
   for (const reference of trace.evidenceRefs) {
-    if (references.has(reference)) evidenceError();
-    references.add(reference);
-    const record = readEvidence(root, reference);
+    const { path, bytes, value: record } = readEvidence(root, reference);
+    if (files.has(path)) evidenceError();
+    files.set(path, bytes);
     if (!exactRecord(record, ['version', 'kind', 'subject', 'value']) || record.version !== '1.0'
       || typeof record.kind !== 'string' || seen.has(record.kind) || !isDeepStrictEqual(record.subject, subject)) evidenceError();
     if (record.kind === 'blocker') {
@@ -180,16 +181,21 @@ function validateEvidence(trace: PilotTrace, root: string, references: Set<strin
  * establish their origin, authorized scope, and connection to actual provider receipts.
  * A digest and consistent claims do not establish that an external action occurred.
  */
-export function assertPilotTraceConsistency(traces: readonly PilotTrace[], evidenceRoot: string): {
-  status: 'consistent'; provenance: 'not_assessed';
-} {
+export function readPilotTraceRecords(traces: readonly PilotTrace[], evidenceRoot: string): Map<string, Buffer> {
   validateTraces(traces);
   try {
     if (!isAbsolute(evidenceRoot) || resolve(evidenceRoot) !== evidenceRoot || realpathSync(evidenceRoot) !== evidenceRoot
       || !lstatSync(evidenceRoot).isDirectory()) evidenceError();
-    const refs = new Set<string>();
+    const files = new Map<string, Buffer>();
     const effects = new Set(traces.flatMap(trace => trace.pr ? [trace.pr.effectId] : []));
-    for (const trace of traces) validateEvidence(trace, evidenceRoot, refs, effects);
+    for (const trace of traces) validateEvidence(trace, evidenceRoot, files, effects);
+    return files;
   } catch { evidenceError(); }
+}
+
+export function assertPilotTraceConsistency(traces: readonly PilotTrace[], evidenceRoot: string): {
+  status: 'consistent'; provenance: 'not_assessed';
+} {
+  readPilotTraceRecords(traces, evidenceRoot);
   return { status: 'consistent', provenance: 'not_assessed' };
 }

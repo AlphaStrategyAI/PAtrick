@@ -232,11 +232,9 @@ export const releaseEvidencePlan = {
       { id: 'directory-block-browser', command: playwright('tests/e2e/T25-directory-block.config.ts'), kind: 'browser' },
       {
         id: 'provider-backed-work-routes',
-        command: 'node scripts/check-pilot-traces.mjs "$PATRICK_T25_REVIEWED_TRACES"',
         kind: 'admission',
-        pendingBy: { type: 'env-absent', name: 'PATRICK_T25_REVIEWED_TRACES' },
-        skipWhenPending: true,
-        pendingReason: '三条真实工作路线（直接交付、答后续办、过期或冲突拦截）还没有提供者侧的真实观察，试点清单保持 pending。',
+        providerPilotAcceptance: true,
+        pendingReason: '缺少绑定本次候选双架构包摘要的已审核提供者回执。三条真实路线须分别保留直接交付、答后续办及过期或冲突拦截的读回。',
       },
     ],
   },

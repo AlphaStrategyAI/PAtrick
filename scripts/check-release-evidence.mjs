@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { admitReadRoot, readRegularFile, RELEASE_LIMITS, sha256, validatePaths } from '../deploy/lib/release.mjs';
+import { providerPilotEvidenceFile, verifyReviewedPilotTraces } from './check-pilot-traces.mjs';
 import { releaseEvidencePlan } from './release-evidence-plan.mjs';
 import { installedHostEvidenceFile, verifyInstalledHostEvidence } from './verify-installed-host-evidence.mjs';
 import { readDarwinAcceptancePins } from './verify-signed-darwin-assets.mjs';
@@ -12,7 +13,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-export async function checkReleaseEvidence(root, { commit, hostAcceptance } = {}) {
+export async function checkReleaseEvidence(root, { commit, hostAcceptance, providerPilotAcceptance } = {}) {
   const strict = commit !== undefined;
   let admission;
   if (strict) {
@@ -111,6 +112,17 @@ export async function checkReleaseEvidence(root, { commit, hostAcceptance } = {}
               incomplete.push(`${label}: ${error.message}`);
             }
           }
+        } else if (entry?.providerPilotAcceptance) {
+          if (!providerPilotAcceptance) incomplete.push(`${label}: provider-pilot receipt pin missing`);
+          else if (scenario.evidenceFile !== providerPilotEvidenceFile) {
+            incomplete.push(`${label}: evidence file is not the reviewed provider-pilot receipt`);
+          } else {
+            try {
+              await verifyReviewedPilotTraces(join(root, scenario.evidenceFile), { ...providerPilotAcceptance, commit });
+            } catch (error) {
+              incomplete.push(`${label}: ${error.message}`);
+            }
+          }
         } else if (entry && !entry.command) {
           incomplete.push(`${label}: target acceptance validator unavailable`);
         }
@@ -144,12 +156,14 @@ if (import.meta.main) {
       (options.length !== 0 && !(strict && options.length === 2 && options[0] === '--darwin-pins' &&
         options[1] && !options[1].startsWith('-')))) fail(usage);
     let hostAcceptance;
+    let providerPilotAcceptance;
     if (options.length) {
       const approved = await readDarwinAcceptancePins(options[1]);
       if (approved.source.commit !== commit) fail('Darwin pins candidate commit mismatch');
       hostAcceptance = approved.hostAcceptance;
+      providerPilotAcceptance = approved.providerPilotAcceptance;
     }
-    const checked = await checkReleaseEvidence(root, { commit, hostAcceptance });
+    const checked = await checkReleaseEvidence(root, { commit, hostAcceptance, providerPilotAcceptance });
     console.log(`checked ${checked} scenario(s)${strict ? ` for candidate commit ${commit}` : ''}`);
   } catch (error) {
     console.error(error.message);

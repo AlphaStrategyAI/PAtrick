@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { admitReadRoot, readRegularFile, RELEASE_LIMITS } from '../deploy/lib/release.mjs';
+import { providerPilotEvidenceFile, verifyReviewedPilotTraces } from './check-pilot-traces.mjs';
 import { productCoverage, releaseEvidencePlan } from './release-evidence-plan.mjs';
 import { installedHostEvidenceFile, verifyInstalledHostEvidence } from './verify-installed-host-evidence.mjs';
 import { readDarwinAcceptancePins } from './verify-signed-darwin-assets.mjs';
@@ -114,30 +115,37 @@ function parseArguments(argv) {
   });
   const [release] = positionals;
   const { 'darwin-pins': darwinPins, 'installed-host-evidence': installedHostEvidence } = values;
-  if (positionals.length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(release) ||
-    ((darwinPins !== undefined || installedHostEvidence !== undefined) && !(darwinPins && installedHostEvidence))) {
+  if (positionals.length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(release) || darwinPins === '' ||
+    (installedHostEvidence !== undefined && !(darwinPins && installedHostEvidence))) {
     throw new Error('usage: node scripts/collect-release-evidence.mjs <release-id> [--only T00,T01] ' +
-      '[--darwin-pins <file> --installed-host-evidence <dir>]');
+      '[--darwin-pins <file> [--installed-host-evidence <dir>]]');
   }
   const only = (values.only ?? '').split(',').map(value => value.trim()).filter(Boolean);
   return { release, only, darwinPins, installedHostEvidence };
 }
 
-async function readReviewedInstalledHost({ darwinPins, installedHostEvidence }, commit) {
-  if (!darwinPins) return;
-  const approved = await readDarwinAcceptancePins(darwinPins);
-  if (approved.source.commit !== commit) throw new Error('Darwin pins candidate commit mismatch');
-  if (!approved.hostAcceptance) throw new Error('installed-host receipt pin missing');
+async function readReviewedInstalledHost(installedHostEvidence, hostAcceptance, commit) {
+  if (!installedHostEvidence) return;
+  if (!hostAcceptance) throw new Error('installed-host receipt pin missing');
   const directory = resolve(installedHostEvidence);
   const admission = admitReadRoot(directory, { allowAncestorEntriesChange: true });
   return verifyInstalledHostEvidence(path => readRegularFile(join(directory, path), RELEASE_LIMITS.artifactBytes, admission),
-    { ...approved.hostAcceptance, commit });
+    { ...hostAcceptance, commit });
 }
 
 const options = parseArguments(process.argv.slice(2));
 const evidenceRoot = join(root, 'release-evidence', options.release);
 const versions = versionContext();
-const installedHost = await readReviewedInstalledHost(options, versions.code);
+const tasks = Object.keys(releaseEvidencePlan)
+  .filter((task) => options.only.length === 0 || options.only.includes(task))
+  .sort();
+const approved = options.darwinPins ? await readDarwinAcceptancePins(options.darwinPins) : undefined;
+if (approved && approved.source.commit !== versions.code) throw new Error('Darwin pins candidate commit mismatch');
+const installedHost = await readReviewedInstalledHost(options.installedHostEvidence, approved?.hostAcceptance, versions.code);
+const pilotTracePath = process.env.PATRICK_T25_REVIEWED_TRACES;
+const providerPilot = tasks.includes('T25') && pilotTracePath && approved?.providerPilotAcceptance
+  ? await verifyReviewedPilotTraces(pilotTracePath, { ...approved.providerPilotAcceptance, commit: versions.code })
+  : undefined;
 const commandEnvironment = {
   ...process.env,
   PATRICK_EVIDENCE_COMMIT: versions.code,
@@ -147,9 +155,6 @@ const commandEnvironment = {
 // overridden working tree, so the report is staged outside the repository and
 // only moved into place once every command has run.
 const stagingRoot = mkdtempSync(join(tmpdir(), `patrick-release-evidence-${options.release}-`));
-const tasks = Object.keys(releaseEvidencePlan)
-  .filter((task) => options.only.length === 0 || options.only.includes(task))
-  .sort();
 
 mkdirSync(join(stagingRoot, 'tasks'), { recursive: true });
 
@@ -162,6 +167,9 @@ function writeEvidence(path, bytes) {
 if (installedHost && tasks.some(task => releaseEvidencePlan[task].scenarios.some(scenario => scenario.installedHostAcceptance))) {
   for (const [path, bytes] of installedHost.files) writeEvidence(path, bytes);
 }
+if (providerPilot) {
+  for (const [path, bytes] of providerPilot) writeEvidence(path, bytes);
+}
 
 const summary = { scenarios: 0, passed: 0, failed: 0, blocked: 0, pending: 0 };
 const collectedTasks = [];
@@ -172,27 +180,30 @@ for (const task of tasks) {
   for (const scenario of entry.scenarios) {
     process.stdout.write(`${task}/${scenario.id} … `);
     const hostReceipt = scenario.installedHostAcceptance && installedHost?.files.get(installedHostEvidenceFile);
-    const missingCommand = !scenario.command && !hostReceipt;
-    const blocked = missingCommand || evaluatePrecondition(scenario.blockedBy);
-    const pending = !blocked && evaluatePrecondition(scenario.pendingBy);
+    const pilotReceipt = scenario.providerPilotAcceptance && providerPilot?.get(providerPilotEvidenceFile);
+    const receipt = hostReceipt || pilotReceipt;
+    const missingCommand = !scenario.command && !receipt;
+    const blocked = (missingCommand && !scenario.providerPilotAcceptance) || evaluatePrecondition(scenario.blockedBy);
+    const pending = !blocked && (missingCommand || evaluatePrecondition(scenario.pendingBy));
     const skip = missingCommand || (blocked && scenario.skipWhenBlocked) || (pending && scenario.skipWhenPending);
     const blockedReason = scenario.blockedReason ?? 'prerequisite missing';
     const pendingReason = scenario.pendingReason ?? 'observation not supplied';
     let run;
     if (skip) run = { exitCode: -1, output: blocked ? blockedReason : pendingReason, durationMs: 0 };
-    else if (hostReceipt) run = { exitCode: 0, output: hostReceipt, durationMs: 0 };
+    else if (receipt) run = { exitCode: 0, output: receipt, durationMs: 0 };
     else run = runCommand(scenario.command, commandEnvironment);
     const failed = !skip && run.exitCode !== 0;
     const status = failed ? 'failed' : blocked ? 'blocked' : pending ? 'pending' : 'passed';
     summary.scenarios += 1;
     summary[status] += 1;
 
-    const evidenceFile = hostReceipt ? installedHostEvidenceFile : join('evidence', task, `${scenario.id}.log`);
-    if (!hostReceipt) writeEvidence(evidenceFile, run.output);
+    const evidenceFile = hostReceipt ? installedHostEvidenceFile : pilotReceipt ? providerPilotEvidenceFile
+      : join('evidence', task, `${scenario.id}.log`);
+    if (!receipt) writeEvidence(evidenceFile, run.output);
 
     const record = {
       id: scenario.id,
-      command: scenario.command || (hostReceipt ? 'verifyInstalledHostEvidence' : 'unavailable'),
+      command: scenario.command ?? (hostReceipt ? 'verifyInstalledHostEvidence' : pilotReceipt ? 'verifyReviewedPilotTraces' : 'unavailable'),
       kind: scenario.kind,
       exitCode: run.exitCode,
       status,

@@ -31,6 +31,7 @@ import { createConsultationApi } from '../../packages/domain/src/consultations.j
 import { hubRules, PINNED_HUB_COMMIT } from '../../packages/integrations/autoloop/client.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
 import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
+import { providerPilotEvidenceFixture } from '../support/pilot-trace-fixture.js';
 
 const lowSpace = vi.hoisted(() => ({ path: '' }));
 const nodeAncestorChange = vi.hoisted(() => ({ path: '', reads: 0 }));
@@ -3933,7 +3934,9 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     const evidenceRoot = join(dir, 'release-evidence');
     await mkdir(join(evidenceRoot, 'tasks'), { recursive: true });
     const { releaseEvidencePlan } = createRequire(import.meta.url)('../../scripts/release-evidence-plan.mjs') as {
-      releaseEvidencePlan: Record<string, { scenarios: { id: string; command?: string; installedHostAcceptance?: boolean }[] }>;
+      releaseEvidencePlan: Record<string, { scenarios: {
+        id: string; command?: string; installedHostAcceptance?: boolean; providerPilotAcceptance?: boolean;
+      }[] }>;
     };
     const commit = arm64.expected.source.commit;
     const version = arm64.expected.version;
@@ -3947,16 +3950,23 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     const host = installedHostEvidenceFixture(evidenceRoot, {
       sourceCommit: commit, packageSha256: observed.packageSha256, manifestSha256: observed.manifestSha256,
     });
+    const providerPilot = providerPilotEvidenceFixture(evidenceRoot, {
+      sourceCommit: commit, packages: { arm64: observed.packageSha256, x64: x64.expected.packageSha256 },
+    });
+    const routeEvidence = providerPilot.save();
     async function writeReviewedReports(manifestSha256: string) {
       host.receipt.candidate.manifestSha256 = manifestSha256;
       const hostEvidence = host.save();
-      await writeFile(pinFile, JSON.stringify({ ...pins, installedHostAcceptanceSha256: hostEvidence.evidenceSha256 }));
+      await writeFile(pinFile, JSON.stringify({ ...pins, installedHostAcceptanceSha256: hostEvidence.evidenceSha256,
+        providerPilotAcceptanceSha256: routeEvidence.evidenceSha256 }));
       for (const [task, { scenarios }] of Object.entries(releaseEvidencePlan)) {
         await writeFile(join(evidenceRoot, 'tasks', task + '.json'), JSON.stringify({
           task,
-          scenarios: scenarios.map(({ id, command, installedHostAcceptance }) => ({
-            id, command: command ?? 'verifyInstalledHostEvidence', versions, status: 'passed', exitCode: 0,
-            ...(installedHostAcceptance ? hostEvidence : { evidenceFile: 'testimony.log', evidenceSha256: sha256(testimony) }),
+          scenarios: scenarios.map(({ id, command, installedHostAcceptance, providerPilotAcceptance }) => ({
+            id, command: command ?? (installedHostAcceptance ? 'verifyInstalledHostEvidence' : 'verifyReviewedPilotTraces'),
+            versions, status: 'passed', exitCode: 0,
+            ...(installedHostAcceptance ? hostEvidence : providerPilotAcceptance ? routeEvidence
+              : { evidenceFile: 'testimony.log', evidenceSha256: sha256(testimony) }),
           })),
         }));
       }
@@ -3966,9 +3976,11 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     await mkdir(scripts);
     await symlink(join(root, 'deploy'), join(dir, 'deploy'));
     for (const file of ['publish-signed-darwin-assets.mjs', 'verify-signed-darwin-assets.mjs',
-      'check-release-evidence.mjs', 'release-evidence-plan.mjs', 'verify-installed-host-evidence.mjs']) {
+      'check-release-evidence.mjs', 'release-evidence-plan.mjs', 'verify-installed-host-evidence.mjs', 'check-pilot-traces.mjs']) {
       await cp(join(root, 'scripts', file), join(scripts, file));
     }
+    await mkdir(join(dir, 'tests', 'support'), { recursive: true });
+    await cp(join(root, 'tests', 'support', 'pilot-trace.ts'), join(dir, 'tests', 'support', 'pilot-trace.ts'));
     const script = join(scripts, 'publish-signed-darwin-assets.mjs');
     const { promoteDarwinRelease } = await import(script) as {
       promoteDarwinRelease(options: { repo: string; pinFile: string; artifactRoot: string },
@@ -4023,6 +4035,13 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     expect(calls).toEqual([]);
 
     await writeReviewedReports(observed.manifestSha256);
+    const providerReadback = join(providerPilot.directory, 'route-0', 'pr.json');
+    const originalReadback = await readFile(providerReadback);
+    await writeFile(providerReadback, '{}');
+    await expect(promote()).rejects.toThrow(/T25\/provider-backed-work-routes: PILOT_EVIDENCE_INVALID/);
+    expect(calls).toEqual([]);
+    await writeFile(providerReadback, originalReadback);
+
     await writeFile(manifest, JSON.stringify({ tasks: expectedTasks.filter(task => task !== 'T25'), versions }));
     await expect(promote()).rejects.toThrow(/missing release task T25/);
     expect(calls).toEqual([]);

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { admitReadRoot } from '../../deploy/lib/release.mjs';
 import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
+import { providerPilotEvidenceFixture } from '../support/pilot-trace-fixture.js';
 
 const script = new URL('../../scripts/summarize-pilot.mjs', import.meta.url);
 const scope = { workScopeId: 'pilot-work-scope', standardDomainId: 'pilot-standard-domain' };
@@ -31,7 +32,12 @@ describe('T26 release evidence coverage', () => {
     ['T27', 'production-service-identity-round-trip'],
   ] as const;
   type Scenario = { id: string; status: string; versions: typeof versions; evidenceFile: string; evidenceSha256: string };
+  type Evidence = Pick<Scenario, 'evidenceFile' | 'evidenceSha256'>;
   const digest = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
+  const packageDigests = { arm64: 'b'.repeat(64), x64: 'd'.repeat(64) };
+  const providerScenarioId = 'provider-backed-work-routes';
+  const providerScenario = (report: Scenario[]) => report.find(row => row.id === providerScenarioId)!;
+  const reviewedPilot = (directory: string) => providerPilotEvidenceFixture(directory, { sourceCommit: commit, packages: { ...packageDigests } });
 
   function coverage(mutate?: (manifest: { tasks: string[]; versions: { code: string; node: string } },
     reports: Record<string, Scenario[]>, directory: string) => string[] | void) {
@@ -65,9 +71,9 @@ describe('T26 release evidence coverage', () => {
 
   function reviewedHost(directory: string) {
     const host = installedHostEvidenceFixture(directory,
-      { sourceCommit: commit, packageSha256: 'b'.repeat(64), manifestSha256: 'c'.repeat(64) });
+      { sourceCommit: commit, packageSha256: packageDigests.arm64, manifestSha256: 'c'.repeat(64) });
     const pinsPath = join(directory, '..', 'trusted-pins.json');
-    function approve(reports?: Record<string, Scenario[]>, packageSha256 = 'b'.repeat(64)) {
+    function approve(reports?: Record<string, Scenario[]>, packageSha256 = packageDigests.arm64, pilot?: Evidence) {
       const { evidenceFile, evidenceSha256 } = host.save();
       const asset = (arch: string, sha256: string) => ({
         expected: { profile: 'deployment-complete', target: { os: 'darwin', arch }, version: '0.0.0',
@@ -75,21 +81,54 @@ describe('T26 release evidence coverage', () => {
         policy: {},
       });
       writeFileSync(pinsPath, JSON.stringify({
-        arm64: asset('arm64', packageSha256), x64: asset('x64', 'd'.repeat(64)), installedHostAcceptanceSha256: evidenceSha256,
+        arm64: asset('arm64', packageSha256), x64: asset('x64', packageDigests.x64), installedHostAcceptanceSha256: evidenceSha256,
+        ...(pilot && { providerPilotAcceptanceSha256: pilot.evidenceSha256 }),
       }));
       if (reports) {
         for (const [task, id] of installedHostScenarios) {
           Object.assign(reports[task].find(row => row.id === id)!, { evidenceFile, evidenceSha256 });
         }
+        if (pilot) Object.assign(providerScenario(reports.T25), pilot);
       }
       return ['--darwin-pins', pinsPath];
     }
     return { ...host, approve };
   }
 
-  it('accepts installed-host observations reviewed against the exact signed candidate', () => {
-    const { release } = coverage((_manifest, reports, directory) => reviewedHost(directory).approve(reports));
+  it('accepts installed-host and provider observations reviewed against the exact signed candidate', () => {
+    const { release } = coverage((_manifest, reports, directory) =>
+      reviewedHost(directory).approve(reports, undefined, reviewedPilot(directory).save()));
     expect(release.status, release.stderr).toBe(0);
+  });
+
+  it('rejects a provider route marked passed with only an unreviewed log', () => {
+    const { inventory, release } = coverage((_manifest, reports, directory) => reviewedHost(directory).approve(reports));
+    expect(inventory.status, inventory.stderr).toBe(0);
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain('T25/provider-backed-work-routes: provider-pilot receipt pin missing');
+  });
+
+  it('rejects provider routes from a different signed pair even when their receipt was pinned', () => {
+    const { release } = coverage((_manifest, reports, directory) => {
+      const pilot = reviewedPilot(directory);
+      pilot.receipt.candidate.packages.x64 = 'e'.repeat(64);
+      return reviewedHost(directory).approve(reports, undefined, pilot.save());
+    });
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain('T25/provider-backed-work-routes: provider-pilot candidate mismatch');
+  });
+
+  it('rejects a rewritten provider receipt even when its scenario hash is updated', () => {
+    const { release } = coverage((_manifest, reports, directory) => {
+      const pilot = reviewedPilot(directory);
+      const options = reviewedHost(directory).approve(reports, undefined, pilot.save());
+      const altered = JSON.stringify(pilot.receipt) + '\n';
+      writeFileSync(join(directory, pilot.evidenceFile), altered);
+      providerScenario(reports.T25).evidenceSha256 = digest(altered);
+      return options;
+    });
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain('T25/provider-backed-work-routes: provider-pilot receipt differs from reviewed digest');
   });
 
   it('rejects a promotion report claiming target acceptance without a reviewed receipt pin', () => {
@@ -187,19 +226,21 @@ describe('T26 release evidence coverage', () => {
         delete process.env.PATRICK_DARWIN_RELEASE_RUN;
         process.env.PATRICK_T21_REGISTERED_DEVICE_ID = 'other-device';
         process.env.PATRICK_T21_LIVE_EVIDENCE = 'unused-fixture.json';
-        process.argv = ['node', 'collector', 'local', '--only', 'T21,T22,T23,T27', ...process.argv.slice(1)];
+        process.env.PATRICK_T25_REVIEWED_TRACES = './reviewed-bundle/evidence/provider-pilot/receipt.json';
+        process.argv = ['node', 'collector', 'local', '--only', 'T21,T22,T23,T25,T27', ...process.argv.slice(1)];
         await import('./scripts/collect-release-evidence.mjs');
       `, '--', ...args], { cwd: temporary, encoding: 'utf8' });
     }
     try {
-      for (const directory of ['scripts', 'tests', 'fixtures', 'packages/storage/migrations']) {
+      for (const directory of ['scripts', 'tests/support', 'fixtures', 'packages/storage/migrations']) {
         mkdirSync(join(temporary, directory), { recursive: true });
       }
       symlinkSync(fileURLToPath(new URL('../../deploy', import.meta.url)), join(temporary, 'deploy'), 'dir');
-      for (const file of ['collect-release-evidence.mjs', 'release-evidence-plan.mjs',
+      for (const file of ['collect-release-evidence.mjs', 'release-evidence-plan.mjs', 'check-pilot-traces.mjs',
         'verify-signed-darwin-assets.mjs', 'verify-installed-host-evidence.mjs']) {
         copyFileSync(new URL(`../../scripts/${file}`, import.meta.url), join(temporary, 'scripts', file));
       }
+      copyFileSync(new URL('../support/pilot-trace.ts', import.meta.url), join(temporary, 'tests/support/pilot-trace.ts'));
       for (const file of ['design-inputs.lock.json', 'upstream.lock.json', 'package-lock.json',
         'packages/storage/migrations/manifest.json']) {
         writeFileSync(join(temporary, file), '[]');
@@ -255,6 +296,37 @@ describe('T26 release evidence coverage', () => {
       expect(changed.status).toBe(1);
       expect(changed.stderr).toContain('installed-host readback digest mismatch');
       expect(readFileSync(join(output, path))).toEqual(original);
+    });
+  });
+
+  it('collects the reviewed provider receipt and referenced bytes while leaving an unpinned run pending', () => {
+    withCollectionFixture((workspace, collect) => {
+      const bundle = join(workspace, 'reviewed-bundle');
+      const pilot = reviewedPilot(bundle);
+      const evidence = pilot.save();
+      const output = join(workspace, 'release-evidence', 'local');
+      const reported = () => providerScenario(JSON.parse(readFileSync(join(output, 'tasks/T25.json'), 'utf8')).scenarios);
+      const unpinned = collect();
+      expect(unpinned.status, unpinned.stderr).toBe(0);
+      expect(reported()).toMatchObject({ status: 'pending', exitCode: -1 });
+      expect(existsSync(join(output, pilot.evidenceFile))).toBe(false);
+
+      const extra = join(pilot.directory, 'unreviewed.json');
+      writeFileSync(extra, '{}');
+      const args = reviewedHost(bundle).approve(undefined, undefined, evidence);
+      const reviewed = collect(...args);
+      expect(reviewed.status, reviewed.stderr).toBe(0);
+      expect(reported()).toMatchObject({ status: 'passed', exitCode: 0, ...evidence });
+      const readback = 'evidence/provider-pilot/route-0/pr.json';
+      const original = readFileSync(join(bundle, readback));
+      expect(readFileSync(join(output, readback))).toEqual(original);
+      expect(existsSync(join(output, 'evidence/provider-pilot/unreviewed.json'))).toBe(false);
+
+      writeFileSync(join(bundle, readback), '{}');
+      const changed = collect(...args);
+      expect(changed.status).toBe(1);
+      expect(changed.stderr).toContain('PILOT_EVIDENCE_INVALID');
+      expect(readFileSync(join(output, readback))).toEqual(original);
     });
   });
 
