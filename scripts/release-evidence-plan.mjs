@@ -244,11 +244,11 @@ export const releaseEvidencePlan = {
       { id: 'pilot-and-release-policy', command: vitest('tests/unit/T26.test.ts'), kind: 'unit' },
       {
         id: 'observed-pilot-results',
-        command: 'node scripts/summarize-pilot.mjs --require-observed "$PATRICK_PILOT_FACTS"',
+        command: 'node scripts/summarize-pilot.mjs --require-release-ready "$PATRICK_PILOT_FACTS"',
         kind: 'admission',
         pendingBy: { type: 'env-absent', name: 'PATRICK_PILOT_FACTS' },
         skipWhenPending: true,
-        pendingReason: '试点成果有效率、引用准确率与人工投入需要真实观察样本；当前没有可分母的试点数据。',
+        pendingReason: '缺少经复核的试点样本、周维护和实机演练计时以及发布问题处置记录。',
       },
     ],
   },

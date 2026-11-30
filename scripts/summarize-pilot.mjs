@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-const usage = `Usage: node scripts/summarize-pilot.mjs [--require-observed] <reviewed-pilot-facts.json>
+const usage = `Usage: node scripts/summarize-pilot.mjs [--require-observed | --require-release-ready] <reviewed-pilot-facts.json>
 
 Summarize one frozen work scope and standard domain from supplied, reviewed evidence.
 Input JSON fields:
@@ -10,6 +10,8 @@ Input JSON fields:
   caseFacts?: [{ caseId, cohort, verified?, independent? }]
   caseCoverage?: { seed?, holdout? }
   maintenanceWeeks?: [{ weekStart, elapsedSeconds?, faults? }]
+  exerciseTimings?: { isolatedRecoveryMs?, upgradeMs?, rollbackMs? }
+  releaseIssues?: [{ id, severity, status, owner?, dueDate? }]
 
 Supply every terminal work in the observation population, with its authoritative
 per-work integer revision(s), including failures, cancellations, and manual paths.
@@ -40,6 +42,13 @@ An empty faults object records an observed week without faults. The first
 observed over-limit streak that triggers a pause supplies the highest-frequency
 faults. Incomplete history can leave an earlier trigger unknown.
 
+For release, supply positive elapsed milliseconds from the three completed
+exercises and a reviewed issue list (empty if there are no issues). Issue
+severity is P0, P1, or P2. Status is open or resolved. Open P2 issues need a
+named owner and a due date in YYYY-MM-DD format.
+--require-release-ready checks the frozen quality gates, the latest weekly
+maintenance timing, the three exercise timings, and issue dispositions.
+
 Counts and durations use nonnegative safe integers, with revisions starting at 1.
 Work rates are null for incomplete observations or an empty population.
 Citation rates and intervention totals describe the observed sample only.
@@ -50,6 +59,7 @@ and provenance. The JSON report describes the supplied evidence population.`;
 const outcomes = ['completed', 'failed', 'cancelled', 'manual', 'rejected'];
 const criticalFields = ['unauthorized', 'missedRequiredQuestion', 'recalledWithdrawnMaterial'];
 const cohorts = ['seed', 'holdout'];
+const exerciseFields = ['isolatedRecoveryMs', 'upgradeMs', 'rollbackMs'];
 const dayMilliseconds = 86_400_000;
 const weekMilliseconds = 7 * dayMilliseconds;
 
@@ -151,13 +161,17 @@ function normalizeCase(value, index) {
   };
 }
 
+function calendarDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+}
+
 function normalizeWeek(value, index) {
   const field = `maintenanceWeeks[${index}]`;
   const row = record(value, ['weekStart', 'elapsedSeconds', 'faults'], field);
-  const date = typeof row.weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.weekStart)
-    ? new Date(`${row.weekStart}T00:00:00.000Z`)
-    : null;
-  if (date?.getUTCDay() !== 1 || date.toISOString().slice(0, 10) !== row.weekStart) {
+  const date = calendarDate(row.weekStart);
+  if (date?.getUTCDay() !== 1) {
     fail(`${field}.weekStart`, 'expected a Monday date in YYYY-MM-DD format');
   }
   const faultCounts = row.faults == null ? null : record(row.faults, null, `${field}.faults`);
@@ -170,6 +184,20 @@ function normalizeWeek(value, index) {
     timestamp: date.getTime(),
     elapsedSeconds: row.elapsedSeconds == null ? null : count(row.elapsedSeconds, `${field}.elapsedSeconds`),
     faults,
+  };
+}
+
+function normalizeReleaseIssue(value, index) {
+  const field = `releaseIssues[${index}]`;
+  const row = record(value, ['id', 'severity', 'status', 'owner', 'dueDate'], field);
+  const dueDate = row.dueDate ?? null;
+  if (dueDate !== null && !calendarDate(dueDate)) fail(`${field}.dueDate`, 'expected a date in YYYY-MM-DD format');
+  return {
+    id: identifier(row.id, `${field}.id`),
+    severity: choice(row.severity, ['P0', 'P1', 'P2'], `${field}.severity`),
+    status: choice(row.status, ['open', 'resolved'], `${field}.status`),
+    owner: row.owner == null ? null : identifier(row.owner, `${field}.owner`),
+    dueDate,
   };
 }
 
@@ -316,8 +344,45 @@ function summarizeMaintenance(weeks, rule) {
   };
 }
 
-function summarizePilot(document, policy) {
-  const input = record(document, ['scope', 'workFacts', 'caseFacts', 'caseCoverage', 'maintenanceWeeks'], 'input');
+function assessRelease(input, summary, weeks, policy) {
+  const timings = record(input.exerciseTimings ?? {}, exerciseFields, 'exerciseTimings');
+  const exerciseTimings = Object.fromEntries(exerciseFields.map(name => [
+    name, timings[name] == null ? null : count(timings[name], `exerciseTimings.${name}`, 1),
+  ]));
+  const releaseIssues = input.releaseIssues == null ? null
+    : keepUnique(list(input.releaseIssues, 'releaseIssues').map(normalizeReleaseIssue), issue => issue.id, 'conflicting release issues')
+      .sort((left, right) => left.id.localeCompare(right.id));
+  const latest = weeks.reduce((current, week) => !current || week.timestamp > current.timestamp ? week : current, null);
+  const latestMaintenanceWeek = latest && { weekStart: latest.weekStart, elapsedSeconds: latest.elapsedSeconds };
+  const blockers = [];
+  if (summary.work.inScope === summary.work.outcomes.unknown) blockers.push('workFacts: no observed in-scope terminal outcomes');
+  const gates = {
+    'citation accuracy': summary.metrics.citationAccuracy,
+    ...summary.metrics.criticalFailures,
+    'seed cases': summary.cases.seed,
+    'independent holdout cases': summary.cases.independentHoldout,
+  };
+  for (const [name, { status }] of Object.entries(gates)) {
+    if (status !== 'met') blockers.push(`${name}: ${status}`);
+  }
+  const maintenanceLimit = policy.maintenance.maximumWeeklyMinutes;
+  if (latest?.elapsedSeconds == null) blockers.push('weekly maintenance: time not observed');
+  else if (latest.elapsedSeconds > maintenanceLimit * 60) blockers.push(`weekly maintenance: over ${maintenanceLimit} minutes`);
+  for (const [name, elapsedMs] of Object.entries(exerciseTimings)) {
+    if (elapsedMs === null) blockers.push(`${name}: not observed`);
+  }
+  if (releaseIssues === null) blockers.push('release issues: review missing');
+  for (const issue of releaseIssues ?? []) {
+    if (issue.status !== 'open') continue;
+    if (issue.severity !== 'P2') blockers.push(`${issue.id}: unresolved ${issue.severity}`);
+    else if (!issue.owner || !issue.dueDate) blockers.push(`${issue.id}: open P2 requires owner and due date`);
+  }
+  return { latestMaintenanceWeek, exerciseTimings, releaseIssues, blockers };
+}
+
+function summarizePilot(document, policy, requireReleaseReady) {
+  const input = record(document, ['scope', 'workFacts', 'caseFacts', 'caseCoverage', 'maintenanceWeeks',
+    'exerciseTimings', 'releaseIssues'], 'input');
   const scopeFields = record(input.scope, ['workScopeId', 'standardDomainId'], 'scope');
   const scope = {
     workScopeId: identifier(scopeFields.workScopeId, 'scope.workScopeId'),
@@ -339,7 +404,7 @@ function summarizePilot(document, policy) {
   const workOutcomes = Object.fromEntries([...outcomes, 'unknown'].map(outcome => [outcome, 0]));
   for (const row of inScope) workOutcomes[row.outcome ?? 'unknown']++;
 
-  return {
+  const summary = {
     policyVersion: policy.version,
     scope,
     work: {
@@ -362,6 +427,9 @@ function summarizePilot(document, policy) {
     },
     maintenance: summarizeMaintenance(weeks, policy.maintenance),
   };
+  return requireReleaseReady || input.exerciseTimings !== undefined || input.releaseIssues !== undefined
+    ? { ...summary, release: assessRelease(input, summary, weeks, policy) }
+    : summary;
 }
 
 function readJson(path, label) {
@@ -383,16 +451,20 @@ function run(args) {
     console.log(usage);
     return;
   }
-  const requireObserved = args[0] === '--require-observed';
+  const requireReleaseReady = args[0] === '--require-release-ready';
+  const requireObserved = requireReleaseReady || args[0] === '--require-observed';
   const paths = requireObserved ? args.slice(1) : args;
   if (paths.length !== 1 || !paths[0] || paths[0].startsWith('-')) fail('arguments', usage.split('\n')[0]);
   const policy = readJson(new URL('../fixtures/pilot/quality-policy.json', import.meta.url), 'quality policy');
   const document = readJson(paths[0], 'input');
-  const summary = summarizePilot(document, policy);
-  if (requireObserved && summary.work.inScope === summary.work.outcomes.unknown) {
+  const summary = summarizePilot(document, policy, requireReleaseReady);
+  if (requireObserved && !requireReleaseReady && summary.work.inScope === summary.work.outcomes.unknown) {
     fail('workFacts', 'no observed in-scope terminal outcomes');
   }
   console.log(JSON.stringify(summary, null, 2));
+  if (requireReleaseReady && summary.release.blockers.length !== 0) {
+    fail('release readiness', summary.release.blockers.join('\n'));
+  }
 }
 
 if (import.meta.main) {

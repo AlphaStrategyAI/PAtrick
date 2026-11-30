@@ -319,6 +319,65 @@ describe('T26 offline pilot summary', () => {
     expect(JSON.parse(observed.stdout).work).toMatchObject({ inScope: 2, outcomes: { failed: 1, unknown: 1 } });
   });
 
+  const releaseCaseFacts = [
+    ...Array.from({ length: 10 }, (_, index) => ({ caseId: `seed-${index}`, cohort: 'seed', verified: true })),
+    ...Array.from({ length: 5 }, (_, index) => ({
+      caseId: `holdout-${index}`, cohort: 'holdout', verified: true, independent: true,
+    })),
+  ];
+  const releaseObservations = {
+    caseFacts: releaseCaseFacts,
+    maintenanceWeeks: [{ weekStart: '2026-11-23', elapsedSeconds: 3600, faults: {} }],
+    exerciseTimings: { isolatedRecoveryMs: 10_000, upgradeMs: 20_000, rollbackMs: 15_000 },
+    releaseIssues: [
+      { id: 'resolved-1', severity: 'P1', status: 'resolved' },
+      { id: 'follow-up-2', severity: 'P2', status: 'open', owner: 'ops', dueDate: '2026-12-07' },
+    ],
+  };
+  const reviewedWork = work('reviewed', {
+    outcome: 'completed', citations: { accurate: 19, checked: 20 }, critical,
+  });
+
+  it('requires reviewed timing, issue dispositions and frozen quality gates for release', () => {
+    const accepted = run(input([reviewedWork], releaseObservations), '--require-release-ready');
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(JSON.parse(accepted.stdout)).toMatchObject({
+      metrics: { effectiveOutcomes: { unknown: 1 } },
+      release: {
+        exerciseTimings: releaseObservations.exerciseTimings,
+        releaseIssues: [{ id: 'follow-up-2', owner: 'ops', dueDate: '2026-12-07' }, { id: 'resolved-1' }],
+        latestMaintenanceWeek: { weekStart: '2026-11-23', elapsedSeconds: 3600 },
+        blockers: [],
+      },
+    });
+
+    const incomplete = run(input([work('reviewed', { outcome: 'completed' })]), '--require-release-ready');
+    expect(incomplete.status).toBe(1);
+    expect(incomplete.stderr).toContain('citation accuracy: unknown');
+    expect(incomplete.stderr).toContain('isolatedRecoveryMs: not observed');
+    expect(incomplete.stderr).toContain('weekly maintenance: time not observed');
+    expect(incomplete.stderr).toContain('release issues: review missing');
+    expect(JSON.parse(incomplete.stdout).metrics.citationAccuracy.status).toBe('unknown');
+  });
+
+  it('blocks release for known critical failures, over-limit maintenance and untriaged issues', () => {
+    const failed = run(input([
+      { ...reviewedWork, critical: { ...critical, recalledWithdrawnMaterial: true } },
+    ], {
+      ...releaseObservations,
+      maintenanceWeeks: [...releaseObservations.maintenanceWeeks, { weekStart: '2026-11-30', elapsedSeconds: 3601 }],
+      releaseIssues: [
+        { id: 'critical-0', severity: 'P0', status: 'open' },
+        { id: 'unassigned-2', severity: 'P2', status: 'open', owner: 'ops' },
+      ],
+    }), '--require-release-ready');
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('recalledWithdrawnMaterial: not_met');
+    expect(failed.stderr).toContain('weekly maintenance: over 60 minutes');
+    expect(failed.stderr).toContain('critical-0: unresolved P0');
+    expect(failed.stderr).toContain('unassigned-2: open P2 requires owner and due date');
+  });
+
   it('freezes only plan quality and maintenance limits', () => {
     const path = new URL('../../fixtures/pilot/quality-policy.json', import.meta.url);
     expect(() => readFileSync(path, 'utf8')).not.toThrow();
