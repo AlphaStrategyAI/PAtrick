@@ -13,7 +13,9 @@ function requireCondition(condition, message) {
 
 function readInput(input, limit) {
   const path = resolve(input);
-  return readRegularFile(path, limit, admitReadRoot(dirname(path)));
+  // The envelope directory is the trusted unit. Its ancestors are shared system
+  // directories, so only a substituted ancestor refuses the read.
+  return readRegularFile(path, limit, admitReadRoot(dirname(path), { allowAncestorEntriesChange: true }));
 }
 
 export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {

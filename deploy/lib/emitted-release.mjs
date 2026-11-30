@@ -555,7 +555,10 @@ export async function leased(port, work, joinWork = false, validate) {
         // Allow an immediately settled owner to be observed before starting work.
         await new Promise(resolve => setImmediate(resolve));
         valid();
-        admitReadRoot(root).validate();
+        // The lease root is the trusted staging unit. Its ancestors are shared system
+        // directories whose entries change whenever another process uses them, so
+        // only a substitution of those ancestors may refuse the lease.
+        admitReadRoot(root, { allowAncestorEntriesChange: true }).validate();
         const tree = ancestry(root, root);
         const state = { root, open: true, invalid: false, child: undefined, guard: undefined, scope: inherited?.parent.scope };
         state.scope ??= state;

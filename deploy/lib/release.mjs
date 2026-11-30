@@ -170,7 +170,10 @@ function verifyEvidence(manifest, files, required) {
 }
 export async function verifyRelease(path, { policy, expected, readRoot, validate }) {
   requireCondition(validate === undefined || typeof validate === 'function', 'invalid release admission');
-  const root = admitReadRoot(readRoot);
+  // The release root is the trusted unit the host provisioned. Its ancestors are
+  // shared system directories, so an unrelated entry beside them is not evidence
+  // of a substituted path; only a substituted ancestor refuses the read.
+  const root = admitReadRoot(readRoot, { allowAncestorEntriesChange: true });
   const admission = validate ? { root: root.root, validate() { Reflect.apply(validate, undefined, []); root.validate(); } } : root;
   const bytes = await readRegularFile(path, RELEASE_LIMITS.packageBytes, admission);
   admission.validate();
