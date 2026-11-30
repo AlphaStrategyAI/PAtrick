@@ -1,0 +1,57 @@
+{
+  "format": "patrick-t23-signed-darwin-v1",
+  "observedDate": "2026-11-30",
+  "sourceCommit": "cc454375c682bdeb81a0593373eadd80d83c368e",
+  "runId": "46439920364",
+  "signer": {
+    "scope": "isolated-rehearsal",
+    "keyId": "isolated-rehearsal",
+    "publicKeySha256": "e047455ef1a55f7eb28d205a1c95cf53c9c609ea6acf36eab749933fc07595f2"
+  },
+  "architectures": {
+    "arm64": {
+      "nativeJobId": "141921858885",
+      "archiveSha256": "4e8fec068c37f61d9b3d8f85d6ff296eb36a4a0d060b03d4cc53ba1afba89b8e",
+      "inventorySha256": "57ddc741f1999d2a167dd3d29f96e632651e21bf787aacd3bf5ab58f4ad25169",
+      "executionReportSha256": "980749666262e917625c8a5ece744d55b11e320721ee1c55e8008cc2acadd9fa",
+      "manifestSha256": "394c44e9911199a166f708f6b0a293b05e4383944845047c20204c826a6bc7fe",
+      "packageSha256": "8a995b5ef8ad0406ef13e684ef49bcbe2128c23080973a266831b506ed6da63b",
+      "verifiedFiles": 489
+    },
+    "x64": {
+      "nativeJobId": "141921858427",
+      "archiveSha256": "b1600817464874793d74f94c7529a7f5df909aa63f74b42c0560c68f8fef68b8",
+      "inventorySha256": "ae4ce29db4f9169193be6621c4ceef7c7aa2551599cecf9b00580ed74a8311eb",
+      "executionReportSha256": "41aa1a785ea9c65a5e4ee52c652b5882fa1834ca331bb92b04853dcea6972e4a",
+      "manifestSha256": "1ea7b52cd774639e89dcfa34fdea280a1c8da993224a25e56ae480c43e104a91",
+      "packageSha256": "d5724bb3c4363b380d27dddebed263faf011e41a9caac53db14dd04bfbb27066",
+      "verifiedFiles": 489
+    }
+  },
+  "passedNativeScenarios": [
+    "relocated-node-import",
+    "service-cli-drain",
+    "sqlite-migrate-reopen",
+    "worker-role-readback"
+  ],
+  "verifiedRejections": [
+    "wrong-signer",
+    "wrong-package-sha256",
+    "wrong-architecture"
+  ],
+  "isolatedRecovery": {
+    "architecture": "arm64",
+    "testsPassed": 19,
+    "injectedPorts": ["quiescence", "read-only-reconciliation"],
+    "externalWrites": 0,
+    "feishuStatus": "requires_reauthorization"
+  },
+  "outstanding": [
+    "installed-recovery-activation",
+    "owner-passkey-and-session",
+    "host-restart",
+    "installed-upgrade",
+    "uninstall-preservation",
+    "production-service-identity-round-trip"
+  ]
+}
