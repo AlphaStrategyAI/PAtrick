@@ -1854,6 +1854,8 @@ expect(unknownCommands('README.md')).toEqual([]);
 
 ## Eng review scope
 
+以下评审与决策台账记录初版方案。当前部署及恢复范围以 §6.1、§6.4 和 T22 的单机合同为准。
+
 Target: `docs/plans/PAtrick技术实现计划.md`
 
 feature answers: 没有单独的功能删减题。§1.1 的合并、部署、L3，以及 §7.4 的 100 小时切片，都保持原文。
@@ -2262,7 +2264,7 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Surfaced by: Architecture review — docs/plans/PAtrick技术实现计划.md:142
   - Files: packages/storage/src/database.ts, tests/integration/T02.test.ts
   - Verify: npm exec -- vitest run tests/integration/T02.test.ts
-- [x] **T2 (P1, human: ~2d / CC: ~40min)** — recovery — 见证不可达时经可信控制逐域导入
+- [x] **T2 (P1, human: ~2d / CC: ~40min)** — recovery — 本机 RecoverySet 不可用时经可信控制逐域导入
   - Surfaced by: Outside voice — docs/plans/PAtrick技术实现计划.md:520
   - Files: packages/host/src/recovery/restore.ts, tests/recovery/T22.test.ts
   - Verify: npm exec -- vitest run tests/recovery/T22.test.ts
