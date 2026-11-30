@@ -50,6 +50,23 @@ node scripts/verify-signed-darwin-assets.mjs "$trusted_pins" "$arm64_envelope" "
 
 发布前对待上传包运行一次，发布后对重新下载的两份资产使用同一份验收文件复验。输入文件须位于物理路径下。两份包都通过后才输出提交、版本和每个架构的包、清单、材料、库存与原生模块摘要。任一包或信任材料不匹配时退出非零。发布决策还需核对 T26 的完整试点及任务证据。
 
+### 登记单机实测回执
+
+在登记的 Mac 上完成 T22 恢复、T23 安装和升级、T27 Vault 往返后，将脱敏回执保存为 `evidence/installed-host-acceptance.json`。以该证据目录为根填写相对引用，原始读回文件放在 `evidence/installed-host/` 下。每条 `readbacks` 记录包含 `path` 和该文件原始字节的 `sha256`。
+
+| 字段 | 记录内容 |
+| --- | --- |
+| `format`、`observedAt` | `patrick-installed-host-acceptance-v1` 和观察时间的 ISO 8601 字符串 |
+| `host`、`candidate` | `platform` 为 `darwin`，填写 `architecture`、`deviceId`、`installationId`、`serviceUid`，以及本机安装包的 `sourceCommit`、`packageSha256`、`manifestSha256` |
+| `recovery` | `recoverySetSha256`、`withdrawalHeadSha256`、`previousGeneration`、`selectedGeneration`、`restartedServiceUid`、`externalWrites` 为 `0`、`feishuStatus` 为 `requires_reauthorization` |
+| `recovery.readbacks` | `writerStop`、`withdrawalsAndDrafts`、`recoveryActivation`、`recoveryRestart` |
+| `lifecycle` | `previousPackageSha256` 和整机重启前后的 `bootBeforeSha256`、`bootAfterSha256` |
+| `lifecycle.readbacks` | `verificationRejections`、`firstAndRepeatedInstall`、`ownerSession`、`rebootAndServices`、`upgradeAndNewWrites`、`uninstallPreservation` |
+| `vault` | `scopeSha256`、`generation`、`desktopUid`、`observedServiceUid` 和整机重启前后的 `bootBeforeSha256`、`bootAfterSha256` |
+| `vault.readbacks` | `interruptedKitAndRetry`、`obsidianSaveAndProjection`、`editorExitAndBackgroundCollection`、`vaultServiceAfterReboot`、`permissionsAndVaultPreservation` |
+
+审核员逐项核对原始读回、登记的安装身份和本机签名资产，再将回执原始字节的 SHA-256 写入独立维护的 `trusted-pins.json` 顶层字段 `installedHostAcceptanceSha256`。采集器将通过摘要核验的回执和读回复制到发布证据目录。发布程序用实际完成验签的包和清单摘要再次核对本机回执，再开始 GitHub 发布操作。[采集与复核命令](维护手册.md#发布复核)
+
 ### 从验收产物发布
 
 在受保护的签名和验收流程中，用 `actions/upload-artifact@v4` 上传已审核的发布目录，并保留其 `artifact-id` 和所属运行 ID。目录根包含 `patrick-darwin-arm64.signed.json`、`patrick-darwin-x64.signed.json` 和 `release-evidence/`。证据目录使用 `manifest.json`、`tasks/` 和清单引用的脱敏原始证据。此仓库公开，上传前须完成证据脱敏并核验可公开范围。

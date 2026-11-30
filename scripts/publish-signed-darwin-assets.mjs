@@ -3,11 +3,10 @@ import { closeSync, openSync } from 'node:fs';
 import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { checkReleaseEvidence } from './check-release-evidence.mjs';
 import { verifySignedDarwinAssets } from './verify-signed-darwin-assets.mjs';
 
 const assetNames = ['patrick-darwin-arm64.signed.json', 'patrick-darwin-x64.signed.json'];
-const evidenceChecker = fileURLToPath(new URL('./check-release-evidence.mjs', import.meta.url));
 const commitPattern = /^[0-9a-f]{40}$/;
 
 function requireCondition(condition, message) {
@@ -31,8 +30,10 @@ export async function promoteDarwinRelease({ repo, pinFile, artifactRoot }, gith
   const root = resolve(artifactRoot);
   const paths = assetNames.map(name => join(root, name));
   const accepted = await verifySignedDarwinAssets(pinFile, ...paths);
-  const { commit, version } = accepted;
-  command(process.execPath, [evidenceChecker, '--require-complete', commit, join(root, 'release-evidence')]);
+  const { commit, version, assets, installedHostAcceptanceSha256 } = accepted;
+  await checkReleaseEvidence(join(root, 'release-evidence'), { commit,
+    hostAcceptance: installedHostAcceptanceSha256 ? { receiptSha256: installedHostAcceptanceSha256, assets } : undefined,
+  });
   const sizes = await Promise.all(paths.map(async path => (await stat(path)).size));
   const tag = `v${version}`;
   const endpoint = `repos/${repo}`;

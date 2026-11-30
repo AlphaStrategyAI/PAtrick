@@ -1,15 +1,19 @@
 // Collects the release evidence required by docs/plans/PAtrick技术实现计划.md §8.3.
 //
 // Collection captures the exit code, output, and output SHA-256 of each executed
-// evidence command. A scenario without a validator is recorded as `blocked`.
+// evidence command. Installed-host scenarios require a reviewed receipt.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { admitReadRoot, readRegularFile, RELEASE_LIMITS } from '../deploy/lib/release.mjs';
 import { productCoverage, releaseEvidencePlan } from './release-evidence-plan.mjs';
+import { installedHostEvidenceFile, verifyInstalledHostEvidence } from './verify-installed-host-evidence.mjs';
+import { readDarwinAcceptancePins } from './verify-signed-darwin-assets.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -104,32 +108,55 @@ function versionContext() {
 }
 
 function parseArguments(argv) {
-  const options = { release: '', only: [] };
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
-    if (argument === '--only') {
-      options.only = String(argv[index + 1] ?? '').split(',').map((value) => value.trim()).filter(Boolean);
-      index += 1;
-    } else if (!options.release) {
-      options.release = argument;
-    }
+  const { values, positionals } = parseArgs({
+    args: argv, allowPositionals: true,
+    options: { only: { type: 'string' }, 'darwin-pins': { type: 'string' }, 'installed-host-evidence': { type: 'string' } },
+  });
+  const [release] = positionals;
+  const { 'darwin-pins': darwinPins, 'installed-host-evidence': installedHostEvidence } = values;
+  if (positionals.length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(release) ||
+    ((darwinPins !== undefined || installedHostEvidence !== undefined) && !(darwinPins && installedHostEvidence))) {
+    throw new Error('usage: node scripts/collect-release-evidence.mjs <release-id> [--only T00,T01] ' +
+      '[--darwin-pins <file> --installed-host-evidence <dir>]');
   }
-  if (!options.release) throw new Error('usage: node scripts/collect-release-evidence.mjs <release-id> [--only T00,T01]');
-  return options;
+  const only = (values.only ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  return { release, only, darwinPins, installedHostEvidence };
+}
+
+async function readReviewedInstalledHost({ darwinPins, installedHostEvidence }, commit) {
+  if (!darwinPins) return;
+  const approved = await readDarwinAcceptancePins(darwinPins);
+  if (approved.source.commit !== commit) throw new Error('Darwin pins candidate commit mismatch');
+  if (!approved.hostAcceptance) throw new Error('installed-host receipt pin missing');
+  const directory = resolve(installedHostEvidence);
+  const admission = admitReadRoot(directory, { allowAncestorEntriesChange: true });
+  return verifyInstalledHostEvidence(path => readRegularFile(join(directory, path), RELEASE_LIMITS.artifactBytes, admission),
+    { ...approved.hostAcceptance, commit });
 }
 
 const options = parseArguments(process.argv.slice(2));
 const evidenceRoot = join(root, 'release-evidence', options.release);
+const versions = versionContext();
+const installedHostFiles = await readReviewedInstalledHost(options, versions.code);
 // The collection runs against a clean checkout: the runtime build refuses an
 // overridden working tree, so the report is staged outside the repository and
 // only moved into place once every command has run.
 const stagingRoot = mkdtempSync(join(tmpdir(), `patrick-release-evidence-${options.release}-`));
-const versions = versionContext();
 const tasks = Object.keys(releaseEvidencePlan)
   .filter((task) => options.only.length === 0 || options.only.includes(task))
   .sort();
 
 mkdirSync(join(stagingRoot, 'tasks'), { recursive: true });
+
+function writeEvidence(path, bytes) {
+  const destination = join(stagingRoot, path);
+  mkdirSync(dirname(destination), { recursive: true });
+  writeFileSync(destination, bytes);
+}
+
+if (installedHostFiles && tasks.some(task => releaseEvidencePlan[task].scenarios.some(scenario => scenario.installedHostAcceptance))) {
+  for (const [path, bytes] of installedHostFiles) writeEvidence(path, bytes);
+}
 
 const summary = { scenarios: 0, passed: 0, failed: 0, blocked: 0, pending: 0 };
 const collectedTasks = [];
@@ -139,27 +166,28 @@ for (const task of tasks) {
   const scenarios = [];
   for (const scenario of entry.scenarios) {
     process.stdout.write(`${task}/${scenario.id} … `);
-    const missingCommand = !scenario.command;
+    const hostReceipt = scenario.installedHostAcceptance && installedHostFiles?.get(installedHostEvidenceFile);
+    const missingCommand = !scenario.command && !hostReceipt;
     const blocked = missingCommand || evaluatePrecondition(scenario.blockedBy);
     const pending = !blocked && evaluatePrecondition(scenario.pendingBy);
     const skip = missingCommand || (pending && scenario.skipWhenPending);
     const blockedReason = scenario.blockedReason ?? 'prerequisite missing';
     const pendingReason = scenario.pendingReason ?? 'observation not supplied';
-    const run = skip
-      ? { exitCode: -1, output: blocked ? blockedReason : pendingReason, durationMs: 0 }
-      : runCommand(scenario.command);
+    let run;
+    if (skip) run = { exitCode: -1, output: blocked ? blockedReason : pendingReason, durationMs: 0 };
+    else if (hostReceipt) run = { exitCode: 0, output: hostReceipt, durationMs: 0 };
+    else run = runCommand(scenario.command);
     const failed = !skip && run.exitCode !== 0;
     const status = failed ? 'failed' : blocked ? 'blocked' : pending ? 'pending' : 'passed';
     summary.scenarios += 1;
     summary[status] += 1;
 
-    const evidenceFile = join('evidence', task, `${scenario.id}.log`);
-    mkdirSync(dirname(join(stagingRoot, evidenceFile)), { recursive: true });
-    writeFileSync(join(stagingRoot, evidenceFile), run.output);
+    const evidenceFile = hostReceipt ? installedHostEvidenceFile : join('evidence', task, `${scenario.id}.log`);
+    if (!hostReceipt) writeEvidence(evidenceFile, run.output);
 
     const record = {
       id: scenario.id,
-      command: scenario.command || 'unavailable',
+      command: scenario.command || (hostReceipt ? 'verifyInstalledHostEvidence' : 'unavailable'),
       kind: scenario.kind,
       exitCode: run.exitCode,
       status,

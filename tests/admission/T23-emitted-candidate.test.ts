@@ -30,6 +30,7 @@ import { startHubProcess, type HubProcess } from '../../deploy/runtime/hub-proce
 import { createConsultationApi } from '../../packages/domain/src/consultations.js';
 import { hubRules, PINNED_HUB_COMMIT } from '../../packages/integrations/autoloop/client.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
+import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
 
 const lowSpace = vi.hoisted(() => ({ path: '' }));
 const nodeAncestorChange = vi.hoisted(() => ({ path: '', reads: 0 }));
@@ -3925,42 +3926,49 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     const paths = [join(dir, 'patrick-darwin-arm64.signed.json'), join(dir, 'patrick-darwin-x64.signed.json')];
     await cp(arm64.path, paths[0]);
     await cp(x64.path, paths[1]);
-    await writeFile(pinFile, JSON.stringify({
+    const pins = {
       arm64: { expected: arm64.expected, policy: arm64.policy },
       x64: { expected: x64.expected, policy: x64.policy },
-    }));
+    };
     const evidenceRoot = join(dir, 'release-evidence');
     await mkdir(join(evidenceRoot, 'tasks'), { recursive: true });
     const { releaseEvidencePlan } = createRequire(import.meta.url)('../../scripts/release-evidence-plan.mjs') as {
-      releaseEvidencePlan: Record<string, { scenarios: { id: string; command?: string }[] }>;
+      releaseEvidencePlan: Record<string, { scenarios: { id: string; command?: string; installedHostAcceptance?: boolean }[] }>;
     };
-    const reviewedPlan = Object.fromEntries(Object.entries(releaseEvidencePlan).map(([task, { scenarios }]) => [
-      task,
-      { scenarios: scenarios.map(({ id, command }) => ({ id, command: command ?? 'fixture target acceptance command' })) },
-    ]));
     const commit = arm64.expected.source.commit;
     const version = arm64.expected.version;
     const tag = `v${version}`;
     const versions = { code: commit, node: process.version };
     const manifest = join(evidenceRoot, 'manifest.json');
-    const expectedTasks = Object.keys(reviewedPlan);
+    const expectedTasks = Object.keys(releaseEvidencePlan);
     const testimony = Buffer.from('synthetic promotion test');
     await writeFile(join(evidenceRoot, 'testimony.log'), testimony);
-    for (const [task, { scenarios }] of Object.entries(reviewedPlan)) {
-      await writeFile(join(evidenceRoot, 'tasks', task + '.json'), JSON.stringify({
-        task,
-        scenarios: scenarios.map(scenario => ({ ...scenario, versions, status: 'passed', exitCode: 0,
-          evidenceFile: 'testimony.log', evidenceSha256: sha256(testimony) })),
-      }));
+    const observed = await verifyEmittedRuntimeCandidate(arm64.path, { staging: arm64.port, ...pins.arm64 });
+    const host = installedHostEvidenceFixture(evidenceRoot, {
+      sourceCommit: commit, packageSha256: observed.packageSha256, manifestSha256: observed.manifestSha256,
+    });
+    async function writeReviewedReports(manifestSha256: string) {
+      host.receipt.candidate.manifestSha256 = manifestSha256;
+      const hostEvidence = host.save();
+      await writeFile(pinFile, JSON.stringify({ ...pins, installedHostAcceptanceSha256: hostEvidence.evidenceSha256 }));
+      for (const [task, { scenarios }] of Object.entries(releaseEvidencePlan)) {
+        await writeFile(join(evidenceRoot, 'tasks', task + '.json'), JSON.stringify({
+          task,
+          scenarios: scenarios.map(({ id, command, installedHostAcceptance }) => ({
+            id, command: command ?? 'verifyInstalledHostEvidence', versions, status: 'passed', exitCode: 0,
+            ...(installedHostAcceptance ? hostEvidence : { evidenceFile: 'testimony.log', evidenceSha256: sha256(testimony) }),
+          })),
+        }));
+      }
     }
 
     const scripts = join(dir, 'scripts');
     await mkdir(scripts);
     await symlink(join(root, 'deploy'), join(dir, 'deploy'));
-    for (const file of ['publish-signed-darwin-assets.mjs', 'verify-signed-darwin-assets.mjs', 'check-release-evidence.mjs']) {
+    for (const file of ['publish-signed-darwin-assets.mjs', 'verify-signed-darwin-assets.mjs',
+      'check-release-evidence.mjs', 'release-evidence-plan.mjs', 'verify-installed-host-evidence.mjs']) {
       await cp(join(root, 'scripts', file), join(scripts, file));
     }
-    await writeFile(join(scripts, 'release-evidence-plan.mjs'), `export const releaseEvidencePlan = ${JSON.stringify(reviewedPlan)};\n`);
     const script = join(scripts, 'publish-signed-darwin-assets.mjs');
     const { promoteDarwinRelease } = await import(script) as {
       promoteDarwinRelease(options: { repo: string; pinFile: string; artifactRoot: string },
@@ -4009,6 +4017,12 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
       throw new Error('unexpected GitHub command ' + args.join(' '));
     }
     const promote = () => promoteDarwinRelease({ repo, pinFile, artifactRoot: dir }, github);
+    await writeReviewedReports('0'.repeat(64));
+    await writeFile(manifest, JSON.stringify({ tasks: expectedTasks, versions }));
+    await expect(promote()).rejects.toThrow(/installed-host candidate mismatch/);
+    expect(calls).toEqual([]);
+
+    await writeReviewedReports(observed.manifestSha256);
     await writeFile(manifest, JSON.stringify({ tasks: expectedTasks.filter(task => task !== 'T25'), versions }));
     await expect(promote()).rejects.toThrow(/missing release task T25/);
     expect(calls).toEqual([]);

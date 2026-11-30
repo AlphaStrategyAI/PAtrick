@@ -18,10 +18,10 @@ function readInput(input, limit) {
   return readRegularFile(path, limit, admitReadRoot(dirname(path), { allowAncestorEntriesChange: true }));
 }
 
-export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
-  const assets = [arm64Path, x64Path];
+export async function readDarwinAcceptancePins(pinsPath) {
   const pins = JSON.parse(await readInput(pinsPath, RELEASE_LIMITS.artifactBytes));
-  requireCondition(pins && Object.keys(pins).length === architectures.length &&
+  const hasHostPin = !!pins && Object.hasOwn(pins, 'installedHostAcceptanceSha256');
+  requireCondition(pins && Object.keys(pins).length === architectures.length + Number(hasHostPin) &&
     architectures.every(arch => Object.hasOwn(pins, arch)), 'expected deployment pins for exactly arm64 and x64');
   for (const arch of architectures) {
     const { expected, policy } = pins[arch] ?? {};
@@ -32,7 +32,26 @@ export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
   requireCondition(version === pins.x64.expected.version &&
     canonicalize(source) === canonicalize(pins.x64.expected.source) &&
     canonicalize(schema) === canonicalize(pins.x64.expected.schema), 'both deployment pins must describe one release');
+  let hostAcceptance;
+  if (hasHostPin) {
+    const receiptSha256 = pins.installedHostAcceptanceSha256;
+    requireCondition(typeof receiptSha256 === 'string' && /^[0-9a-f]{64}$/.test(receiptSha256),
+      'invalid installed-host receipt pin');
+    const assets = {};
+    for (const arch of architectures) {
+      const { packageSha256 } = pins[arch].expected;
+      requireCondition(typeof packageSha256 === 'string' && /^[0-9a-f]{64}$/.test(packageSha256),
+        `installed-host acceptance requires the exact ${arch} package digest`);
+      assets[arch] = { packageSha256 };
+    }
+    hostAcceptance = { receiptSha256, assets };
+  }
+  return { pins, source, version, hostAcceptance };
+}
 
+export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
+  const assets = [arm64Path, x64Path];
+  const { pins, source, version, hostAcceptance } = await readDarwinAcceptancePins(pinsPath);
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'patrick-signed-assets-'));
   const staging = { withExclusiveReadRoot: read => read(directory) };
   const receipts = {};
@@ -53,7 +72,8 @@ export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-  return { status: 'verified-signed-darwin-assets', commit: source.commit, version, assets: receipts };
+  return { status: 'verified-signed-darwin-assets', commit: source.commit, version, assets: receipts,
+    ...(hostAcceptance && { installedHostAcceptanceSha256: hostAcceptance.receiptSha256 }) };
 }
 
 if (import.meta.main) {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { admitReadRoot } from '../../deploy/lib/release.mjs';
+import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
 
 const script = new URL('../../scripts/summarize-pilot.mjs', import.meta.url);
 const scope = { workScopeId: 'pilot-work-scope', standardDomainId: 'pilot-standard-domain' };
@@ -24,10 +25,16 @@ describe('T26 release evidence coverage', () => {
   const commit = 'a'.repeat(40);
   const versions = { code: commit, node: process.version };
   const tasks = Object.keys(releaseEvidencePlan);
+  const installedHostScenarios = [
+    ['T22', 'installed-recovery-activation'],
+    ['T23', 'empty-host-install-and-upgrade'],
+    ['T27', 'production-service-identity-round-trip'],
+  ] as const;
+  type Scenario = { id: string; status: string; versions: typeof versions; evidenceFile: string; evidenceSha256: string };
+  const digest = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
 
   function coverage(mutate?: (manifest: { tasks: string[]; versions: { code: string; node: string } },
-    reports: Record<string, Array<{ id: string; status: string; versions: { code: string; node: string }; evidenceFile: string }>>,
-    directory: string) => void) {
+    reports: Record<string, Scenario[]>, directory: string) => string[] | void) {
     const temporary = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-t26-release-'));
     const directory = join(temporary, 'evidence');
     try {
@@ -39,28 +46,94 @@ describe('T26 release evidence coverage', () => {
           const evidenceFile = `${task}-${id}.log`;
           writeFileSync(join(directory, evidenceFile), evidence);
           return { id, command: command ?? 'fixture evidence command', status: 'passed', exitCode: 0, versions, evidenceFile,
-            evidenceSha256: createHash('sha256').update(evidence).digest('hex') };
+            evidenceSha256: digest(evidence) };
         }),
       ]));
-      mutate?.(manifest, reports, directory);
+      const releaseOptions = mutate?.(manifest, reports, directory) ?? [];
       writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest));
       for (const [task, scenarios] of Object.entries(reports)) {
         writeFileSync(join(directory, 'tasks', `${task}.json`), JSON.stringify({ task, scenarios }));
       }
-      const invoke = (options: string[]) => spawnSync(process.execPath, [checker, ...options, directory], { encoding: 'utf8' });
-      return { inventory: invoke([]), release: invoke(['--require-complete', commit]) };
+      const inventory = spawnSync(process.execPath, [checker, directory], { encoding: 'utf8' });
+      const release = spawnSync(process.execPath, [checker, '--require-complete', commit, directory, ...releaseOptions],
+        { encoding: 'utf8' });
+      return { inventory, release };
     } finally {
       rmSync(temporary, { recursive: true, force: true });
     }
   }
 
-  it('rejects a promotion report claiming target acceptance without validators', () => {
+  function reviewedHost(directory: string) {
+    const host = installedHostEvidenceFixture(directory,
+      { sourceCommit: commit, packageSha256: 'b'.repeat(64), manifestSha256: 'c'.repeat(64) });
+    const pinsPath = join(directory, '..', 'trusted-pins.json');
+    function approve(reports?: Record<string, Scenario[]>, packageSha256 = 'b'.repeat(64)) {
+      const { evidenceFile, evidenceSha256 } = host.save();
+      const asset = (arch: string, sha256: string) => ({
+        expected: { profile: 'deployment-complete', target: { os: 'darwin', arch }, version: '0.0.0',
+          schema: { min: 1, max: 1 }, source: { kind: 'commit', commit }, packageSha256: sha256 },
+        policy: {},
+      });
+      writeFileSync(pinsPath, JSON.stringify({
+        arm64: asset('arm64', packageSha256), x64: asset('x64', 'd'.repeat(64)), installedHostAcceptanceSha256: evidenceSha256,
+      }));
+      if (reports) {
+        for (const [task, id] of installedHostScenarios) {
+          Object.assign(reports[task].find(row => row.id === id)!, { evidenceFile, evidenceSha256 });
+        }
+      }
+      return ['--darwin-pins', pinsPath];
+    }
+    return { ...host, approve };
+  }
+
+  it('accepts installed-host observations reviewed against the exact signed candidate', () => {
+    const { release } = coverage((_manifest, reports, directory) => reviewedHost(directory).approve(reports));
+    expect(release.status, release.stderr).toBe(0);
+  });
+
+  it('rejects a promotion report claiming target acceptance without a reviewed receipt pin', () => {
     const { inventory, release } = coverage();
     expect(inventory.status, inventory.stderr).toBe(0);
     expect(release.status).toBe(1);
-    expect(release.stderr).toContain('T22/installed-recovery-activation: target acceptance validator unavailable');
-    expect(release.stderr).toContain('T23/empty-host-install-and-upgrade: target acceptance validator unavailable');
-    expect(release.stderr).toContain('T27/production-service-identity-round-trip: target acceptance validator unavailable');
+    for (const [task, id] of installedHostScenarios) {
+      expect(release.stderr).toContain(`${task}/${id}: installed-host receipt pin missing`);
+    }
+  });
+
+  it('rejects reviewed receipts from another package or a restart in the same boot', () => {
+    const wrongPackage = coverage((_manifest, reports, directory) => reviewedHost(directory).approve(reports, 'f'.repeat(64)));
+    expect(wrongPackage.release.status).toBe(1);
+    expect(wrongPackage.release.stderr).toContain('installed-host candidate mismatch');
+    const sameBoot = coverage((_manifest, reports, directory) => {
+      const host = reviewedHost(directory);
+      host.receipt.lifecycle.bootAfterSha256 = host.receipt.lifecycle.bootBeforeSha256;
+      return host.approve(reports);
+    });
+    expect(sameBoot.release.status).toBe(1);
+    expect(sameBoot.release.stderr).toContain('installed-host lifecycle reboot not observed');
+  });
+
+  it('verifies the reviewed receipt and the bytes of the named readbacks', () => {
+    const amended = coverage((_manifest, reports, directory) => {
+      const host = reviewedHost(directory);
+      const options = host.approve(reports);
+      const changed = JSON.stringify({ ...host.receipt, observedAt: '2026-11-30T11:00:00.000Z' });
+      writeFileSync(join(directory, host.evidenceFile), changed);
+      for (const [task, id] of installedHostScenarios) {
+        reports[task].find(row => row.id === id)!.evidenceSha256 = digest(changed);
+      }
+      return options;
+    });
+    expect(amended.release.status).toBe(1);
+    expect(amended.release.stderr).toContain('installed-host receipt differs from reviewed digest');
+    const editedReadback = coverage((_manifest, reports, directory) => {
+      const options = reviewedHost(directory).approve(reports);
+      writeFileSync(join(directory, 'evidence/installed-host/ownerSession.log'), 'edited readback');
+      return options;
+    });
+    expect(editedReadback.release.status).toBe(1);
+    expect(editedReadback.release.stderr).toContain('installed-host readback digest mismatch');
   });
 
   it('detects omitted tasks and omitted or duplicated planned scenarios', () => {
@@ -86,20 +159,17 @@ describe('T26 release evidence coverage', () => {
     expect(release.stderr).toContain('T26/pilot-and-release-policy: candidate commit mismatch');
   });
 
-  it('blocks target acceptance even when stale install paths exist and fixture commands succeed', () => {
+  function collectedHostReports(directory: string) {
+    return installedHostScenarios.map(([task, id]) => {
+      const { scenarios } = JSON.parse(readFileSync(join(directory, 'tasks', `${task}.json`), 'utf8'));
+      return scenarios.find((scenario: { id: string }) => scenario.id === id);
+    });
+  }
+
+  function withCollectionFixture(check: (workspace: string, collect: (...args: string[]) => ReturnType<typeof collectReports>) => void) {
     const temporary = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-t26-collection-'));
-    try {
-      for (const directory of ['scripts', 'tests', 'fixtures', 'packages/storage/migrations']) {
-        mkdirSync(join(temporary, directory), { recursive: true });
-      }
-      for (const file of ['scripts/collect-release-evidence.mjs', 'scripts/release-evidence-plan.mjs']) {
-        copyFileSync(new URL(`../../${file}`, import.meta.url), join(temporary, file));
-      }
-      for (const file of ['design-inputs.lock.json', 'upstream.lock.json', 'package-lock.json',
-        'packages/storage/migrations/manifest.json']) {
-        writeFileSync(join(temporary, file), '[]');
-      }
-      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    function collectReports(...args: string[]) {
+      return spawnSync(process.execPath, ['--input-type=module', '-e', `
         import childProcess from 'node:child_process';
         import fs from 'node:fs';
         import { syncBuiltinESMExports } from 'node:module';
@@ -107,27 +177,70 @@ describe('T26 release evidence coverage', () => {
         const existsSync = fs.existsSync;
         const installPaths = ['/Applications/PAtrick.app', '/Library/Application Support/PAtrick'];
         fs.existsSync = path => installPaths.includes(path) || existsSync(path);
-        childProcess.spawnSync = () => ({ status: 0, stdout: 'fixture command succeeded', stderr: '' });
+        childProcess.spawnSync = bin => ({ status: 0, stdout: bin === 'git' ? '${commit}' : 'fixture command succeeded', stderr: '' });
         syncBuiltinESMExports();
-        process.argv = ['node', 'collector', 'local', '--only', 'T22,T23,T27'];
+        process.argv = ['node', 'collector', 'local', '--only', 'T22,T23,T27', ...process.argv.slice(1)];
         await import('./scripts/collect-release-evidence.mjs');
-      `], { cwd: temporary, encoding: 'utf8' });
-      expect(result.status, result.stderr).toBe(0);
-      const targetScenarios = [
-        ['T22', 'installed-recovery-activation'],
-        ['T23', 'empty-host-install-and-upgrade'],
-        ['T27', 'production-service-identity-round-trip'],
-      ];
-      const collected = targetScenarios.map(([task, id]) => {
-        const { scenarios } = JSON.parse(readFileSync(join(temporary, 'release-evidence', 'local', 'tasks', `${task}.json`), 'utf8'));
-        return scenarios.find((scenario: { id: string }) => scenario.id === id);
-      });
-      expect(collected).toMatchObject(targetScenarios.map(([, id]) => ({
-        id, status: 'blocked', exitCode: -1, blockedReason: expect.stringContaining('packageSha256'),
-      })));
+      `, '--', ...args], { cwd: temporary, encoding: 'utf8' });
+    }
+    try {
+      for (const directory of ['scripts', 'tests', 'fixtures', 'packages/storage/migrations']) {
+        mkdirSync(join(temporary, directory), { recursive: true });
+      }
+      symlinkSync(fileURLToPath(new URL('../../deploy', import.meta.url)), join(temporary, 'deploy'), 'dir');
+      for (const file of ['collect-release-evidence.mjs', 'release-evidence-plan.mjs',
+        'verify-signed-darwin-assets.mjs', 'verify-installed-host-evidence.mjs']) {
+        copyFileSync(new URL(`../../scripts/${file}`, import.meta.url), join(temporary, 'scripts', file));
+      }
+      for (const file of ['design-inputs.lock.json', 'upstream.lock.json', 'package-lock.json',
+        'packages/storage/migrations/manifest.json']) {
+        writeFileSync(join(temporary, file), '[]');
+      }
+      check(temporary, collectReports);
     } finally {
       rmSync(temporary, { recursive: true, force: true });
     }
+  }
+
+  it('blocks target acceptance even when stale install paths exist and fixture commands succeed', () => {
+    withCollectionFixture((workspace, collect) => {
+      const result = collect();
+      expect(result.status, result.stderr).toBe(0);
+      const collected = collectedHostReports(join(workspace, 'release-evidence', 'local'));
+      expect(collected).toMatchObject(installedHostScenarios.map(([, id]) => ({
+        id, status: 'blocked', exitCode: -1, blockedReason: expect.stringContaining('packageSha256'),
+      })));
+    });
+  });
+
+  it('collects only the reviewed host files and preserves the previous report when a readback changes', () => {
+    withCollectionFixture((workspace, collect) => {
+      const bundle = join(workspace, 'reviewed-bundle');
+      const host = reviewedHost(bundle);
+      const args = [...host.approve(), '--installed-host-evidence', bundle];
+      const extraPath = 'evidence/installed-host/unreviewed.log';
+      writeFileSync(join(bundle, extraPath), 'unreviewed');
+
+      const result = collect(...args);
+      expect(result.status, result.stderr).toBe(0);
+      const output = join(workspace, 'release-evidence', 'local');
+      const receipt = readFileSync(join(bundle, host.evidenceFile), 'utf8');
+      expect(collectedHostReports(output)).toMatchObject(installedHostScenarios.map(([, id]) => ({
+        id, status: 'passed', exitCode: 0, evidenceFile: host.evidenceFile, evidenceSha256: digest(receipt),
+      })));
+      const files = [host.evidenceFile, ...[host.receipt.recovery, host.receipt.lifecycle, host.receipt.vault]
+        .flatMap(section => Object.values(section.readbacks).map(({ path }) => path))];
+      for (const file of files) expect(readFileSync(join(output, file))).toEqual(readFileSync(join(bundle, file)));
+      expect(existsSync(join(output, extraPath))).toBe(false);
+
+      const { path } = host.receipt.lifecycle.readbacks.ownerSession;
+      const original = readFileSync(join(output, path));
+      writeFileSync(join(bundle, path), 'changed after review');
+      const changed = collect(...args);
+      expect(changed.status).toBe(1);
+      expect(changed.stderr).toContain('installed-host readback digest mismatch');
+      expect(readFileSync(join(output, path))).toEqual(original);
+    });
   });
 
   it('keeps release evidence within the reviewed artifact tree', () => {
