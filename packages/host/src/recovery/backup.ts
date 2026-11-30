@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -328,7 +328,16 @@ export function recoverySetEvidence(set: RecoverySet) {
   return evidence;
 }
 
-export function assertDatabaseIntegrity(db: SqliteDatabase): void {
+function autoloopCardHash(secret: string, id: unknown, createdAt: unknown): string {
+  const credential = createHmac('sha256', secret).update(JSON.stringify(['card', id, createdAt])).digest('base64url');
+  return createHash('sha256').update(credential).digest('hex');
+}
+
+export function assertDatabaseIntegrity(db: SqliteDatabase, options?: { autoloopCardSecret?: string }): void {
+  if (options?.autoloopCardSecret) {
+    db.function('card_hash', { deterministic: true }, (id: unknown, createdAt: unknown) =>
+      autoloopCardHash(options.autoloopCardSecret!, id, createdAt));
+  }
   if (db.pragma('integrity_check', { simple: true }) !== 'ok' || (db.pragma('foreign_key_check') as unknown[]).length) throw new Error('RECOVERY_DATABASE_INTEGRITY_FAILED');
 }
 

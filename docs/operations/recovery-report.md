@@ -24,7 +24,7 @@ RecoverySet 使用可信宿主登记的签名端口签出 manifest。恢复验�
 
 `createLocalWriterAdmissionController` 和 `createLocalRecoveryRuntime` 提供单机连接级准入。受监督的已安装 Service 固定按登记资料域和本机设备身份接入后者；测试配置仍可注入独立准入。正常首次启动可建立缺失门禁，再次启动沿用有效 `open` 门禁及原 epoch。标准或证据撤回在同一事务内写入本地哈希链；落账失败时保留撤回事实并继续关闭该域。闭锁、无效身份或有待保护撤回的域继续关闭。`witness_revision=local:<activationId>` 是激活记录的本机标识。已安装服务的进程 fencing 和数据代次启用需要独立的本机观察回执。
 
-可信宿主入口 `runInstalledRecovery` 在同一安装租约内持有登记的 Service 和 Hub 写者锁。它从当前签名选择对应的 Service 库及 WAL 建立私有读回副本，保留原库文件。隔离库通过全部资料域准入后，控制器检验未使用的后继代次，并复用签名选择记录切换本机指针。新入口的七项回归纳入本机恢复套件，17 个文件共 391 项通过。测试使用临时安装根、真实 SQLite 锁和签名选择记录，发行包内容验签与对账端口由夹具提供。用例覆盖现行写者阻断、重放仍在 WAL 中的后续撤回、对账失败、签名期间停机状态或数据库变化、Blob 访问权限和恢复后连接级准入。[控制器测试](../../tests/recovery/T22-installed-generation.test.ts)
+可信宿主入口 `runInstalledRecovery` 在同一安装租约内持有登记的 Service 和 Hub 写者锁。它从当前签名选择对应的 Service 库及 WAL 建立私有读回副本，保留原库文件。隔离库通过全部资料域准入后，控制器检验未使用的后继代次，并复用签名选择记录切换本机指针。原生 Autoloop Hub 的源代次 `master.key` 会复制到后继代次；选择前用同一密钥注册 `card_hash`，核验 Hub 完整性并保留运行时卡片索引。本机恢复套件 8 项通过，其中 7 项使用注入发行包，1 项使用当前提交的签名 arm64 包做真实验签、发布和恢复选择。已安装服务的实际停机、fencing 和重启准入仍需独立观察。[控制器测试](../../tests/recovery/T22-installed-generation.test.ts)
 
 ### 本人核定导入
 

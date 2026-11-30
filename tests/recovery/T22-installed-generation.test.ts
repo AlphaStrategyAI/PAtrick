@@ -1,36 +1,49 @@
-import { generateKeyPairSync, sign, verify } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { afterEach, expect, test, vi } from 'vitest';
 import { openDatabase, recoveryWriteAllowed, createRecoveryRuntimeGate } from '@patrick/storage';
 import { createLocalHubPort } from '@patrick/integrations/autoloop/answers';
 import { createGenerationReader, createGenerationStore, reserveServiceWriter, withConfirmedGeneration,
   type GenerationEnrollment, type InstalledGeneration } from '../../deploy/runtime/lifecycle-generation.js';
+import { loadAutoloopKernel } from '../../deploy/runtime/autoloop-kernel.js';
 import { createLocalRecoveryRuntime } from '../../deploy/runtime/local-admission.js';
 import * as installedCli from '../../deploy/runtime/cli.js';
 import { canonicalize } from '../../deploy/lib/release.mjs';
-import type { AdmittedDeployment, EmittedReleaseExpectation, ExclusiveRuntimeStaging,
-  VerifiedEmittedRuntimeCandidate } from '../../deploy/lib/emitted-release.mjs';
-import { createRecoveryBackup } from '../../packages/host/src/recovery/backup.js';
+import { autoloopHub } from '../../deploy/lib/deployment-templates.mjs';
+import { publishStagedDeployment, stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate,
+  type AdmittedDeployment, type EmittedReleaseExpectation, type EmittedReleaseTrustPolicy, type ExclusiveRuntimeStaging,
+  type VerifiedEmittedRuntimeCandidate } from '../../deploy/lib/emitted-release.mjs';
+import { autoloopCardIndexSql } from '../../packages/host/src/recovery/autoloop-schema.js';
+import { createRecoveryBackup, readPinnedAutoloopRecoveryDatabase } from '../../packages/host/src/recovery/backup.js';
 import { digest } from '../../packages/host/src/recovery/files.js';
+import type { RecoveryReplayContext } from '../../packages/host/src/recovery/restore.js';
 import { protectLocalPendingWithdrawals, readLocalWithdrawalJournal } from '../../packages/host/src/recovery/withdrawals.js';
+
+const fixturePackageSha256 = vi.hoisted(() => 'b'.repeat(64));
+const signedCandidateDirectory = process.env.PATRICK_T22_SIGNED_CANDIDATE_DIR;
 
 vi.mock('../../deploy/lib/emitted-release.mjs', async importOriginal => {
   const actual = await importOriginal<typeof import('../../deploy/lib/emitted-release.mjs')>();
   return {
     ...actual,
-    verifyEmittedRuntimeCandidate: async (_path: string, { expected, staging }: {
-      expected: EmittedReleaseExpectation; staging: ExclusiveRuntimeStaging;
-    }) => actual.leased(staging, async () => expected, true),
-    withPublishedDeployment: async <T>(candidate: VerifiedEmittedRuntimeCandidate, { releasesRoot, staging }: {
+    verifyEmittedRuntimeCandidate: async (path: string, options: {
+      expected: EmittedReleaseExpectation; staging: ExclusiveRuntimeStaging; policy: EmittedReleaseTrustPolicy;
+    }) => options.expected.packageSha256 === fixturePackageSha256
+      ? actual.leased(options.staging, async () => options.expected, true)
+      : actual.verifyEmittedRuntimeCandidate(path, options),
+    withPublishedDeployment: async <T>(candidate: VerifiedEmittedRuntimeCandidate, options: {
       releasesRoot: string; staging: ExclusiveRuntimeStaging;
-    }, use: (runtime: AdmittedDeployment) => Promise<T>) => actual.leased(staging, async () => use({
-      packageSha256: candidate.packageSha256,
-      root: join(releasesRoot, candidate.packageSha256),
-    } as AdmittedDeployment), true),
+    }, use: (runtime: AdmittedDeployment) => Promise<T>) => candidate.packageSha256 === fixturePackageSha256
+      ? actual.leased(options.staging, async () => use({
+        packageSha256: candidate.packageSha256,
+        root: join(options.releasesRoot, candidate.packageSha256),
+      } as AdmittedDeployment), true)
+      : actual.withPublishedDeployment(candidate, options, use),
   };
 });
 
@@ -57,7 +70,12 @@ function fenceFile(path: string) {
   return pin(path);
 }
 
-async function fixture(retainWal = false) {
+type SignedCandidate = {
+  path: string;
+  pins: { expected: EmittedReleaseExpectation; policy: EmittedReleaseTrustPolicy };
+};
+
+async function fixture(retainWal = false, signedCandidate?: SignedCandidate) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'installed-recovery-'));
   temporary.push(root);
   const installation = join(root, 'installation');
@@ -66,25 +84,60 @@ async function fixture(retainWal = false) {
     data: directory(join(installation, 'data')), history: directory(join(installation, 'history')),
     packages: directory(join(installation, 'packages')), releases: directory(join(installation, 'releases')),
   };
-  const packageSha256 = 'b'.repeat(64);
-  const releaseRoot = directory(join(installation, 'releases', packageSha256));
+  const target = { os: 'darwin', arch: process.arch } as GenerationEnrollment['target'];
+  const release = signedCandidate?.pins ?? {
+    expected: { profile: 'deployment-complete', target, packageSha256: fixturePackageSha256, schema: { min: 1, max: 24 }, activeSchema: 24 },
+    policy: {},
+  } as GenerationEnrollment['releases'][number];
+  const { packageSha256, activeSchema } = release.expected;
+  const stagingRoot = join(installation, 'staging');
+  const releasesRoot = join(installation, 'releases');
+  const temporaryOwner: ExclusiveRuntimeStaging = { async withExclusiveReadRoot(use) { return use(installation); } };
+  const releasePath = join(releasesRoot, packageSha256);
+  let ownerLockNode;
+  if (signedCandidate) {
+    expect(packageSha256).not.toBe(fixturePackageSha256);
+    directory(stagingRoot);
+    const archive = join(installation, 'packages', packageSha256 + '.json');
+    copyFileSync(signedCandidate.path, archive);
+    const staging = { ...temporaryOwner, publication: { stagingRoot, releasesRoot } };
+    const checked = await verifyEmittedRuntimeCandidate(archive, { staging, ...signedCandidate.pins });
+    const staged = await stageVerifiedEmittedRuntime(checked, { staging, destination: join(stagingRoot, 'deployment') });
+    await publishStagedDeployment(checked, staged);
+    directory(installation + '.owner');
+    ownerLockNode = fenceFile(join(installation + '.owner', 'lease.sqlite'));
+  } else directory(releasePath);
+  const owner = ownerLockNode ? undefined : temporaryOwner;
+  const releaseRoot = pin(releasePath);
+  const hubKernel = signedCandidate && await loadAutoloopKernel(join(releasePath, autoloopHub.root, autoloopHub.initializer), () => {});
+  const hubDatabase = hubKernel ? 'hub/hub.db' : 'hub.sqlite';
   const createGeneration = (id: string): InstalledGeneration => {
     const path = join(installation, 'data', id);
     const dataRoot = directory(path);
-    for (const filename of ['service.sqlite', 'hub.sqlite']) {
-      openDatabase(join(path, filename)).close();
-      chmodSync(join(path, filename), 0o600);
-    }
+    const servicePath = join(path, 'service.sqlite');
+    openDatabase(servicePath).close();
+    const hubPath = join(path, hubDatabase);
+    const hubRoot = hubKernel && directory(join(path, 'hub'));
+    if (hubKernel) {
+      const sqlite = new DatabaseSync(hubPath);
+      try { hubKernel.initialize(sqlite); } finally { sqlite.close(); }
+    } else openDatabase(hubPath).close();
+    chmodSync(servicePath, 0o600);
+    chmodSync(hubPath, 0o600);
     createLocalHubPort(join(path, 'answers.sqlite')).close();
     chmodSync(join(path, 'answers.sqlite'), 0o600);
-    return { id, schema: 24, packageSha256, releaseRoot, dataRoot, roles: {
-      'service.sqlite': pin(join(path, 'service.sqlite')), 'hub.sqlite': pin(join(path, 'hub.sqlite')),
+    return { id, schema: activeSchema, packageSha256, releaseRoot, dataRoot, roles: {
+      'service.sqlite': pin(servicePath), [hubDatabase]: pin(hubPath), ...(hubRoot && { hub: hubRoot }),
       'answers.sqlite': pin(join(path, 'answers.sqlite')), credentials: directory(join(path, 'credentials')),
       blobs: directory(join(path, 'blobs')), projections: directory(join(path, 'projections')),
     } };
   };
   const currentGeneration = createGeneration('current');
   const successor = createGeneration('recovered');
+  if (hubKernel) {
+    writeFileSync(join(installation, 'data', currentGeneration.id, 'hub', 'master.key'),
+      randomBytes(32).toString('base64url'), { mode: 0o600, flag: 'wx' });
+  }
   const runtime = join(installation, 'runtime');
   directory(runtime);
   const serviceControl = join(runtime, 'service-control');
@@ -96,15 +149,14 @@ async function fixture(retainWal = false) {
     lockNode: fenceFile(join(hubControl + '.owner', 'lease.sqlite')) };
   const keys = generateKeyPairSync('ed25519');
   const signer = { async signRecord(value: Uint8Array) { return sign(null, value, keys.privateKey).toString('base64'); } };
-  const target = { os: 'darwin', arch: process.arch } as GenerationEnrollment['target'];
   const enrollment = {
     installationId: 'installation-1', hostId: 'mac-1', root: installation, rootNode, stores, serviceRole, hubRole,
+    ...(ownerLockNode && { ownerLockNode }),
     identity: { accountId: 'owner', scopeId: 'scope', domains: ['personal'], deviceId: 'mac-1', configRevision: '1' },
     publicKey: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(), target,
-    releases: [{ expected: { profile: 'deployment-complete', target, packageSha256, schema: { min: 1, max: 24 } }, policy: {} }],
+    releases: [release],
     generations: [currentGeneration, successor],
-  } as GenerationEnrollment;
-  const owner = { async withExclusiveReadRoot<T>(use: (path: string) => Promise<T>) { return use(installation); } };
+  } satisfies GenerationEnrollment;
   const store = createGenerationStore(enrollment, owner, signer);
   const order = store.order('initial', null, currentGeneration.id);
   const selected = await store.select(canonicalize({ order, signature: await signer.signRecord(Buffer.from(canonicalize(order))) }));
@@ -112,7 +164,8 @@ async function fixture(retainWal = false) {
   const nextRoot = join(installation, 'data', successor.id);
   const servicePath = join(dataRoot, 'service.sqlite');
   const service = openDatabase(servicePath);
-  const hub = openDatabase(join(dataRoot, 'hub.sqlite'));
+  const hubPath = join(dataRoot, hubDatabase);
+  const hub = hubKernel ? new Database(hubPath, { fileMustExist: true }) : openDatabase(hubPath);
   const recoveryRoot = join(root, 'sets');
   const isolationRoot = join(root, 'isolated');
   const handoff = join(root, 'handoff');
@@ -147,6 +200,7 @@ async function fixture(retainWal = false) {
       ('old-fact', 'old-fact', 'owner', 'personal', 1, 'available', '旧事实', '先保留此事实', '1.0', ?, ?)`).run(stamp, stamp);
     const set = await createRecoveryBackup({
       root: recoveryRoot, databases: { service, hub }, authority,
+      ...(hubKernel && { readDatabase: readPinnedAutoloopRecoveryDatabase, nativeHubBinding: { database: hub, domains: ['personal'] } }),
       freeze: { async acquire() { return {
         cutId: 'snapshot-1', ingressFrozen: true, claimsFrozen: true, receiptsFrozen: true, effectsFrozen: true,
         executionTreesStopped: true, uncertainCallsJournaled: true, durableHandoff: true, async release() {},
@@ -164,7 +218,17 @@ async function fixture(retainWal = false) {
     expect(withdrawals?.head.seq).toBe(1);
     if (retainWal) retained = { main: readFileSync(servicePath), wal: readFileSync(servicePath + '-wal') };
     const assertQuiesced = vi.fn(() => true);
-    const reconcileHub = vi.fn(async () => ({ confirmed: true }));
+    const reconcileHub = vi.fn(async (context: RecoveryReplayContext) => {
+      if (hubKernel) {
+        const secret = readFileSync(join(dataRoot, 'hub', 'master.key'), 'utf8').trim();
+        context.hub.function('card_hash', { deterministic: true }, (id, at) => {
+          const credential = createHmac('sha256', secret).update(JSON.stringify(['card', id, at])).digest('base64url');
+          return createHash('sha256').update(credential).digest('hex');
+        });
+        context.hub.exec(autoloopCardIndexSql);
+      }
+      return { confirmed: true };
+    });
     const registration = {
       enrollment, owner, signer, operationId: 'restore-1', sourceSelectionSha256: selected.current!.sha256,
       successorGenerationId: successor.id, setId, manifestHash: set.manifestHash, assertQuiesced,
@@ -177,7 +241,7 @@ async function fixture(retainWal = false) {
         },
       },
     };
-    return { enrollment, owner, registration, dataRoot, nextRoot, withdrawals, reconcileHub, blobShard,
+    return { enrollment, owner, registration, dataRoot, nextRoot, withdrawals, reconcileHub, blobShard, releasePath,
       pointer: join(installation, 'current'), selectedSha256: selected.current!.sha256 };
   } finally {
     service.close();
@@ -292,3 +356,37 @@ test.skipIf(process.platform !== 'darwin')('selects the restored generation with
   });
   expect(host.reconcileHub).toHaveBeenCalledTimes(replayCount);
 });
+
+test.skipIf(process.platform !== 'darwin' || !signedCandidateDirectory)(
+  'selects a signed Darwin recovery generation with the native Hub runtime index', async () => {
+    const candidateRoot = realpathSync.native(signedCandidateDirectory!);
+    const pins = JSON.parse(readFileSync(join(candidateRoot, 'pins.json'), 'utf8')) as SignedCandidate['pins'];
+    const archive = join(candidateRoot, `patrick-darwin-${process.arch}.signed.json`);
+    const host = await fixture(true, { path: archive, pins });
+    const result = await installedCli.runInstalledRecovery(host.registration);
+    expect(result).toMatchObject({ status: 'selected', generationId: 'recovered',
+      receipt: { external_writes: 0, channels: { feishu: 'requires_reauthorization' } } });
+    const confirmed = await withConfirmedGeneration(host.enrollment, host.owner, async (current, deployment) => {
+      expect(deployment.packageSha256).toBe(pins.expected.packageSha256);
+      const restored = new Database(join(host.nextRoot, 'service.sqlite'), { readonly: true });
+      const restoredHub = new Database(join(host.nextRoot, 'hub/hub.db'), { readonly: true });
+      const secret = readFileSync(join(host.nextRoot, 'hub', 'master.key'), 'utf8').trim();
+      restoredHub.function('card_hash', { deterministic: true }, (id, at) => {
+        const credential = createHmac('sha256', secret).update(JSON.stringify(['card', id, at])).digest('base64url');
+        return createHash('sha256').update(credential).digest('hex');
+      });
+      try {
+        expect(readLocalWithdrawalJournal(restored, 'personal')).toEqual(host.withdrawals);
+        expect(restoredHub.pragma('integrity_check', { simple: true })).toBe('ok');
+        expect(restoredHub.prepare("SELECT sql FROM sqlite_schema WHERE name = 'projection_card_hash'").get()).toEqual({ sql: autoloopCardIndexSql });
+      } finally {
+        restoredHub.close();
+        restored.close();
+      }
+      return current.order.generation.id;
+    });
+    expect(confirmed).toBe('recovered');
+    const entry = pathToFileURL(join(host.releasePath, 'runtime', 'cli.mjs')).href;
+    const packagedCli = await import(entry) as typeof installedCli;
+    expect(await packagedCli.runInstalledRecovery(host.registration)).toMatchObject({ status: 'selected', generationId: 'recovered' });
+  }, 120_000);

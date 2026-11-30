@@ -1,12 +1,13 @@
-import { constants, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { constants, lstatSync, readFileSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import Database from 'better-sqlite3';
 import { createRecoveryRuntimeGate, recoveryWriteAllowed, type SqliteDatabase } from '@patrick/storage';
 import { validateLocalHubAnswers, validateVerifiedLocalAnswerReceipts } from '@patrick/integrations/autoloop/answers';
 import { assertDatabaseIntegrity, readPinnedAutoloopRecoveryDatabase, readRecoveryDatabase,
   verifyRecoverySet } from '../../packages/host/src/recovery/backup.js';
-import { assertName, canonical, containedPath, digest, durableCopy, fileHash } from '../../packages/host/src/recovery/files.js';
+import { digest } from '../../packages/host/src/recovery/files.js';
+import { assertName, canonical, containedPath, durableCopy, fileHash } from '../../packages/host/src/recovery/files.js';
 import { createRecoveryRestorer, type RecoveryRestoreOptions } from '../../packages/host/src/recovery/restore.js';
 import { readLocalWithdrawalJournal, sameWithdrawalHead } from '../../packages/host/src/recovery/withdrawals.js';
 import { bindRegistration } from '../lib/doctor.mjs';
@@ -224,6 +225,13 @@ export async function runInstalledRecovery(registration: InstalledRecoveryEnroll
       expected.push({ ...snapshot, ...await fileHash(snapshot.source) });
     }
     requireRecovery(expected[2].hash === answers.hash && expected[2].bytes === answers.bytes);
+    const originalKey = join(dirname(original.hub), 'master.key');
+    const nextKey = join(dirname(next.hub), 'master.key');
+    if (nativeHub && lstatSync(originalKey, { throwIfNoEntry: false })) {
+      const source = privateFile(originalKey);
+      await writeFile(nextKey, '', { mode: 0o600, flag: 'wx' });
+      await copySnapshot(originalKey, nextKey, Number(source.size), guard);
+    }
 
     async function verifyBeforeCommit() {
       const pinnedFiles = new Map<string, string>();
@@ -281,13 +289,15 @@ export async function runInstalledRecovery(registration: InstalledRecoveryEnroll
         requireRecovery(actual.hash === sha256 && actual.bytes === byte_length);
         guard();
       }
+      const originalKey = join(dirname(original.hub), 'master.key');
+      const nextKey = join(dirname(next.hub), 'master.key');
+      const hubSecret = nativeHub ? readFileSync(originalKey, 'utf8').trim() : undefined;
+      requireRecovery(!nativeHub || /^[A-Za-z0-9_-]{43}$/.test(hubSecret ?? ''));
       const hasHubFacts = readDatabase(next.hub, database => {
-        assertDatabaseIntegrity(database);
+        assertDatabaseIntegrity(database, hubSecret ? { autoloopCardSecret: hubSecret } : undefined);
         return nativeHub && Boolean(database.prepare('SELECT 1 FROM facts LIMIT 1').get());
       });
       if (nativeHub) {
-        const originalKey = join(dirname(original.hub), 'master.key');
-        const nextKey = join(dirname(next.hub), 'master.key');
         if (hasHubFacts || lstatSync(originalKey, { throwIfNoEntry: false })) {
           const originalInfo = privateFile(originalKey);
           const nextInfo = privateFile(nextKey);
