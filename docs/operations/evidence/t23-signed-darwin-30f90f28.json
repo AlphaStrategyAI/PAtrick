@@ -1,0 +1,77 @@
+{
+  "format": "patrick-t23-signed-darwin-v1",
+  "observedDate": "2026-12-01",
+  "sourceCommit": "30f90f28b1a8ce93ec6e9861caab95f03174041c",
+  "runId": "46458336586",
+  "signer": {
+    "scope": "isolated-rehearsal",
+    "keyId": "isolated-rehearsal-30f90f28",
+    "publicKeySha256": "d2fc06586ee667641a165fbb1daeb770e4f2e14ab9c1b13698618a7767569397"
+  },
+  "architectures": {
+    "arm64": {
+      "nativeJobId": "141987364432",
+      "archiveSha256": "5302e99acb1756e823c87be0361a9d34795637f1d4d861481eac1f09f2250bab",
+      "inventorySha256": "b407d14247601cee8eb568a64627ac3570beb9678ed43f5c936fd46d825e2c2a",
+      "nativeSha256": "cd436871f37c9db23609f1c52d1ac134d4b0243834139b97e7d7f5d10097ab0d",
+      "controllerSha256": "fcac3d0f616be144222601029645671d6df4239c22ef4b54520a72b3b7e8e2d1",
+      "executionReportSha256": "d56c26b9e151bca2d37598315a47501da8000d73652f6339d9d3b1a6ceb09f9b",
+      "manifestSha256": "e9474a1f6499001dba23f46b49e38d2f74cbd5c2acede88ef3c7a10feccceaae",
+      "packageSha256": "5a2d41d630a6b3b9a5d6dabac9395700cbe788deaf6592df708dde33496f2e05",
+      "verifiedFiles": 489
+    },
+    "x64": {
+      "nativeJobId": "141987363798",
+      "archiveSha256": "1096e1f8a2f5755a593efb6e4b3bd645f2afee64530442101456b53f20b55f99",
+      "inventorySha256": "52dc7fd91cde65029e600af2e9b98d61d2c4dd7bd2a48cf1cbe6ec6861e773a4",
+      "nativeSha256": "52ee7e68839aef1cb09a5acb1bd3d05e28b7259e8f0c18d9a760500efbf09211",
+      "controllerSha256": "64e2f1263ec99826c93e1407d2d8cc03fe2b3f160ef3af6fafd6fcd58bdbae6a",
+      "executionReportSha256": "aae5f4f3dc6126b7214340c1cda78afc965668a63557c5242d1339a6043dde63",
+      "manifestSha256": "a1e858751625da768a42dc8348e514070220fcaa78eca057a106b7bcce5ba345",
+      "packageSha256": "9aca4eb939d7aa5ba149c769b5e740aaec806e80e08cbd9d5bf3bc23fec31c31",
+      "verifiedFiles": 489
+    }
+  },
+  "passedNativeScenarios": [
+    "relocated-node-import",
+    "service-cli-drain",
+    "sqlite-migrate-reopen",
+    "worker-role-readback"
+  ],
+  "verifiedRejections": [
+    "wrong-signer",
+    "wrong-package-sha256",
+    "wrong-architecture"
+  ],
+  "localArm64Execution": {
+    "inventorySha256": "eb0bf4ca90f3fe13b1dabc68a4521c0b3aebf62759c442d63d60e099c2f6c9c5",
+    "manifestSha256": "8106e8e3e2f4dac1df1e4c9f541d157e6e330b52184b5e3f0ad0979028112a33",
+    "passedNativeScenarios": [
+      "relocated-node-import",
+      "service-cli-drain",
+      "sqlite-migrate-reopen",
+      "worker-role-readback"
+    ]
+  },
+  "isolatedChecks": {
+    "architecture": "arm64",
+    "testsPassed": 24,
+    "testFiles": [
+      "tests/recovery/T22-installed-generation.test.ts",
+      "tests/recovery/T22-single-host-acceptance.test.ts",
+      "tests/admission/T27-installed-service.test.ts"
+    ],
+    "injectedRecoveryPorts": ["quiescence", "read-only-reconciliation"],
+    "externalWrites": 0,
+    "feishuStatus": "requires_reauthorization"
+  },
+  "outstanding": [
+    "release-authority-signature",
+    "installed-recovery-activation",
+    "owner-passkey-and-session",
+    "host-restart",
+    "installed-upgrade",
+    "uninstall-preservation",
+    "production-service-identity-round-trip"
+  ]
+}

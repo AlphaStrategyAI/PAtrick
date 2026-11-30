@@ -729,7 +729,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 |---|---|---|
 | T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 在 Mac mini 实测需 `controlled_rotation`。2026-12-01 复核发现该回执含当时的跨机探针登记，且设备及客户端版本与当前 MacBook Pro 不同。[网络实测记录](../operations/network-report.md#2026-11-21-本机登记设备) | `T21/registered-device-vpn-admission` blocked，等待本次登记主机的两种启动顺序、DNS 与重连读回 |
 | T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
-| T23 在目标机下载并安装候选包 | `d7f1043` 的双架构托管候选均已下载复核。同一提交的本机 `arm64` 与托管 `x64` 验收包通过联合验签。目标 MacBook Pro 的 `arm64` 系统域初装、重复安装、首代次读回、三服务启动及 launchd 停启通过。停启后核对两代次指针、服务 UID 和登记证书下的回环 HTTPS。单机本地写者准入已替代独立远程见证；所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[签名与系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed，`T23/empty-host-install-and-upgrade` blocked |
+| T23 在目标机下载并安装候选包 | `30f90f28` 的两种托管架构已下载复核，每种复验 489 个文件、SQLite 原生扩展和宿主控制器。演练签名包通过联合验签及三项错配拒绝。目标 MacBook Pro 仍安装历史 `d7f1043`，该版曾通过系统域初装及 launchd 停启，当前 Service 和 Hub 反复退出。所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json) [历史系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`30f90f28`），`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采和卸载保留待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
 | T25 真实三执行器与三条工作路线 | 隔离执行器已在来宾内通过准入。T10 已在真实飞书连接上完成竞答与排空。2026-11-30 复核私有演练库时，GitHub 规则集接口返回 HTTP 403，提示当前方案未启用私有仓库规则集。真实 PR 路线需要在支持规则集的演练库登记专用 GitHub App | `T25/provider-backed-work-routes` pending |
 | T26 运行一轮试点并发布 | 发布作业已接入草稿和发布后的双架构验签。还缺有分母的真实试点观察、维护与恢复计时，以及经 T25 验收的签名包 | `T26/observed-pilot-results` pending |
@@ -1705,7 +1705,8 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 ~~~
 
 - [x] 接通已登记宿主的 `start` 与 `stop`。签名操作绑定本机安装实例、当前代次选择和 `launchd` 文件清单。启动确认三角色就绪。停机和卸载由监督进程完成排空，按恢复与升级的顺序取得两把写者锁及安装租约，再核对代次与作业状态。定向测试使用临时清单及故障注入验证锁顺序、并发重载、持久活跃会话和签名回执重取。[启停登记与运行证据](../operations/release-report.md)
-- [ ] 构建并登记 §6.2 的双架构候选包。重跑 T23，从候选清单下载相应架构包，预期不匹配的签名、SHA 或架构均失败。同一目标重复安装可重取结果，重启后三服务/范围准确，已有新写入时保持当前数据，卸载保留本人数据。记录候选摘要供 T25验收。提交 `feat: ship verified install upgrade and doctor commands`。
+- [x] 构建并复验 §6.2 的双架构候选。两种架构均从构建 `46458336586` 下载，绑定提交 `30f90f28`，并复验原生宿主控制器及四项签名前执行记录。演练包通过联合验签，拒绝不匹配的签名、包摘要和架构。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json)
+- [ ] 在登记的 Mac 从候选清单下载并使用获准发布签名的本机架构包，重跑 T23 的安装和升级验收。确认同一目标重复安装可重取结果，所有者能登记通行密钥并建立会话，整机重启后三服务和范围准确，已有新写入时保持当前数据，卸载保留本人数据。记录通过验收的候选摘要供 T25 使用。提交 `feat: ship verified install upgrade and doctor commands`。
 
 ### T24 界面基线、动效及无障碍
 
