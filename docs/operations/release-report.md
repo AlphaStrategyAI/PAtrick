@@ -297,6 +297,8 @@ Service 通过原生控制器交付的 fd 3 领取选定代次。监督端核对
 
 2026-11-27，修复版 `d7f1043` 的 `arm64` 验收签名包通过目标 MacBook Pro 系统域初装、重复安装、首代次准备及签名回执读回。启用新实例时复核了旧实例的代次指针。launchd 停启后六个作业均变更 PID，Service UID 仍为 `402`，两个代次指针的摘要一致。Hub 健康检查和 Worker 通信通过，登记证书下的回环 HTTPS 健康端点返回 `200`，匿名会话返回 `401`。所有者通行密钥、整机重启、正式数据升级及卸载保留待验收。[系统验收回执](evidence/t23-arm64-system-intake-d7f1043.json)
 
+2026-11-30，目标 MacBook Pro 使用 `68713bad` 的 `arm64` 归档材料通过两项临时安装测试，覆盖签名包初始化 Hub、从已确认代次启动以及持有写者锁直至退出。系统实例仍登记 `d7f1043`，Service 和 Hub 的最近退出码均为 `1`，launchd 已安排重试。读取两份系统错误日志需要 macOS 管理员认证。新版系统实例及同提交的 `x64` 包仍待验证。[本机签名恢复记录](recovery-report.md#可信操作与写者准入)
+
 升级控制器可为精确操作登记 `upgradeCutReadbacks`。`patrick upgrade --readback --release <sha256> --operation <id>` 在 Service 停止后核验未完成的签名升级认领、已签名 RecoverySet、两库和本地应答库。`readContinuousFence` 从独立控制方读回封闭证明，绑定安装实例、源代次和选择摘要、候选摘要、升级计划和认领、备份操作及围栏 epoch。控制方须记录围栏持续状态并使原 epoch 在失效后永久不可用。读回在文件核验前后检查同一认领和围栏证明。`UPGRADE_CUT_VERIFIED` 保留 `uncertain`，候选迁移、切换和启动须取得各自的完成证据。
 
 `upgradeReleaseOperations` 为同一操作登记发布能力。`patrick upgrade --execute --release <sha256> --operation <id>` 持有本地写者锁，复验当前代次、签名候选、升级计划和维护切点，将候选发布到 `releases/<sha256>`。控制器同步两个父目录后，将绑定认领、围栏和发布目录标识的回执写入受保护的 `staging` 目录。`--readback` 只在复验回执和候选树后返回 `UPGRADE_RELEASE_PUBLISHED`。候选可见但回执缺失时返回 `UPGRADE_RELEASE_INTERRUPTED`，获准重试可复验并补写回执。若同一操作也登记了切点或日志读回，三者须引用同一套登记对象。候选发布后升级状态仍为 `uncertain`，`current` 继续指向原代次。

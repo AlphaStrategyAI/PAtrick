@@ -210,7 +210,8 @@ async function fixture({ retainWal = false, signedCandidate, nativeState }: {
     if (hubKey) {
       service.prepare("INSERT INTO hub_snapshots VALUES ('hub',1,'{}',?)").run(stamp);
       const card = { id: 1, created_at: Date.parse(stamp) };
-      const fact = { version: 1, seq: 1, at: card.created_at, type: 'fixture', changes: [['cards', '1', card]] };
+      const fact = { version: 1, seq: 1, at: card.created_at, type: 'fixture',
+        changes: [{ table: 'cards', key: String(card.id), row: card }] };
       hub.prepare('INSERT INTO facts VALUES (1,?)').run(JSON.stringify(fact));
       hub.prepare("INSERT INTO projection_meta VALUES (1,1,'{}','fixture-format')").run();
       hub.prepare("INSERT INTO projections VALUES ('cards','1',?)").run(JSON.stringify(card));
