@@ -30,9 +30,12 @@ const generation: GenerationEnrollment = {
   publicKey: 'fixture', releases: [], generations: [],
 };
 const location = { path: root, device: 1, inode: 1 };
+const worker = 'com.patrick.autoloop-worker';
+const hubSupervisor = 'com.patrick.autoloop-hub-supervisor';
 const enrollment = {
   launchDaemons: location,
-  jobs: [supervisor, service, hub].map((label, index) => ({ label, device: 1, inode: index + 2, sha256: 'a'.repeat(64) })),
+  jobs: [worker, hubSupervisor, supervisor, service, hub].map((label, index) =>
+    ({ label, device: 1, inode: index + 2, sha256: 'a'.repeat(64) })),
 };
 const subject: LifecycleEvidenceSubject = {
   claimSha256: 'b'.repeat(64),
@@ -50,11 +53,17 @@ function controller() {
 }
 
 function jobs(paths: Record<string, string> = {}) {
-  const present = new Set([service, hub, supervisor]);
+  const present = new Set(enrollment.jobs.map(job => job.label));
   const writes: string[] = [];
-  invoke.mockImplementation((program, [action, target]) => {
+  invoke.mockImplementation((program, [action, signal, target]) => {
     expect(program).toBe('/bin/launchctl');
-    const label = target.replace(/^system\//, '');
+    const commandTarget = action === 'kill' ? target : signal;
+    const label = commandTarget.replace(/^system\//, '');
+    if (action === 'kill') {
+      expect(signal).toBe('SIGTERM');
+      expect(commandTarget).toBe(`system/${label}`);
+      return { status: 0, stdout: '', stderr: '', signal: null };
+    }
     if (action === 'bootout') {
       writes.push(label);
       present.delete(label);
@@ -62,7 +71,7 @@ function jobs(paths: Record<string, string> = {}) {
     }
     expect(action).toBe('print');
     return present.has(label)
-      ? { status: 0, stdout: `${target} = {\n\tpath = ${paths[label] ?? `${root}/${label}.plist`}\n\ttype = LaunchDaemon\n}\n`,
+      ? { status: 0, stdout: `${commandTarget} = {\n\tpath = ${paths[label] ?? `${root}/${label}.plist`}\n\tpid = 100\n\tstate = running\n\ttype = LaunchDaemon\n}\n`,
         stderr: '', signal: null }
       : { status: 113, stdout: '', stderr: `Bad request.\nCould not find service "${label}" in domain for system\n`, signal: null };
   });
@@ -97,7 +106,7 @@ test('Darwin unloads registered jobs in dependency order and holds both writer f
     expect(present.size).toBe(0);
     await expect(native.absent(service)).resolves.toBe(true);
   }, check, subject);
-  expect(writes).toEqual([service, hub, supervisor]);
+  expect(writes).toEqual([worker, service, hub, supervisor, hubSupervisor]);
   expect(check).toHaveBeenCalled();
 });
 
@@ -121,4 +130,12 @@ test('Darwin refuses to inspect or stop jobs for a different signed install inve
   foreign.binding.plan.planSha256 = 'c'.repeat(64);
   await expect(controller().withStoppedWriters(async () => {}, async () => {}, foreign)).rejects.toThrow('UNINSTALL_ADMISSION_FAILED');
   expect(invoke).not.toHaveBeenCalled();
+});
+
+test('Darwin refuses an inventory that omits either supervisor before unloading anything', async () => {
+  enrollment.jobs = enrollment.jobs.filter(job => job.label !== supervisor);
+  subject.binding.plan.planSha256 = uninstallPlanSha256(journalIdentity, 'first', location, enrollment.jobs);
+  const { writes } = jobs();
+  expect(() => controller()).toThrow('UNINSTALL_ADMISSION_FAILED');
+  expect(writes).toEqual([]);
 });

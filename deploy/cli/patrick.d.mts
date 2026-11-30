@@ -3,6 +3,7 @@ import type { InstallPreviewResult } from '../runtime/install-preview.js';
 import type * as FirstInstall from '../runtime/install-preview.js';
 import type { LifecycleReceipt } from '../runtime/lifecycle-journal.js';
 import type { runUninstall } from '../host/uninstall.js';
+import type { runRoleLifecycle } from '../host/role-lifecycle.js';
 import type { runInstalledUpgradeRelease } from '../runtime/composition.js';
 import type { UpgradePreview, UpgradeReleaseReceipt } from '../runtime/lifecycle-generation.js';
 import type { createMaintenanceCutReader } from '../runtime/maintenance-readback.js';
@@ -27,17 +28,18 @@ export type CliResult = {
   selectionSha256?: string;
   operationId?: string; generationId?: string; vaultId?: string; vaultInitPreview?: VaultInitCliPreview;
   lifecycleReceipt?: LifecycleReceipt; prerequisites?: readonly string[];
+  lifecyclePreview?: { labels: readonly string[] };
   uninstallPreview?: { labels: readonly string[] };
   candidate?: { sha256: string; manifestSha256: string; installable: false; runtime: 'unavailable' };
 };
 export function parseArguments(argv: readonly string[]): CliRequest;
 export function captureReleaseData<T>(input: T, options?: { plainRecords?: boolean }): { value: T; validate(): void };
-/** The installed live-storage check applies to all requests except exact enrolled readback. */
+/** Registered controller operations may acquire lifecycle authority while the service database is closed. */
 export function createPatrickCli(
   host?: RegisteredHost, checkLiveStorage?: () => CliResult | undefined,
   firstInstall?: Pick<typeof FirstInstall, 'bindInstallPreviewEnrollment' | 'installBootstrapRequirements' |
     'observeInstallSession' | 'prepareFirstInstallGeneration' | 'previewFirstInstall' | 'runFirstInstallRelease'> &
-    { runUninstall?: typeof runUninstall; createMaintenanceCutReader?: typeof createMaintenanceCutReader;
+    { runUninstall?: typeof runUninstall; runRoleLifecycle?: typeof runRoleLifecycle; createMaintenanceCutReader?: typeof createMaintenanceCutReader;
       runInstalledUpgradeRelease?: typeof runInstalledUpgradeRelease },
   previewUpgrade?: (packageSha256: string) => Promise<UpgradePreview | undefined>,
 ): {

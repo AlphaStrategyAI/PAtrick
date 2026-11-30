@@ -29,6 +29,7 @@ export type {
   LocalRecoveryRuntime, LocalWriterAdmissionController, LocalWriterAdmissionEnrollment, LocalWriterAdmissionOutcome,
 } from './local-admission.js';
 import { runUninstall } from '../host/uninstall.js';
+import { runRoleLifecycle } from '../host/role-lifecycle.js';
 export { runInstalledRecovery, type InstalledRecoveryEnrollment } from '../host/restore.js';
 import {
   createInstalledUpgradePreview, runInstalledUpgradeRelease as runGenerationUpgradeRelease,
@@ -150,7 +151,7 @@ export function runInstalledUpgradeRelease(registration: UpgradeReleaseEnrollmen
 
 const firstInstall = Object.freeze({
   bindInstallPreviewEnrollment, installBootstrapRequirements, observeInstallSession,
-  prepareFirstInstallGeneration, previewFirstInstall, runFirstInstallRelease, runUninstall,
+  prepareFirstInstallGeneration, previewFirstInstall, runFirstInstallRelease, runUninstall, runRoleLifecycle,
   createLifecycleJournalReader, createMaintenanceCutReader, runInstalledUpgradeRelease,
 });
 
@@ -1106,6 +1107,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     get installPreviews() { return hostCapabilities.installPreviews; },
     get installOperations() { return ownCapability(hostCapabilities, 'installOperations'); },
     get uninstallOperations() { return ownCapability(hostCapabilities, 'uninstallOperations'); },
+    get roleLifecycleOperations() { return ownCapability(hostCapabilities, 'roleLifecycleOperations'); },
     get upgradeCutReadbacks() { return ownCapability(hostCapabilities, 'upgradeCutReadbacks'); },
     get upgradeReleaseOperations() { return ownCapability(hostCapabilities, 'upgradeReleaseOperations'); },
     ...(registeredRecovery ? { recovery: registeredRecovery } : {}),
@@ -1212,6 +1214,7 @@ export function createRuntimeCli(provisioning: RuntimeProvisioning) {
     Object.getOwnPropertyNames(host.upgradeCutReadbacks ?? {}).length === 0 &&
     Object.getOwnPropertyNames(host.upgradeReleaseOperations ?? {}).length === 0 &&
     Object.getOwnPropertyNames(host.installOperations ?? {}).length === 0 &&
+    Object.getOwnPropertyNames(host.roleLifecycleOperations ?? {}).length === 0 &&
     Object.getOwnPropertyNames(host.uninstallOperations ?? {}).length === 0 && !publicVaultInit) assertCliRecoveryCurrent();
   return createPatrickCli(host, (): CliResult | undefined => {
     try {
@@ -1229,7 +1232,7 @@ export function createRuntimeCli(provisioning: RuntimeProvisioning) {
 
 type FirstInstallCliRegistration = Readonly<Pick<RegisteredHost,
   'identity' | 'captureHost' | 'serviceUid' | 'profile' | 'dataRoot' | 'minimumFreeBytes' |
-  'origin' | 'rpId' | 'dependencies' | 'installPreviews' | 'installOperations' | 'uninstallOperations' |
+  'origin' | 'rpId' | 'dependencies' | 'installPreviews' | 'installOperations' | 'uninstallOperations' | 'roleLifecycleOperations' |
   'lifecycleReadbacks' | 'upgradeCutReadbacks' | 'upgradeReleaseOperations'>>;
 
 export function createFirstInstallCli(registration: FirstInstallCliRegistration) {
@@ -1239,6 +1242,7 @@ export function createFirstInstallCli(registration: FirstInstallCliRegistration)
     get installPreviews() { return ownCapability(registration, 'installPreviews'); },
     get installOperations() { return ownCapability(registration, 'installOperations'); },
     get uninstallOperations() { return ownCapability(registration, 'uninstallOperations'); },
+    get roleLifecycleOperations() { return ownCapability(registration, 'roleLifecycleOperations'); },
     get lifecycleReadbacks() { return ownCapability(registration, 'lifecycleReadbacks'); },
     get upgradeCutReadbacks() { return ownCapability(registration, 'upgradeCutReadbacks'); },
     get upgradeReleaseOperations() { return ownCapability(registration, 'upgradeReleaseOperations'); },

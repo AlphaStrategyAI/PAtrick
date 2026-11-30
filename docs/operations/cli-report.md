@@ -1,12 +1,12 @@
 # CLI 与 doctor 的有限交付范围
 
-本增量提供 `deploy/cli/patrick.mjs` 的固定命令解析、可导入的 `createPatrickCli(host)` 组合接口，以及共用 `deploy/lib/doctor.mjs`。T23 的已安装 bootstrap、原生服务生命周期和双架构验收仍待交付。源码候选包的 `installable` 保持 `false`。
+本报告记录 `deploy/cli/patrick.mjs` 的固定命令和 `deploy/lib/doctor.mjs` 的诊断边界。受保护的已安装入口可登记签名操作。系统域生命周期和当前双架构候选的验收进度见[发布报告](release-report.md)。源码候选包的 `installable` 保持 `false`。
 
 ## 当前可以运行的入口
 
 在仓库中运行 `node deploy/cli/patrick.mjs doctor` 可以读取当前 Node、平台、UID 等安全本地信息，并以 `HOST_REGISTRATION_REQUIRED` 和退出码 3 明确报告可信宿主登记缺口。此入口不会从任务工作目录、环境变量、JSON 或 SQL 自动加载宿主实现。单独导入该文件没有执行副作用。
 
-安装后的可信控制器需要在进程内提供独立登记的 `RegisteredHost`；类型见 `deploy/lib/doctor.d.mts`。现阶段真实 T21/T22/T27 组件组合已在 Vitest 的 TypeScript loader 中验证，尚未证明独立 Node 安装包可运行整个服务图。运行构建必须处理 TS 导出、共享 authority 模块身份、迁移资产位置和目标架构的 SQLite 原生依赖。
+安装后的可信控制器在进程内提供独立登记的 `RegisteredHost`，类型见 `deploy/lib/doctor.d.mts`。首装和关机维护可通过 `createFirstInstallCli` 运行。当前实例的 Service、Hub 和 Worker 实测仍需对应的宿主登记与候选包。
 
 ## 固定命令与结果
 
@@ -19,9 +19,12 @@
 | backup | `--target ID` | 真实 T22 签名 reserve/run/read；同 ID 已完成结果直接读回 |
 | restore | `--target ID --manifest SHA256`，可选 `--mode drill` | 默认隔离恢复演练，使用真实 T22 算法和签名读回 |
 | install / upgrade | `--release ID` | 在可信独占 staging 中执行真实发布验证；当前候选不能安装 |
-| start / stop / uninstall | 无资源路径选择项 | 明确报告缺少的安装、排空、写者围栏和进程读回能力 |
+| start / stop | `--operation ID` | 按已登记代次和 `launchd` 清单启停。启动完成需要三角色就绪及进程读回。停止完成需要所有登记作业退出和 Service、Hub 的写者围栏 |
+| uninstall | `--operation ID` | 使用已登记清单停止后移除作业文件，保留数据 |
 
 备份和演练在可信登记齐备的 factory 中可执行。完成状态来自已认证的恢复记录；未知结果保持 `uncertain`，再次执行或读回不会重复未知副作用。隔离演练不会恢复生产写入许可。T27 的 create-only 安装器现可由已安装 CLI 的 Vault 初始化控制器组合。可信宿主在进程内登记操作和持久日志，并提供受控独占 owner；固定读回器验证签名日志并在该范围内独立观察实际文件。执行需要保留的签名批准。仅验证读回使用原计划、公开验证登记和受控锁，不需要持有批准签名或日志签名器。CLI 的 ID 参数本身不授予这些能力。
+
+启停操作使用 `start --preview --operation ID` 或 `stop --preview --operation ID` 查看绑定的数据代次和作业标签。执行后用原命令的 `--readback --operation ID` 读回签名结果。结果代表该操作当时的观察。当前就绪状态由 `doctor` 重新检查。未确认的操作保持 `uncertain`，同一 ID 可凭已落盘的观察补签完成回执。
 
 JSON 退出码：0 表示有限操作完成或预览；2 为参数无效；3 为前提缺失；4 为结果未知；5 为受阻；6 为尚无结果或已预留。命令不能凭本地备份或演练完成声明异地保护、恢复激活或公司权限已就绪。
 

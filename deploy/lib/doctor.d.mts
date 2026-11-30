@@ -4,6 +4,7 @@ import type { createLifecycleJournalReader, LifecycleRegistration } from '../run
 import type { MaintenanceCutReadbackRegistration } from '../runtime/maintenance-readback.js';
 import type { UpgradeReleaseEnrollment } from '../runtime/lifecycle-generation.js';
 import type { UninstallEnrollment } from '../host/uninstall.js';
+import type { RoleLifecycleEnrollment } from '../host/role-lifecycle.js';
 import type { createRecoveryBackupReader, createRecoveryOperations } from '../../packages/host/src/recovery/operations.js';
 import type { createNetworkInspector } from '../../packages/host/src/network/probes.js';
 import type { createNodeNetworkProbePorts } from '../../packages/host/src/network/node-probes.js';
@@ -46,6 +47,7 @@ export type RegisteredHost = {
   installPreviews?: Readonly<Record<string, InstallPreviewEnrollment>>;
   installOperations?: Readonly<Record<string, InstallReleaseEnrollment>>;
   uninstallOperations?: Readonly<Record<string, UninstallEnrollment>>;
+  roleLifecycleOperations?: Readonly<Record<string, RoleLifecycleEnrollment>>;
   upgradeCutReadbacks?: Readonly<Record<string, MaintenanceCutReadbackRegistration>>;
   upgradeReleaseOperations?: Readonly<Record<string, UpgradeReleaseEnrollment>>;
   lifecycleReadbacks?: Readonly<Record<string, LifecycleRegistration>>;

@@ -210,6 +210,8 @@ export function createPatrickCli(host, checkLiveStorage, firstInstall, previewUp
     const installSelected = installOperations && Object.hasOwn(installOperations, request.operation);
     const uninstallOperations = request.command === 'uninstall' && request.operation ? host?.uninstallOperations : undefined;
     const uninstallSelected = uninstallOperations && Object.hasOwn(uninstallOperations, request.operation);
+    const roleOperations = ['start', 'stop'].includes(request.command) && request.operation ? host?.roleLifecycleOperations : undefined;
+    const roleSelected = roleOperations && Object.hasOwn(roleOperations, request.operation);
     const upgradeCutReadbacks = request.command === 'upgrade' && request.action === 'readback' && request.operation
       ? host?.upgradeCutReadbacks : undefined;
     const upgradeCutSelected = upgradeCutReadbacks && Object.hasOwn(upgradeCutReadbacks, request.operation);
@@ -219,7 +221,7 @@ export function createPatrickCli(host, checkLiveStorage, firstInstall, previewUp
     const lifecycleReadbacks = request.action === 'readback' && lifecycleCommands.has(request.command)
       ? host?.lifecycleReadbacks : undefined;
     const lifecycle = legacyVaultReadback ? legacyVaultReadback.registration
-      : lifecycleReadbacks && !vaultInit && !installSelected && !uninstallSelected && !upgradeReleaseSelected &&
+      : lifecycleReadbacks && !vaultInit && !installSelected && !uninstallSelected && !upgradeReleaseSelected && !roleSelected &&
         Object.hasOwn(lifecycleReadbacks, request.operation)
         ? typedInit ? Object.getOwnPropertyDescriptor(lifecycleReadbacks, request.operation)?.value
           : lifecycleReadbacks[request.operation] : undefined;
@@ -227,7 +229,7 @@ export function createPatrickCli(host, checkLiveStorage, firstInstall, previewUp
     const requestedTarget = request.command === 'init' ? request.vault
       : request.command === 'install' || request.command === 'upgrade' ? request.release : lifecycleTarget;
     const lifecycleSelected = lifecycleTarget && lifecycle.plan.command === request.command && lifecycleTarget === requestedTarget;
-    if (!coldTargetSelected && !lifecycleSelected && !upgradeCutSelected && !upgradeReleaseSelected && !vaultInit?.publicRead &&
+    if (!coldTargetSelected && !lifecycleSelected && !upgradeCutSelected && !upgradeReleaseSelected && !roleSelected && !vaultInit?.publicRead &&
       !((installSelected || uninstallSelected) && request.action === 'readback')) {
       const blocked = checkLiveStorage?.();
       if (blocked) return blocked;
@@ -244,6 +246,35 @@ export function createPatrickCli(host, checkLiveStorage, firstInstall, previewUp
     if (request.action === 'select-generation' && !upgradeReleaseSelected) {
       return response(request, 'unavailable', 'UPGRADE_SELECTION_ENROLLMENT_REQUIRED',
         'Enroll the published generation and its selection authority through the protected controller.', context);
+    }
+    if (roleSelected) {
+      const enrollment = bindRegistration(() => {
+        if (host.roleLifecycleOperations !== roleOperations) throw new Error('HOST_IDENTITY_MISMATCH');
+        const field = Object.getOwnPropertyDescriptor(roleOperations, request.operation);
+        if (!field || !Object.hasOwn(field, 'value')) throw new Error('HOST_IDENTITY_MISMATCH');
+        return field.value;
+      });
+      const validate = () => { hostBinding.validate(); enrollment.validate(); };
+      const selected = { ...context, operationId: request.operation };
+      const codePrefix = request.command.toUpperCase();
+      const run = firstInstall?.runRoleLifecycle;
+      if (typeof run !== 'function') return response(request, 'unavailable', codePrefix + '_RUNTIME_REQUIRED',
+        'Provision the registered lifecycle controller.', selected);
+      try {
+        validate();
+        const result = await run(enrollment.value, identity, request.command, request.operation, request.action, validate);
+        if (result.status !== 'running_or_uncertain') validate();
+        if (result.status === 'preview') return response(request, 'preview', codePrefix + '_PREVIEW',
+          'Review the registered launchd jobs for this generation before executing.',
+          { ...selected, generationId: result.generationId, lifecyclePreview: { labels: result.labels } });
+        if (result.status === 'unavailable') return response(request, 'unavailable', codePrefix + '_RUNTIME_REQUIRED',
+          'Provision the registered readiness or writer stop authority and lifecycle signer.', selected);
+        return projectLifecycle(request, selected, result);
+      } catch {
+        let code = 'ROLE_LIFECYCLE_ADMISSION_FAILED';
+        try { validate(); } catch { code = 'HOST_IDENTITY_MISMATCH'; }
+        return response(request, 'blocked', code, 'Inspect the enrolled generation, launchd inventory and signed operation records.', selected);
+      }
     }
     if (uninstallSelected) {
       const read = () => {

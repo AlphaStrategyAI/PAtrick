@@ -1703,6 +1703,7 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 }
 ~~~
 
+- [x] 接通已登记宿主的 `start` 与 `stop`。签名操作绑定本机安装实例、当前代次选择和 `launchd` 文件清单。启动确认三角色就绪，停机在两把写者锁内记录作业消失和排空。定向测试使用临时清单及故障注入验证顺序、进程变化、写者锁等待和签名回执重取。[启停登记与运行证据](../operations/release-report.md)
 - [ ] 构建并登记 §6.2 的双架构候选包。重跑 T23，从候选清单下载相应架构包，预期不匹配的签名、SHA 或架构均失败。同一目标重复安装可重取结果，重启后三服务/范围准确，已有新写入时保持当前数据，卸载保留本人数据。记录候选摘要供 T25验收。提交 `feat: ship verified install upgrade and doctor commands`。
 
 ### T24 界面基线、动效及无障碍
