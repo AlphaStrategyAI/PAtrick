@@ -6,17 +6,17 @@ import Database from 'better-sqlite3';
 import { withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
 import { autoloopCardIndexSql, readPinnedAutoloopSchema } from './autoloop-schema.js';
 import { assertName, assertRelative, canonical, containedPath, digest, durableJson, durableWrite, fileHash, publishDirectory, walkFiles } from './files.js';
-import { verifyWithdrawalChain } from './witness.js';
 import { assertVaultRoot, captureVaults, readVaultFile, verifyVaultRegistrations, withVaultRoot } from './vaults.js';
+import { verifyWithdrawalChain } from './withdrawals.js';
 import type {
   RecoveryArtifact, RecoveryDatabaseQuery, RecoveryDatabaseReader, RecoveryDatabases, RecoveryDatabaseState, RecoveryFreezeLease,
-  RecoveryFreezePort, RecoveryManifest, RecoveryManifestAuthority, RecoveryOffHostPort, RecoveryScope, RecoverySet, WithdrawalEntry,
+  RecoveryFreezePort, RecoveryManifest, RecoveryManifestAuthority, RecoveryScope, RecoverySet, WithdrawalEntry,
 } from './types.js';
 
 export type RecoveryBackupOptions = {
   root: string; databases: RecoveryDatabases; authority: RecoveryManifestAuthority;
   nativeHubBinding?: Readonly<{ database: SqliteDatabase; domains: readonly string[] }>;
-  freeze?: RecoveryFreezePort; readDatabase?: RecoveryDatabaseReader; offHost?: RecoveryOffHostPort; now?: () => Date;
+  freeze?: RecoveryFreezePort; readDatabase?: RecoveryDatabaseReader; now?: () => Date;
 };
 
 function readAutoloopHub(db: RecoveryDatabaseQuery): RecoveryDatabaseState {
@@ -164,7 +164,7 @@ export function createRecoveryBackup(options: RecoveryBackupOptions) {
           schemaVersion: '1.0', setId: scope.setId, createdAt: now().toISOString(), cutId: lease.cutId,
           domains: structuredClone(scope.domains), versionLocks: { ...scope.versionLocks }, databases: before,
           artifacts, vaults: vaultInventory.vaults, completeness: { recoverable: gaps.length === 0, gaps },
-          protection: { status: 'local_only', targetId: null, snapshotId: null, recoveryCredentialRef: null, verifiedAt: null },
+          protection: { status: 'local_only' },
         };
         assertVaultRoots();
         const bytes = Buffer.from(canonical(manifest));
@@ -181,15 +181,6 @@ export function createRecoveryBackup(options: RecoveryBackupOptions) {
         set = retainSetEvidence({ directory, manifest, manifestHash: digest(bytes) }, canonical({ manifest, signature, keyId: options.authority.keyId }));
       } finally {
         await lease.release();
-      }
-      if (options.offHost) {
-        const protectedReceipt = await options.offHost.protect(set);
-        if (!protectedReceipt.encrypted || !protectedReceipt.offHost || !protectedReceipt.verified
-          || protectedReceipt.manifestHash !== set.manifestHash || !protectedReceipt.targetId || !protectedReceipt.snapshotId
-          || !protectedReceipt.recoveryCredentialRef || canonical([...protectedReceipt.domains].sort()) !== canonical(scope.domains.map((domain) => domain.domain).sort())) {
-          throw new Error('RECOVERY_OFF_HOST_UNCONFIRMED');
-        }
-        await durableJson(join(directory, 'off-host-receipt.json'), protectedReceipt);
       }
       return set;
     },
@@ -348,12 +339,12 @@ function assertManifest(value: unknown): asserts value is RecoveryManifest {
     || !manifest.versionLocks || typeof manifest.versionLocks !== 'object' || !Object.keys(manifest.versionLocks).length
     || !manifest.databases?.service || !manifest.databases?.hub || !Array.isArray(manifest.domains) || !manifest.domains.length
     || !Array.isArray(manifest.artifacts) || !Array.isArray(manifest.vaults) || !manifest.completeness || typeof manifest.completeness.recoverable !== 'boolean'
-    || !Array.isArray(manifest.completeness.gaps) || !['local_only', 'off_host_verified'].includes(manifest.protection?.status)) throw new Error('RECOVERY_MANIFEST_INVALID');
+    || !Array.isArray(manifest.completeness.gaps) || manifest.protection?.status !== 'local_only') throw new Error('RECOVERY_MANIFEST_INVALID');
   assertName(manifest.setId);
   exactKeys(manifest, ['schemaVersion', 'setId', 'createdAt', 'cutId', 'domains', 'versionLocks', 'databases', 'artifacts', 'vaults', 'completeness', 'protection']);
   exactKeys(manifest.databases, ['service', 'hub']);
   exactKeys(manifest.completeness, ['recoverable', 'gaps']);
-  exactKeys(manifest.protection, ['status', 'targetId', 'snapshotId', 'recoveryCredentialRef', 'verifiedAt']);
+  exactKeys(manifest.protection, ['status']);
   if (manifest.completeness.gaps.some((gap) => typeof gap !== 'string' || !gap)
     || (manifest.completeness.recoverable && manifest.completeness.gaps.length)
     || Object.values(manifest.versionLocks).some((version) => typeof version !== 'string' || !version)
@@ -370,11 +361,7 @@ function assertManifest(value: unknown): asserts value is RecoveryManifest {
       files.add(migration.file);
     }
   }
-  if (manifest.protection.status === 'local_only') {
-    if (manifest.protection.targetId !== null || manifest.protection.snapshotId !== null || manifest.protection.recoveryCredentialRef !== null
-      || manifest.protection.verifiedAt !== null) throw new Error('RECOVERY_MANIFEST_INVALID');
-  } else if (!manifest.protection.targetId || !manifest.protection.snapshotId || !manifest.protection.recoveryCredentialRef
-    || !manifest.protection.verifiedAt || !Number.isFinite(Date.parse(manifest.protection.verifiedAt))) throw new Error('RECOVERY_MANIFEST_INVALID');
+  if (manifest.protection.status !== 'local_only') throw new Error('RECOVERY_MANIFEST_INVALID');
   const paths = new Set<string>();
   for (const artifact of manifest.artifacts) {
     exactKeys(artifact, ['path', 'hash', 'bytes', 'kind', 'domain']);

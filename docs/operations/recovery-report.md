@@ -2,6 +2,8 @@
 
 记录日期：2026-11-17。工作目录：`.worktrees/impl-patrick-plan`。本记录覆盖恢复模块与真实临时 SQLite 数据库的本地验证。恢复库第三轮独立复审已通过（Spec PASS / Quality APPROVED），R1 在受支持的异步替换边界关闭，R2 及 C1/C4/H1/H2 的库内关闭结论保持有效；独立远程见证、真实主机 fencing、生产加密备份目标和设备灾难演练尚未验收。
 
+> **2026-11-27 单机范围修订**：当前版本收敛为单机运行，暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份。已移除独立远程 mTLS 见证（`scripts/recovery-witness.mjs`、`https-witness.mjs`、`witness.ts`、`witness-admission.ts`）和离机加密备份端口（`restic.ts`），改为单机本地一致备份（`local_only`）、本地不可变撤回链、本机隔离恢复/激活以及单机本地写者准入控制器（`deploy/runtime/local-admission.ts`）。下方关于远程见证和离机 restic 的历史段落仅保留作变更前记录。
+
 ## 已实现的本地行为
 
 `createRecoveryBackup(...).captureRecoverySet(scope)` 在冻结租约内将未决效果记为 uncertain，通过 better-sqlite3 原生 `backup()` 分别导出服务库和 Hub 库，核对前后水位、快照水位、schema 历史与 SQLite 完整性，再捕获显式登记的 Vault、blob、持久交接、vault-kit 和版本锁资源。人工稿、附件、编辑基线/意图/回执、冲突、咨询、渠道、委托、评测与业务关联包含在数据库及登记资源中。缺 blob、缺 Vault、历史撤回未成完整链或保护未确认时写明完整性缺口。

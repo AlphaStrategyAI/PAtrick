@@ -121,13 +121,9 @@
         "protection": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "targetId", "snapshotId", "recoveryCredentialRef", "verifiedAt"],
+          "required": ["status"],
           "properties": {
-            "status": { "enum": ["local_only", "off_host_verified"] },
-            "targetId": { "type": ["string", "null"] },
-            "snapshotId": { "type": ["string", "null"] },
-            "recoveryCredentialRef": { "type": ["string", "null"] },
-            "verifiedAt": { "type": ["string", "null"], "format": "date-time" }
+            "status": { "const": "local_only" }
           }
         }
       }

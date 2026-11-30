@@ -7,7 +7,7 @@ import { readPinnedAutoloopRecoveryDatabase, verifyRecoverySet } from './backup.
 import { autoloopCardIndexSql, readPinnedAutoloopSchema } from './autoloop-schema.js';
 import { assertName, canonical, containedPath, digest, durableCopy, durableJson, durableWrite, fileHash, walkFiles } from './files.js';
 import { localRecoveryCut, tableInventory, type RecoveryLocalCut } from './cut.js';
-import { claimRecoveryWriterWithCheck, verifyWithdrawalChain, type RecoveryHandoffCertificate, type RecoveryWitness, type RecoveryWitnessRecord } from './witness.js';
+import { verifyWithdrawalChain } from './withdrawals.js';
 import { assertVaultRoot, bindVaultRoot, readVaultFile, restoredVaultRoot, withVaultRoot, type BoundVaultRoot } from './vaults.js';
 import type { RecoveryDatabaseReader, RecoveryDatabases, RecoveryManifestAuthority, RecoveryReceipt, RecoveryRestoreReceipt, RecoveryVault, WithdrawalEntry } from './types.js';
 
@@ -24,11 +24,13 @@ export type RecoveryReplayPorts = {
   reconcileConsultation?(requestId: string, context: RecoveryReplayContext): Promise<RecoveryReadback>;
   reconcileNotification?(intentId: string, context: RecoveryReplayContext): Promise<RecoveryReadback>;
 };
+export type RecoveryLocalWriter = {
+  verifyStopped(domain: string): Promise<{ stopped: boolean }>;
+};
 export type RecoveryRestoreOptions = {
   recoveryRoot: string; isolationRoot: string; authority: RecoveryManifestAuthority; versionLocks: Record<string, string>;
-  readDatabase?: RecoveryDatabaseReader; survivors?: Array<{ domain: string; root: string; vaultId?: string }>; witness?: RecoveryWitness;
-  fence?: { verify(domain: string, record: RecoveryWitnessRecord): Promise<{ stopped: boolean; credentialsRevoked: boolean; proof: string }> };
-  withdrawalLog?: { independence: 'independent_authority'; readComplete(domain: string, record: RecoveryWitnessRecord): Promise<WithdrawalEntry[]> };
+  readDatabase?: RecoveryDatabaseReader; survivors?: Array<{ domain: string; root: string; vaultId?: string }>;
+  localWriter?: RecoveryLocalWriter;
   replay?: RecoveryReplayPorts;
   activation?: {
     enableDomain(input: { domain: string; writerEpoch: string; activationId: string; witnessRevision: string; directory: string }): Promise<{
@@ -40,11 +42,11 @@ export type RecoveryRestoreOptions = {
 };
 
 export function canActivateRecovery(evidence: {
-  manifestValid: boolean; sealedProofVerified: boolean; withdrawalsComplete: boolean; previousWriterFenced: boolean;
-  newerDraftsProtected: boolean; effectsReconciled: boolean; writerClaim: 'acquired' | 'lost' | 'unconfirmed';
+  manifestValid: boolean; withdrawalsComplete: boolean; localWriterStopped: boolean;
+  newerDraftsProtected: boolean; effectsReconciled: boolean;
 }): boolean {
-  return evidence.manifestValid && evidence.sealedProofVerified && evidence.withdrawalsComplete
-    && evidence.previousWriterFenced && evidence.newerDraftsProtected && evidence.effectsReconciled && evidence.writerClaim === 'acquired';
+  return evidence.manifestValid && evidence.withdrawalsComplete && evidence.localWriterStopped
+    && evidence.newerDraftsProtected && evidence.effectsReconciled;
 }
 
 function outside(source: string, target: string): void {
@@ -52,39 +54,6 @@ function outside(source: string, target: string): void {
   if (!difference.startsWith(`..${sep}`) && difference !== '..') throw new Error('RECOVERY_ISOLATION_REQUIRED');
   const reverse = relative(resolve(target), resolve(source));
   if (!reverse.startsWith(`..${sep}`) && reverse !== '..') throw new Error('RECOVERY_ISOLATION_REQUIRED');
-}
-
-type HandoffTiming = NonNullable<RecoveryHandoffCertificate['timing']>;
-
-function utcTime(value: unknown): number {
-  if (typeof value !== 'string') return NaN;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value ? timestamp : NaN;
-}
-
-function measureHandoff(receipt: RecoveryRestoreReceipt, timings: readonly (HandoffTiming | undefined)[]): void {
-  if (!receipt.orderlyHandoff || timings.length === 0) return;
-  const started = utcTime(receipt.startedAt);
-  const finished = utcTime(receipt.finishedAt);
-  let earliestInterruption = started;
-  let greatestDataLoss = 0;
-  for (const timing of timings) {
-    if (!timing || timing.manifestSha256 !== receipt.manifestHash) return;
-    const interrupted = utcTime(timing.interruptedAt);
-    const recoveryPoint = utcTime(timing.recoveryPointAt);
-    if (!(recoveryPoint <= interrupted && interrupted <= started && started <= finished)) return;
-    earliestInterruption = Math.min(earliestInterruption, interrupted);
-    greatestDataLoss = Math.max(greatestDataLoss, interrupted - recoveryPoint);
-  }
-  receipt.rpoMs = greatestDataLoss;
-  receipt.rtoMs = finished - earliestInterruption;
-}
-
-async function verifyPreviousWriterFence(fence: RecoveryRestoreOptions['fence'], record: RecoveryWitnessRecord): Promise<boolean> {
-  try {
-    const proof = await fence?.verify(record.domain, record);
-    return proof?.stopped === true && proof.credentialsRevoked === true && proof.proof === record.certificate?.fenceProof;
-  } catch { return false; }
 }
 
 export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
@@ -112,7 +81,7 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
       const restoredHubPath = nativeHub ? 'databases/hub/hub.db' : manifestHubPath;
       const receipt: RecoveryRestoreReceipt = {
         receiptId: randomUUID(), setId, manifestHash: set.manifestHash, mode, directory, startedAt, finishedAt: startedAt, elapsedMs: 0,
-        rpoMs: null, rtoMs: null, orderlyHandoff: false, external_writes: 0,
+        external_writes: 0,
         channels: { feishu: 'requires_reauthorization' }, data_domains: {}, stages: [], conflicts: [],
       };
       await stage(receipt, 'manifest_and_database_validation', now, async () => []);
@@ -139,7 +108,7 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
       service.pragma('journal_mode=WAL');
       hub.pragma('foreign_keys=ON');
       hub.pragma('journal_mode=WAL');
-      const candidates: Array<{ domain: string; winner: RecoveryWitnessRecord; cut: RecoveryLocalCut; reason: string; timing?: HandoffTiming }> = [];
+      const candidates: Array<{ domain: string; winner: LocalActivation; cut: RecoveryLocalCut; reason: string }> = [];
       try {
         requireRecoverySchema(service);
         quarantineRestoredAuthority(service, now().toISOString(), receipt.receiptId, directory);
@@ -151,29 +120,23 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
         for (const domain of set.manifest.domains) {
           const result = receipt.data_domains[domain.domain];
           const reasons = result.reasons;
-          const record = await options.witness?.current(domain.domain);
-          let sealed = false;
-          let fenced = false;
+          let stopped = false;
           let complete = false;
           let replayed = false;
           let replayCut: RecoveryLocalCut | undefined;
           let expectedGate = '';
           await stage(receipt, `withdrawal_and_handoff:${domain.domain}`, now, async () => {
-            sealed = Boolean(record && record.writerEpoch === domain.writerEpoch && record.certificate?.cutId === set.manifest.cutId
-              && await options.witness?.verifySealed(record));
-            if (!sealed) reasons.push('sealed_proof_unverified');
-            if (sealed && record) fenced = await verifyPreviousWriterFence(options.fence, record);
-            if (!fenced) reasons.push('previous_writer_not_fenced');
-            if (record && options.withdrawalLog?.independence === 'independent_authority') {
-              try {
-                const entries = await options.withdrawalLog.readComplete(domain.domain, record);
-                const backupHead = domain.withdrawal.seq === 0 ? digest('') : entries[domain.withdrawal.seq - 1]?.hash;
-                complete = sealed && verifyWithdrawalChain(domain.domain, entries, record.withdrawal)
-                  && domain.withdrawal.seq <= record.withdrawal.seq && backupHead === domain.withdrawal.hash;
-                if (complete) complete = applyWithdrawals(service, domain.domain, entries);
-              } catch { complete = false; }
-            }
+            try {
+              complete = localWithdrawalsComplete(service, domain.domain, domain.withdrawal);
+            } catch { complete = false; }
             if (!complete) reasons.push('withdrawals_incomplete');
+            stopped = false;
+            if (mode === 'activate') {
+              try {
+                stopped = (await options.localWriter?.verifyStopped(domain.domain))?.stopped === true;
+              } catch { stopped = false; }
+              if (!stopped) reasons.push('local_writer_not_stopped');
+            }
             return reasons;
           });
           await stage(receipt, `protect_surviving_vault_drafts:${domain.domain}`, now, async () => {
@@ -205,79 +168,86 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
           if (!set.manifest.completeness.recoverable) reasons.push('manifest_incomplete', ...set.manifest.completeness.gaps);
           if (mode === 'drill') reasons.push('drill_mode');
           if (mode === 'activate' && !options.activation) reasons.push('runtime_activation_unavailable');
-          const eligible = mode === 'activate' && Boolean(options.activation) && set.manifest.completeness.recoverable
-            && sealed && fenced && complete && replayed && Boolean(record);
-          if (eligible && record && options.witness && options.activation) {
+          const eligible = mode === 'activate' && Boolean(options.activation) && Boolean(options.localWriter)
+            && set.manifest.completeness.recoverable && stopped && complete && replayed;
+          if (eligible && options.localWriter && options.activation && replayCut) {
             const activationId = `${receipt.receiptId}:${domain.domain}`;
-            const cutCurrent = () => replayCut && canonical(localRecoveryCut({ service, hub }, domain.domain)) === canonical(replayCut)
-              && canonical(service.prepare('SELECT * FROM recovery_domain_gates WHERE data_domain=?').get(domain.domain)) === expectedGate;
+            const winner: LocalActivation = {
+              domain: domain.domain, writerEpoch: randomUUID(), activationId, revision: `local:${activationId}`,
+            };
+            const businessCurrent = () => canonical(localRecoveryCut({ service, hub }, domain.domain)) === canonical(replayCut)
+              && localWithdrawalsComplete(service, domain.domain, domain.withdrawal);
+            const gateCurrent = () => canonical(service.prepare('SELECT * FROM recovery_domain_gates WHERE data_domain=?').get(domain.domain)) === expectedGate;
+            const cutCurrent = () => businessCurrent() && gateCurrent();
             result.activationId = activationId;
+            result.writerEpoch = winner.writerEpoch;
             await checkpoint(service, receipt, directory, now);
             let rejected: string | undefined;
-            const claim = await claimRecoveryWriterWithCheck(options.witness, domain.domain, record.revision, activationId, async (sealedRecord) => {
-              if (canonical(sealedRecord) !== canonical(record)) rejected = 'sealed_proof_changed';
-              else if (!await verifyPreviousWriterFence(options.fence, sealedRecord)) rejected = 'previous_writer_not_fenced';
-              else {
-                try { if (!cutCurrent()) rejected = 'activation_cut_changed'; }
-                catch { rejected = 'activation_cut_changed'; }
-              }
-              return rejected === undefined;
-            });
-            if (rejected || claim === 'unsupported') {
-              result.activationId = null;
-              reasons.push(rejected ?? 'writer_claim_unconfirmed');
-            } else if (canActivateRecovery({
-              manifestValid: true, sealedProofVerified: sealed, withdrawalsComplete: complete, previousWriterFenced: fenced,
-              newerDraftsProtected: true, effectsReconciled: replayed, writerClaim: claim,
+            try {
+              if ((await options.localWriter.verifyStopped(domain.domain))?.stopped !== true) rejected = 'local_writer_not_stopped';
+              else if (!cutCurrent()) rejected = 'activation_cut_changed';
+            } catch { rejected = 'local_writer_not_stopped'; }
+            if (rejected || !canActivateRecovery({
+              manifestValid: true, withdrawalsComplete: complete, localWriterStopped: rejected === undefined,
+              newerDraftsProtected: true, effectsReconciled: replayed,
             })) {
-              const winner = await options.witness.current(domain.domain);
-              if (winner?.state === 'open' && winner.activationId === activationId && winner.parentSealedRevision === record.revision
-                && canonical(winner.withdrawal) === canonical(record.withdrawal) && replayCut) {
-                result.writerEpoch = winner.writerEpoch;
-                const pendingReason = `runtime_activation_pending:${activationId}:${replayCut.inventory}`;
-                const preparedAt = now().toISOString();
-                const prepared = withImmediateTransaction(service, () => {
-                  if (!cutCurrent()) return false;
-                  service.prepare('INSERT INTO recovery_quarantined_records VALUES (?,?,?,?,?,?)').run(
-                    receipt.receiptId, 'recovery_activation_cut', domain.domain, domain.domain,
-                    canonical({ generation: activationId, cut: replayCut, winner }), preparedAt,
-                  );
-                  persistDomain(service, domain.domain, winner.writerEpoch, 'blocked', activationId, winner.revision, receipt.receiptId, pendingReason, preparedAt);
-                  return true;
+              result.activationId = null;
+              result.writerEpoch = null;
+              reasons.push(rejected ?? 'local_writer_not_stopped');
+            } else {
+              const pendingReason = `runtime_activation_pending:${activationId}:${replayCut.inventory}`;
+              const preparedAt = now().toISOString();
+              const prepared = withImmediateTransaction(service, () => {
+                if (!cutCurrent()) return false;
+                service.prepare('INSERT INTO recovery_quarantined_records VALUES (?,?,?,?,?,?)').run(
+                  receipt.receiptId, 'recovery_activation_cut', domain.domain, domain.domain,
+                  canonical({ generation: activationId, cut: replayCut, winner }), preparedAt,
+                );
+                persistDomain(service, domain.domain, winner.writerEpoch, 'blocked', activationId, winner.revision, receipt.receiptId, pendingReason, preparedAt);
+                return true;
+              });
+              if (!prepared) {
+                result.activationId = null;
+                result.writerEpoch = null;
+                reasons.push('activation_cut_changed');
+                continue;
+              }
+              try {
+                const enabled = await options.activation.enableDomain({
+                  domain: domain.domain, writerEpoch: winner.writerEpoch, activationId, witnessRevision: winner.revision, directory,
                 });
-                if (!prepared) { reasons.push('activation_cut_changed'); continue; }
-                try {
-                  const enabled = await options.activation.enableDomain({
-                    domain: domain.domain, writerEpoch: winner.writerEpoch, activationId, witnessRevision: winner.revision, directory,
-                  });
-                  if (enabled.epochInstalled && enabled.credentialsScoped && enabled.runtimeGateVerified) {
-                    const timing = canonical(winner.certificate) === canonical(record.certificate) ? record.certificate?.timing : undefined;
-                    candidates.push({ domain: domain.domain, winner, cut: replayCut, reason: pendingReason, timing });
-                  } else {
-                    reasons.push('runtime_activation_unconfirmed');
-                    await revokeCandidate(options, service, receipt, domain.domain, winner, preparedAt);
-                  }
-                } catch {
+                if (enabled.epochInstalled && enabled.credentialsScoped && enabled.runtimeGateVerified && businessCurrent()) {
+                  candidates.push({ domain: domain.domain, winner, cut: replayCut, reason: pendingReason });
+                } else {
+                  result.activationId = null;
+                  result.writerEpoch = null;
                   reasons.push('runtime_activation_unconfirmed');
                   await revokeCandidate(options, service, receipt, domain.domain, winner, preparedAt);
                 }
-              } else reasons.push('writer_claim_unconfirmed');
-            } else reasons.push(`writer_claim_${claim}`);
+              } catch {
+                result.activationId = null;
+                result.writerEpoch = null;
+                reasons.push('runtime_activation_unconfirmed');
+                await revokeCandidate(options, service, receipt, domain.domain, winner, preparedAt);
+              }
+            }
           }
           await checkpoint(service, receipt, directory, now);
         }
         receipt.finishedAt = now().toISOString();
         receipt.elapsedMs = Math.max(0, performance.now() - startedMs);
         await checkpoint(service, receipt, directory, now);
-        const authoritative = await Promise.all(candidates.map(async (candidate) => ({
-          domain: candidate.domain, current: await options.witness?.current(candidate.domain),
-        })));
-        const published = withImmediateTransaction(service, () => {
+        const stillStopped = await Promise.all(candidates.map(async (candidate) => {
+          try { return (await options.localWriter?.verifyStopped(candidate.domain))?.stopped === true; }
+          catch { return false; }
+        }));
+        const published = stillStopped.every(Boolean) && withImmediateTransaction(service, () => {
           const valid = candidates.every((candidate) => {
             const row = service.prepare('SELECT * FROM recovery_domain_gates WHERE data_domain=?').get(candidate.domain) as Record<string, unknown> | undefined;
             const evidence = service.prepare(`SELECT row_json FROM recovery_quarantined_records
               WHERE receipt_id=? AND table_name='recovery_activation_cut' AND record_id=?`).get(receipt.receiptId, candidate.domain) as { row_json: string } | undefined;
-            return canonical(authoritative.find((item) => item.domain === candidate.domain)?.current) === canonical(candidate.winner)
+            const domain = set.manifest.domains.find((entry) => entry.domain === candidate.domain)!;
+            return localWithdrawalsComplete(service, candidate.domain, domain.withdrawal)
               && canonical(localRecoveryCut({ service, hub }, candidate.domain)) === canonical(candidate.cut)
               && row?.status === 'blocked' && row.reason === candidate.reason && row.activation_id === candidate.winner.activationId
               && row.writer_epoch === candidate.winner.writerEpoch && row.witness_revision === candidate.winner.revision
@@ -291,9 +261,7 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
             persistDomain(service, candidate.domain, candidate.winner.writerEpoch, 'open', candidate.winner.activationId,
               candidate.winner.revision, receipt.receiptId, null, receipt.finishedAt);
           }
-          receipt.orderlyHandoff = mode === 'activate' && Object.values(receipt.data_domains).every((domain) => domain.status === 'open');
           receipt.elapsedMs = Math.max(0, performance.now() - startedMs);
-          measureHandoff(receipt, candidates.map(candidate => candidate.timing));
           persistReceipt(service, receipt, receipt.finishedAt);
           return true;
         });
@@ -322,9 +290,29 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
   };
 }
 
+type LocalActivation = { domain: string; writerEpoch: string; activationId: string; revision: string };
+
+function localWithdrawalsComplete(db: SqliteDatabase, domain: string, expected: { seq: number; hash: string }): boolean {
+  const rows = db.prepare(`SELECT sequence,writer_epoch,previous_hash,entry_hash,event_json,protection
+    FROM recovery_withdrawal_log WHERE data_domain=? ORDER BY sequence`).all(domain) as Array<{
+    sequence: number; writer_epoch: string; previous_hash: string; entry_hash: string; event_json: string; protection: string;
+  }>;
+  if (rows.some((row) => row.protection !== 'protected')) return false;
+  const entries: WithdrawalEntry[] = rows.map((row) => ({
+    domain, seq: row.sequence, writerEpoch: row.writer_epoch, previousHash: row.previous_hash,
+    hash: row.entry_hash, event: JSON.parse(row.event_json) as WithdrawalEntry['event'],
+  }));
+  const events = db.prepare('SELECT * FROM withdrawal_events WHERE data_domain=?').all(domain) as Array<Record<string, unknown>>;
+  const pending = db.prepare('SELECT event_id FROM recovery_withdrawal_pending WHERE data_domain=? LIMIT 1').get(domain);
+  return !pending && verifyWithdrawalChain(domain, entries, expected) && entries.length === events.length
+    && events.every((event) => entries.some((entry) => entry.event.eventId === event.event_id
+      && entry.event.epoch === event.epoch && entry.event.targetKind === event.target_kind && entry.event.targetId === event.target_id
+      && entry.event.targetVersion === event.target_version && entry.event.reason === event.reason && entry.event.createdAt === event.created_at));
+}
+
 async function revokeCandidate(
   options: RecoveryRestoreOptions, database: SqliteDatabase, receipt: RecoveryReceipt,
-  domain: string, winner: RecoveryWitnessRecord, timestamp: string,
+  domain: string, winner: LocalActivation, timestamp: string,
 ) {
   try {
     database.prepare(`UPDATE recovery_domain_gates SET status=CASE WHEN status='protection_pending' THEN status ELSE 'blocked' END,
@@ -536,33 +524,3 @@ async function reconcileDomainCut(context: RecoveryReplayContext, ports?: Recove
   return { reasons, cut };
 }
 
-function applyWithdrawals(db: SqliteDatabase, domain: string, entries: WithdrawalEntry[]): boolean {
-  return withImmediateTransaction(db, () => {
-    for (const entry of entries) {
-      const event = entry.event;
-      const old = db.prepare('SELECT * FROM withdrawal_events WHERE event_id=?').get(event.eventId) as Record<string, unknown> | undefined;
-      if (old && (old.data_domain !== domain || old.target_kind !== event.targetKind || old.target_id !== event.targetId
-        || old.target_version !== event.targetVersion || old.epoch !== event.epoch || old.reason !== event.reason || old.created_at !== event.createdAt)) throw new Error('RECOVERY_WITHDRAWAL_CONFLICT');
-      db.prepare('INSERT OR IGNORE INTO withdrawal_events VALUES (?,?,?,?,?,?,?,?)').run(
-        event.eventId, domain, event.targetKind, event.targetId, event.targetVersion, event.epoch, event.reason, event.createdAt,
-      );
-      const logged = db.prepare('SELECT entry_hash FROM recovery_withdrawal_log WHERE data_domain=? AND sequence=?').get(domain, entry.seq) as { entry_hash: string } | undefined;
-      if (logged && logged.entry_hash !== entry.hash) throw new Error('RECOVERY_WITHDRAWAL_CONFLICT');
-      db.prepare('INSERT OR IGNORE INTO recovery_withdrawal_log VALUES (?,?,?,?,?,?,?)').run(
-        domain, entry.seq, entry.writerEpoch, entry.previousHash, entry.hash, JSON.stringify(event), 'protected',
-      );
-      db.prepare("UPDATE recovery_withdrawal_log SET protection='protected' WHERE data_domain=? AND sequence=?").run(domain, entry.seq);
-      db.prepare('DELETE FROM recovery_withdrawal_pending WHERE event_id=? AND data_domain=?').run(event.eventId, domain);
-      if (event.targetKind === 'standard') {
-        db.prepare("UPDATE standard_versions SET status='withdrawn' WHERE standard_id=? AND version=? AND data_domain=?").run(event.targetId, event.targetVersion, domain);
-      } else if (event.targetKind === 'evidence') {
-        db.prepare("UPDATE evidence_refs SET status='retracted',withdrawal_epoch=? WHERE evidence_id=? AND data_domain=?").run(event.epoch, event.targetId, domain);
-        db.prepare(`UPDATE knowledge_records SET status='withdrawn' WHERE data_domain=? AND knowledge_id IN (
-          SELECT knowledge_id FROM evidence_refs WHERE evidence_id=? AND data_domain=?)`).run(domain, event.targetId, domain);
-      } else if (event.targetKind === 'knowledge') {
-        db.prepare("UPDATE knowledge_records SET status='withdrawn' WHERE knowledge_id=? AND data_domain=?").run(event.targetId, domain);
-      } else if (event.targetKind !== 'report') return false;
-    }
-    return true;
-  });
-}

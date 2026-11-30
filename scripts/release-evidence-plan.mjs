@@ -53,7 +53,7 @@ export const productCoverage = [
   {
     id: 'C8',
     clauses: '产品§6–7；技术§6、A4',
-    acceptance: 'T21 双 VPN 和原健康依赖复验；T22 两库水位、撤回、Vault 新稿、旧主机未停；T23 空机安装与升级；T25 真实隔离恢复',
+    acceptance: 'T21 双 VPN 和原健康依赖复验；T22 两库水位、撤回、Vault 新稿、本机写者未停；T23 空机安装与升级；T25 真实隔离恢复',
     tasks: ['T21', 'T22', 'T23', 'T25'],
   },
   {
@@ -247,7 +247,7 @@ export const releaseEvidencePlan = {
         command: vitest('tests/admission/T27-rehearsal.test.ts'),
         kind: 'admission',
         blockedBy: { type: 'path-absent', path: '/Library/Application Support/PAtrick' },
-        blockedReason: '生产服务身份下的 Vault 往返、原生重启与跨设备同步需要已安装的服务身份；本机没有该安装目录。',
+        blockedReason: '生产服务身份下的 Vault 往返、原生重启与离线后台回写需要已安装的服务身份；本机没有该安装目录。',
       },
     ],
   },

@@ -5,7 +5,6 @@ import { withImmediateTransaction, type SqliteDatabase } from '@patrick/storage'
 import { assertName, assertRelative, canonical, containedPath, digest, durableJson, durableWrite } from './files.js';
 import { persistDomain, requireRecoverySchema } from './restore.js';
 import type { RecoveryReceipt } from './types.js';
-import type { RecoveryWitness } from './witness.js';
 
 export type OwnerRecoveryImport = {
   importId: string; accountId: string; domain: string; controlReceiptRef: string;
@@ -19,7 +18,7 @@ export type RecoveryOwnerControl = {
 };
 
 export function createOwnerRecoveryImporter(options: {
-  database: SqliteDatabase; isolationRoot: string; witness?: RecoveryWitness; control?: RecoveryOwnerControl; now?: () => Date;
+  database: SqliteDatabase; isolationRoot: string; control?: RecoveryOwnerControl; now?: () => Date;
 }) {
   const db = options.database;
   const now = options.now ?? (() => new Date());
@@ -45,10 +44,8 @@ export function createOwnerRecoveryImporter(options: {
         const outcome = db.prepare("SELECT receipt_json FROM recovery_receipts WHERE receipt_id=? AND mode='owner_import'").get(input.importId) as { receipt_json: string } | undefined;
         if (!outcome) throw new Error('RECOVERY_IMPORT_OUTCOME_UNAVAILABLE');
         const receipt = JSON.parse(outcome.receipt_json) as RecoveryReceipt;
-        return { ...receipt, rpoMs: null, rtoMs: null };
+        return receipt;
       }
-      if (!options.witness) throw new Error('RECOVERY_WITNESS_STATUS_UNKNOWN');
-      if (await options.witness.current(input.domain)) throw new Error('RECOVERY_WITNESS_AVAILABLE');
       const startedAt = now().toISOString();
       const startedMs = performance.now();
       const epoch = randomUUID();
@@ -60,7 +57,7 @@ export function createOwnerRecoveryImporter(options: {
       const directory = await mkdtemp(join(actualIsolation, `${input.importId}-`));
       const receipt: RecoveryReceipt = {
         receiptId: input.importId, setId: input.importId, mode: 'owner_import', directory, startedAt, finishedAt: startedAt,
-        elapsedMs: 0, rpoMs: null, rtoMs: null, orderlyHandoff: false, external_writes: 0, channels: { feishu: 'requires_reauthorization' },
+        elapsedMs: 0, external_writes: 0, channels: { feishu: 'requires_reauthorization' },
         data_domains: { [input.domain]: { status: 'blocked', writerEpoch: epoch, activationId: null, reasons: ['owner_import_in_progress'] } },
         stages: [], conflicts: [],
       };
@@ -80,7 +77,6 @@ export function createOwnerRecoveryImporter(options: {
         const proof = await options.control.verify(structuredClone(input));
         if (!proof.authenticatedOwner || !proof.trustedControl || proof.domain !== input.domain
           || proof.controlReceiptRef !== input.controlReceiptRef) throw new Error('RECOVERY_OWNER_CONTROL_REQUIRED');
-        if (await options.witness.current(input.domain)) throw new Error('RECOVERY_WITNESS_AVAILABLE');
         const objects: Array<{ path: string; hash: string; bytes: number }> = [];
         for (const path of input.approvedPaths) {
           const source = await containedPath(input.root, path);

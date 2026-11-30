@@ -17,7 +17,7 @@
 - 每项写入保留精确版本与幂等回执。跨库、文件系统及外部平台通过持久意图和读回对账收口；未知结果保持未知。
 - 个人与公司资料域贯通采集、检索、模型、日志及备份。原稿、生成视图、SQLite/WAL、凭据及执行器 HOME 按 §3 和 §6 分配读写边界。
 - 发布门槛包括至少 10 个种子案例和 5 个独立留出案例；引用准确率初始目标 ≥95%，关键越权、应问未问及受控召回撤回材料零容忍。
-- 主机初始模型并发 1、队列上限 1000、附件 20MB。有序交接的恢复目标 RPO ≤24 小时、RTO ≤2 小时，每周维护以 1 小时为约束。
+- 主机初始模型并发 1、队列上限 1000、附件 20MB。当前版本仅支持单机运行与本机本地一致备份/隔离恢复，暂不保证双机运行与双机互备，每周维护以 1 小时为约束。
 - 语言模式 `system/en/zh`。触达至少 44×44px，普通文字对比度 ≥4.5:1，运行标识为 80×80px、4.8 秒循环并尊重减少动效。
 
 ---
@@ -31,6 +31,8 @@
 v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、验证和提交的实际状态，§9.1 记录仍然缺少真实设备、真实渠道、真实主机或真实试点的验收步骤及其原因。逐场景的命令、退出码、版本和证据 hash 在 `release-evidence/`，由 `scripts/check-release-evidence.mjs` 校验；缺真实能力时标 blocked 或 pending，不写 passed。原型和本地夹具不构成真实后端、渠道或设备验收。
 
 2026-11-21：内网与外网连通性目标改为运行设置，不写死在探针里。当前值是内网 `git.lifepilot.xyz`、外网 `www.google.com`。本机两种启动顺序不能并用，T21 记录 `dual_path=false`，替代路径是 `controlled_rotation`。
+
+2026-11-27：范围收敛为单机运行。当前版本暂时只支持在一台已登记主机上运行 PAtrick，暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份；移除双机 `peer` 心跳、`device_split` 分机方案、独立远程 mTLS `RecoveryWitness`、跨机主备 CAS 切换与离机互备副本，保留单机本地一致备份（`local_only`）、本机隔离恢复、本地不可变撤回链和单机写者准入。
 
 ## 1. 目标、范围与完成标准
 
@@ -53,7 +55,8 @@ v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、�
 
 - 业务成果的合并和部署按后续独立委托设计。当前成果在方案 PR 核验后交付。
 - L3 多步自主规划待范围内 L2 有可追溯的结果后再评估。新增平台和资料域逐个验证授权与撤回能力。
-- 多租户 SaaS、双主和独立消息队列随实际吞吐或可用性需求再评估。首版沿用单领域写者及 Autoloop 调度。
+- 双机运行、两台机器互为备份（跨机主备切换、独立远程见证、离机加密互备副本、跨机 `peer` 心跳与 `device_split` 分机 VPN）暂不纳入当前版本，待单机闭环稳定后再按需评估。
+- 多租户 SaaS、双主和独立消息队列随实际吞吐或可用性需求再评估。首版沿用单机单领域写者及 Autoloop 调度。
 
 部署 PAtrick 自身属于本期交付，由 T23 打包并由 T25/T26 验收和发布。
 
@@ -461,14 +464,14 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 
 飞书传输选定官方SDK出站长连接，固定版本和实际企业自建应用分别验证消息与新版卡片回调；不需要公网入站端口。若所选SDK/平台能力不通过，飞书显示受阻并阻止其准入，不能静默改成公开Webhook或假称可答题；Web仍可用。
 
-主机为Mac mini（24GB/200GB），Mac Pro（16GB/100GB）承担开发/隔离恢复；只有获得公司访问资格的设备才接内网GitLab。起步模型并发1，后台服务不依赖浏览器/编辑器常开，不做双主。
+当前版本仅在单台已登记 Mac 主机上运行全部核心服务（`patrick-service`、Autoloop hub/worker、Lima 隔离执行器与 Obsidian/Vault 同机部署），暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份。只有获得公司访问资格的设备才接内网 GitLab。起步模型并发 1，后台服务不依赖浏览器/编辑器常开。
 
 2026-11-26 已确认使用当前 MacBook Pro 作为 T23 安装与升级、T27 Obsidian 与 Vault 的实机验收目标。验收记录设备、原生架构和安装实例。
 
 | 单元 | 运行身份与边界 | 启动/健康 |
 |---|---|---|
 | Caddy同源TLS入口 | 固定Web origin/RP ID，服务仅监听loopback；跨设备使用已登记私有网络/DNS/证书 | TLS与origin检查；证书未信任时不能假装passkey可用 |
-| Obsidian Desktop / Vault | 默认在Mac mini的本人桌面安装；Reader只读人工稿；真实Vault仅交固定处理器访问，新建稿与生成区写入分别受限；安装器/doctor/设置页共用VaultConnection Inspector与作用域证明 | 按需打开编辑；Reader/Projector由后台服务运行，退出Obsidian或重启主机不停止采集/业务；分别检查桌面端和Vault状态 |
+| Obsidian Desktop / Vault | 默认在当前单台主机的本人桌面安装，与后台服务同机；Reader只读人工稿；真实Vault仅交固定处理器访问，新建稿与生成区写入分别受限；安装器/doctor/设置页共用VaultConnection Inspector与作用域证明 | 按需打开编辑；Reader/Projector由后台服务运行，退出Obsidian或重启主机不停止采集/业务；分别检查桌面端和Vault状态 |
 | patrick-service | 控制身份，唯一领域库写者；Web输出脱敏/按域裁剪 | launchd；livez看存活，readyz看DB/必要依赖和当前门禁；可选渠道、编辑器与任务前置条件分开，不按“所有连接都绿”判断服务健康 |
 | Feishu transport | 官方SDK企业自建应用出站长连接；事件与卡片回调分开订阅/准入，不公开Web/hub入口 | service集成受监督模块，仅一个主动消费者；durable inbox后快速确认，异步处理/重连去重；doctor分别显示收/发/回传 |
 | Autoloop hub/worker | hub管理凭据仅可信适配器持有；不对浏览器/模型暴露 | 独立launchd；公开API状态与seq、worker心跳分别检查 |
@@ -511,9 +514,9 @@ doctor返回状态、证据/时间、影响和一个下一步，覆盖实际服�
 
 ### 6.3 网络与资源验收
 
-心跳异常先查本机。hub 正常但运行设置中的连通性目标不可达时，触发目标诊断。内网目标当前为 `git.lifepilot.xyz`，由 OpenVPN 路径负责；外网目标当前为 `www.google.com`，由 Shadowrocket 路径负责。不把 GitHub 或 GitLab 当作这两项的默认值。401/403归身份，429退避，TLS失败不得靠关闭校验修复。VPN 只保留 OpenVPN 与 Shadowrocket。按实际设备测试两种启动顺序、两个已生效目标的并发、企业 DNS 及重连；不能并用则 dual_path=false，并按许可分机或受控轮换。
+状态异常先查本机。hub 正常但运行设置中的连通性目标不可达时，触发目标诊断。内网目标当前为 `git.lifepilot.xyz`，由 OpenVPN 路径负责；外网目标当前为 `www.google.com`，由 Shadowrocket 路径负责。不把 GitHub 或 GitLab 当作这两项的默认值。401/403 归身份，429 退避，TLS 失败不得靠关闭校验修复。VPN 只保留 OpenVPN 与 Shadowrocket。按实际设备测试两种启动顺序、两个已生效目标的并发、企业 DNS 及重连；不能并用则 `dual_path=false`，单机替代路径为 `controlled_rotation`（暂不包含跨机 `device_split` 与 `peer` 目标）。
 
-所有路由/DNS/代理/VPN动作持同一主机锁与network_epoch；回退只撤本轮拥有且仍匹配版本的变更。重试有次数、冷却与总时长，MFA只产生一个待处理问题；修复后同时复验故障目标、原健康目标和peer。网络恢复不创建新业务根，不越过待答/暂停门禁。
+所有路由/DNS/代理/VPN 动作持同一主机锁与 `network_epoch`；回退只撤本轮拥有且仍匹配版本的变更。重试有次数、冷却与总时长，MFA 只产生一个待处理问题；修复后同时复验故障目标与原健康目标。网络恢复不创建新业务根，不越过待答/暂停门禁。
 
 初始队列上限1000、附件20MB。采集流分段计数，超限中断临时文件和该次采集，保留原游标。磁盘<30GB告警、<15GB暂停大附件/新副本。完成副本7天、普通session14天可清理，活跃引用、问题和恢复集合继续保留。
 
@@ -523,19 +526,19 @@ T25以 `fixtures/perf/baseline.json` 固定负载，包含 1000 条排队更新�
 
 ### 6.4 备份、恢复与升级
 
-每日RecoverySet：冻结入口/claim/回执/effect写者，排空或停止执行树，标记未决调用；用SQLite backup API保存两库，写blob/Vault映射、人工稿/附件、修订基线/新稿意图/编辑回执、vault-kit/本机映射与冲突、未结问题/答案/咨询、配置效果、委托/评测、版本锁与撤回水位。manifest列hash、schema、完整性及缺口，校验后才标可恢复。无法冻结的输入必须有持久交接日志。
+每日本地 RecoverySet：冻结本机入口/claim/回执/effect 写者，排空或停止执行树，标记未决调用；用 SQLite backup API 保存两库，写 blob/Vault 映射、人工稿/附件、修订基线/新稿意图/编辑回执、vault-kit/本机映射与冲突、未结问题/答案/咨询、配置效果、委托/评测、版本锁与本地撤回链水位。manifest 列 hash、schema、完整性及缺口，校验后才标可恢复。无法冻结的输入必须有持久交接日志。
 
-默认保存并校验本地 RecoverySet（`local_only`），供隔离演练、维护和升级使用。离机备份按需启用。启用后用 restic 将已签名的 RecoverySet 加密复制到经授权的独立目标，按资料域核对授权、独立保管恢复凭据，完整读回后保存独立保护回执。选择启用的目标缺少回执时，离机保护仍待确认。网盘同步目录仅按本地副本处理，活跃数据库置于同步根之外。
+当前单机版本仅保存并校验本地 RecoverySet（`local_only`），供本机隔离演练、维护和升级使用；暂不实现离机加密副本或双机互备。网盘同步目录不作为恢复保证，活跃数据库须置于任何同步根之外。
 
 RecoverySet也保存渠道配置/绑定/配对挑战、test发送意图与回执、渠道inbox/outbox及业务关联。恢复先隔离旧渠道未决项，不能自动重发；历史已核验答案仍按业务恢复协议去重对账。
 
-**撤回水位证明**。已登记的权威目标保持独立、强一致的 RecoveryWitness，含 `domain`、`writer_epoch`、`open/sealed`、撤回 seq/hash、交接证书和写者身份。撤回立即阻断本机相关域，异地日志确认前为 `protection_pending`。旧写者停止并完成入站、两库及撤回对账后才可封存。恢复须核对当前封存证书及旧写者隔离证明，再应用完整日志。真正启用前，候选以该封存记录的精确修订做一次 CAS，写入 `open`、新 epoch 和唯一激活 ID；只有读回自己的获胜记录才开放权限。响应丢失先按激活 ID 读回。竞争失败、无法确认当前见证、仍为 `open` 或日志缺段时，相关域保持关闭。日志可找回时先补齐，再走有序交接。见证不可达且所有者完成本人认证后，T22 允许逐域经可信控制导入幸存的 Vault 或备份：导入使用新 epoch，不自动重发飞书或外部效果，该域在导入完成前保持关闭。这条路径单独计时，不算 RTO≤2 小时的有序交接。见证只保存控制记录。离机备份与保留期限由现有备份工具负责。
+**本地撤回链与单机写者准入**。撤回事件立即阻断本机相关资料的召回与写入，并经本地撤回日志器原子写入不可变哈希链（`recovery_withdrawal_log`）后清除待保护标记。本机服务启动与重启由单机本地写者准入控制器（`createLocalWriterAdmissionController`）核对 `recovery_domain_gates` 与未结撤回记录：正常本机启动/重启开放已登记域；存在未落账撤回、隔离演练或未核验恢复态时保持关闭。本版不引入跨机远程 `RecoveryWitness`、跨机 CAS 竞选或双机交接证书。当本机备份损坏或丢失时，所有者完成本人认证后仍可经可信控制逐域导入幸存 Vault 原稿：导入使用新 epoch，不自动重发飞书或外部效果，导入完成前该域保持关闭。
 
 恢复后的飞书强制进入disabled/requires_reauthorization：生成新的随机channel_incarnation（不能仅把备份中的计数加一），使旧配对挑战、binding可信状态、ready/测试回执及待发队列失效；历史记录留审计。重新校验当前凭据/租户、完成新的本人配对、往返测试及Web可信启用后，才建立带新incarnation的卡片映射；旧回调和旧测试不得恢复业务或就绪状态。此流程是一次新的明确授权，不从旧备份推断最新渠道仍可用；也不替代全局撤回/委托水位校验。T22恢复演练覆盖这一门禁。
 
-恢复命令默认演练模式、隔离目录、无生产写凭据/同步器。依次校验manifest/两库版本→追平最新撤回→保护较新Vault原稿与冲突→补采pending_ingest→对账hub事件/卡片/未决答案、配置与effect→重建投影→使旧Web会话失效→确认单写者。无法确认旧主机已停并撤销旧写凭据时，禁止恢复机对外写。通过后才逐域开放。
+恢复命令默认演练模式（`drill`）、隔离目录、无生产写凭据/同步器。依次校验 manifest/两库版本 → 校验本地撤回链完整且无未结待保护撤回 → 保护较新 Vault 原稿与冲突 → 补采 `pending_ingest` → 对账 hub 事件/卡片/未决答案、配置与 effect → 重建投影 → 使旧 Web 会话失效。正式在本机启用（`activate`）前还须确认本机旧写者已停机并经连接级恢复门禁放行，通过后才逐域开放。
 
-升级先停新派工并备份，再安装候选版本、schema迁移与合同回放、研究任务灰度、切换current。新写入前可退回旧程序/库；出现新写入后须执行经验证的逆向/前向修复，不能拿旧备份覆盖。有序交接目标 RPO≤24 小时、RTO≤2 小时，以实际完整演练计时证明。失去本机及本地副本的恢复能力仅在启用离机备份并完成实际恢复验收后确认。撤回保护按当前撤回水位核验。
+升级先停新派工并备份，再安装候选版本、schema 迁移与合同回放、研究任务灰度、切换 `current`。新写入前可退回旧程序/库；出现新写入后须执行经验证的逆向/前向修复，不能拿旧备份覆盖。当前单机版本不宣称跨机有序交接 RPO/RTO 目标，也不宣称本机彻底损毁后的异机恢复能力；本地撤回保护按本机撤回链水位核验。
 
 ## 7. 可执行任务清单
 
@@ -577,7 +580,7 @@ RecoverySet也保存渠道配置/绑定/配对挑战、test发送意图与回执
 | ID / 预计小时 | 依赖 | 开发交付 | 必测与完成证据 |
 |---|---|---|---|
 | T21 主机网络与固定修复 · 8–14 | T03,T08,T13,T17 | Host Supervisor、锁/epoch、VPN探针、冷却/MFA、双目标复验；探针读取运行设置中的内网与外网网站 | hub正常目标失败、双VPN启动顺序、两个已生效目标并发、DNS/代理竞态、不可并用；真实设备报告 |
-| T22 备份恢复 · 8–14 | T02,T04,T06,T10,T11,T12,T17,T18,T19,T20 | 本地 RecoverySet（含原稿/附件/修订基线/新稿意图/回执/kit及客户端事实）、冻结/交接、撤回、隔离恢复/重建；可选加密离机备份；见证不可达时的所有者逐域导入 | 错位两库、未决效果、较新原稿/旧Vault映射；撤回尾部丢失、witness陈旧/不可达；飞书旧绑定/回调/ready/停用回退；旧主机未停；见证不可达时只经可信控制导入幸存 Vault 或备份，新 epoch，不自动重发外部效果，耗时不算 2 小时交接 |
+| T22 备份恢复 · 8–14 | T02,T04,T06,T10,T11,T12,T17,T18,T19,T20 | 单机本地 RecoverySet（`local_only`，含原稿/附件/修订基线/新稿意图/回执/kit 及客户端事实）、本机冻结、本地不可变撤回链、单机隔离恢复/重建、单机写者准入与所有者逐域幸存原稿导入 | 错位两库、未决效果、较新原稿/旧 Vault 映射；本地撤回链断裂或待保护撤回未完成；飞书旧绑定/回调/ready/停用回退；本机旧写者未停禁止激活；所有者经可信控制导入幸存原稿不自动重发外部效果 |
 | T27 Obsidian与Vault部署 · 7–12 | T00,T03,T06,T07 | 官方桌面安装配方、共享VaultConnection Inspector、vault-kit、设备映射/范围预览/往返检查、单设备与升级卸载 | 真实Mac打开/编辑/入库/导回；关应用仍处理；缺应用/权限、URI不可用、模板不覆盖；obsidian-install-report |
 | T23 安装与升级 · 8–12 | T00,T03,T09,T21,T22,T27 | 双架构候选包、构建/发布工作流、签名及SBOM、Caddy/TLS、launchd/Lima、整合T27、安装/维护命令 | 空Mac安装/重启、拒绝损坏/错架构包、飞书收发诊断、升级失败时保护新数据 |
 | T24 视觉/动效/无障碍 · 8–14 | T15,T16,T17,T18,T19,T20 | 292帧及38类新增流程状态映射，三轴编辑进度/连接向导/64条关键设计跳转对照、受控浏览器基线、全页动效/响应式/键盘与读屏 | §5.3视觉门槛、logo真实状态/4.8秒、减少动效、200%缩放、无横向溢出 |
@@ -679,7 +682,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | 产品§5.5；技术§5.4.2、A2、A4 | T03/T10/T17/T20/T22/T25 | T10 `channel-lifecycle` 和真实双向探针；T17 待启用/排空各有回执；T22 恢复后旧 incarnation 回调和绑定无效 |
 | 产品§5.1–5.3、§7；技术§2.5、§5.3–5.4 | T01/T03/T05/T17/T18/T20 | T17 验证后改草稿、部分应用后复查失败；T05/T18 四种来源、启用和首次采集证据；T20 明确发送和脱敏预览 |
 | 产品§6–7；技术§4、§5.7–5.8、A3–A4 | T08/T09/T12/T25 | T08 最后额度竞争与旧 grant；T09 三后台身份、坏退出、每收费 attempt 预算；T12 远端成功响应丢失及 source/base 变化；T25 三条真实工作路线 |
-| 产品§6–7；技术§6、A4 | T21/T22/T23/T25 | T21 双 VPN 和原健康依赖复验；T22 两库水位、撤回、Vault 新稿、旧主机未停；T23 空机安装与升级；T25 真实隔离恢复 |
+| 产品§6–7；技术§6、A4 | T21/T22/T23/T25 | T21 单机双 VPN 轮换和原健康依赖复验；T22 两库水位、本地撤回链、Vault 新稿、本机旧写者未停拦截与本地恢复；T23 空机安装与升级；T25 真实隔离恢复 |
 | 产品§8–10；技术§5.6、§7.2 | T14/T15/T16/T17/T19/T24/T25 | T14 默认语言和覆盖；T15 生成中换语言后保留草稿、焦点、回执；T24 `frame-coverage`、各布局截图、键盘/读屏和动效实测 |
 
 ### 8.5 工程复核补齐的验证路径
@@ -697,7 +700,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 证据/基线 -> 候选 -> 回放与评测 -> 采用        T07/T09/T25  在途工作冻结旧版，撤回后拦截 [EVAL]
 工作计划 -> 远端创建 -> PR 首验 -> 历史核对    T12/T25      空读待核验，base 正常前进保留回执 [E2E]
 人工稿/模板 -> 暂存 -> 发布目标名              T06/T27      中断无半成品，现有文件保留
-恢复 -> 核对撤回 -> 领取新 epoch -> 启用       T22/T25      两个候选仅一方获得写权限 [E2E]
+本机恢复 -> 核对本地撤回链 -> 确认停机 -> 启用 T22/T25      隔离演练零外写，本机未停或撤回未完保持关闭
 构建版本 -> 候选签名 -> 现场验收 -> Release    T23/T26      发行摘要匹配验收，错架构可诊断
 ```
 
@@ -711,7 +714,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | `tests/integration/T12.test.ts`、`tests/e2e/T25-directory-block.spec.ts` | 丢创建响应并暂时隐藏结果，保持未知；创建窗口内 base 变化暂停交付，核验后推进 base 保留原证据且零重发。 |
 | `tests/integration/T13.test.ts`、`tests/e2e/T15.spec.ts` | 在快照与订阅之间提交状态，读回一次；断线后撤权，在两个标签页重连均拒绝旧游标和迟到响应。页面显示权限变化或重新认证入口。 |
 | `tests/integration/T07.test.ts`、`tests/admission/T25.test.ts` | 固定模型/提示/工具版本，按相同的输入、样本和预算对比当前与候选。加入撤回引用、缺证据和反例，报告接受、拒绝及无法判定的原因。 |
-| `tests/admission/T27.test.ts`、`tests/recovery/T22.test.ts` | 中断模板安装后原稿和既有模板 hash 不变；同时启用两恢复机并丢获胜响应，通过读回认出唯一写者，另一方保持关闭。 |
+| `tests/admission/T27.test.ts`、`tests/recovery/T22.test.ts` | 中断模板安装后原稿和既有模板 hash 不变；本机恢复先保护较新原稿、核验本地撤回链并确认本机旧写者停机后才允许启用，演练模式零外写且不复用旧会话/旧飞书绑定。 |
 | `tests/integration/T25.performance.test.ts`、`tests/admission/T23.test.ts` | 按 §6.3 固定负载核对查询数、慢流隔离和 checkpoint；分别下载两种架构候选，替换摘要或架构时安装失败并给出下一步。 |
 
 在 `answer-gate.ts`、`github.ts` 和 `restore.ts` 的跨系统处理器旁保留简短顺序图，随发送、读回或激活次序变更一同更新。
@@ -725,8 +728,8 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
 | T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 本机实测不能并用：单独 OpenVPN 时内网通过，单独 Shadowrocket 时外网代理通过，两种同时启动都失败。替代路径定为 `controlled_rotation`。证据是 `docs/operations/evidence/t21-registered-device-2026-11-21.json` | 本次准入通过。`release-evidence/impl-2026-11-19` 里的 T21 行仍是采集当时的 blocked |
-| T22 记录有序交接实测 RPO/RTO | 可独立部署的 mTLS 见证已接通持久撤回日志。实测需要在独立主机上部署见证和日志并取得真实写者隔离证据。本地备份可用于此演练 | `T22/recovery-set-and-restore` 的 passed 记录来自本地隔离测试 |
-| T23 在目标机下载并安装候选包 | `d7f1043` 的双架构托管候选均已下载复核。同一提交的本机 `arm64` 与托管 `x64` 验收包通过联合验签。目标 MacBook Pro 的 `arm64` 系统域初装、重复安装、首代次读回、三服务启动及 launchd 停启通过。停启后核对两代次指针、服务 UID 和登记证书下的回环 HTTPS。所有者首次登记依赖写者准入，已认证会话、整机重启、正式数据升级及卸载保留待验收。[签名与系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed，`T23/empty-host-install-and-upgrade` blocked |
+| T22 单机本地备份与隔离恢复实机演练 | 当前版本仅支持单机运行，不再要求第二台机器上的独立 mTLS 见证与跨机有序交接 RPO/RTO；保留目标机本地一致备份、本地隔离恢复演练和本地写者准入实测 | `T22/recovery-set-and-restore` 的 passed 记录来自本地隔离测试 |
+| T23 在目标机下载并安装候选包 | `d7f1043` 的双架构托管候选均已下载复核。同一提交的本机 `arm64` 与托管 `x64` 验收包通过联合验签。目标 MacBook Pro 的 `arm64` 系统域初装、重复安装、首代次读回、三服务启动及 launchd 停启通过。停启后核对两代次指针、服务 UID 和登记证书下的回环 HTTPS。单机本地写者准入已替代独立远程见证；所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[签名与系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed，`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采、卸载保留和试点同步待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
 | T25 真实三执行器与三条工作路线 | 隔离执行器已在来宾内通过准入。T10 已在真实飞书连接上完成竞答与排空。2026-11-26 只读核对了私有演练库，GitHub 分支规则集接口返回 HTTP 403。真实 PR 路线需要在支持规则集的演练库登记专用 GitHub App | `T25/provider-backed-work-routes` pending |
 | T26 运行一轮试点并发布 | 发布作业已接入草稿和发布后的双架构验签。还缺有分母的真实试点观察、维护与恢复计时，以及经 T25 验收的签名包 | `T26/observed-pilot-results` pending |
@@ -1590,7 +1593,7 @@ export function interrupts(signal: { current: boolean; kind: 'decision' | 'block
 
 **文件** `packages/host/src/network/probes.ts`、`packages/host/src/network/supervisor.ts`、`packages/host/src/network/vpn.ts`、`deploy/network-policy.schema.json`、`tests/integration/T21.test.ts`、`tests/admission/T21.test.ts`。
 
-**交接** `inspectNetwork(targets: readonly TargetId[]): Promise<NetworkReport>` 返回接口/路由/DNS/代理、TCP/TLS/身份/peer 各级证据。`repairNetwork(proposalId: string, expectedEpoch: number): Promise<RepairReceipt>` 经 T03注册固定操作，T17展示相同结果。
+**交接** `inspectNetwork(targets: readonly TargetId[]): Promise<NetworkReport>` 返回接口/路由/DNS/代理、TCP/TLS/身份各级证据（单机版本不包含跨机 `peer` 探针）。`repairNetwork(proposalId: string, expectedEpoch: number): Promise<RepairReceipt>` 经 T03 注册固定操作，T17 展示相同结果。
 
 VPN 客户端只登记 OpenVPN 与 Shadowrocket。OpenVPN 默认承担公司内网，Shadowrocket 默认承担公网网站访问。不登记 Tunnelblick 或其他 VPN 客户端。内网和外网连通性目标读取运行设置里已复查的主机名，不在探针请求中临时指定。当前内网目标是 `git.lifepilot.xyz`，外网目标是 `www.google.com`。OpenVPN 路径只认内网目标，Shadowrocket 路径只认外网目标；经另一条路径或 `198.18.0.0/15` 假 IP 到达，不算该路径通过。
 
@@ -1602,7 +1605,7 @@ expect(classifyHttp(429)).toBe('rate_limit');
 expect(mayRevert({ operationId: 'a', epoch: 4 }, { operationId: 'b', epoch: 5 })).toBe(false);
 ~~~
 
-- [x] 只按已登记设备执行固定动作。探针按本机→目标层级执行，401/403 走登录修复，429 退避，MFA 合并一次问题。路由、代理、VPN、DNS同锁；每次变更保存 owner 和新 epoch。在锁内核对下列拥有权才回退，并同时复测故障目标、原健康目标和 peer。
+- [x] 只按已登记设备执行固定动作。探针按本机→目标层级执行，401/403 走登录修复，429 退避，MFA 合并一次问题。路由、代理、VPN、DNS 同锁；每次变更保存 owner 和新 epoch。在锁内核对下列拥有权才回退，并同时复测故障目标与原健康目标。
 
 ~~~ts
 export function classifyHttp(status: number): 'identity' | 'rate_limit' | 'target' | 'healthy' {
@@ -1619,11 +1622,11 @@ export function mayRevert(owned: { operationId: string; epoch: number }, current
 
 ### T22 RecoverySet、一致备份与隔离恢复
 
-**文件** `packages/host/src/recovery/backup.ts`、`packages/host/src/recovery/witness.ts`、`packages/host/src/recovery/restore.ts`、`packages/storage/migrations/0023_recovery.sql`、`deploy/recovery-set.schema.json`、`tests/recovery/T22.test.ts`。
+**文件** `packages/host/src/recovery/backup.ts`、`packages/host/src/recovery/withdrawals.ts`、`packages/host/src/recovery/restore.ts`、`packages/host/src/recovery/owner-import.ts`、`deploy/runtime/local-admission.ts`、`packages/storage/migrations/0023_recovery.sql`、`deploy/recovery-set.schema.json`、`tests/recovery/T22.test.ts`、`tests/recovery/T22-local-admission.test.ts`。
 
-**交接** `captureRecoverySet(scope: RecoveryScope): Promise<RecoverySet>` 签出完整性清单。`restoreRecoverySet(setId: string, mode: 'drill' | 'activate'): Promise<RecoveryReceipt>` 分阶段读回，默认 drill。`claimRecoveryWriter(domain: string, sealedRevision: string, activationId: string): Promise<'acquired' | 'lost' | 'unconfirmed'>` 按 §6.4 领取新 epoch，提供真实启用前的唯一凭据。`reconcilePr`、`recoverAnswer`、来源补采、Vault 编辑、通知回执与统计重建复用已有端口。
+**交接** `captureRecoverySet(scope: RecoveryScope): Promise<RecoverySet>` 签出本地完整性清单（`local_only`）。`restoreRecoverySet(setId: string, mode: 'drill' | 'activate'): Promise<RecoveryRestoreReceipt>` 分阶段读回，默认 `drill`。`createLocalWriterAdmissionController(database, enrollments)` 负责单机首次启动、重启与运行期恢复门禁校验。`reconcilePr`、`recoverAnswer`、来源补采、Vault 编辑、通知回执与统计重建复用已有端口。当前单机版本不实现跨机远程 `RecoveryWitness`、双机 CAS 写者竞选或离机互备副本。
 
-- [x] 红测错位两库、较新 Vault 加旧备份、丢失撤回尾部、未 fence 旧写者、飞书旧回调和不确定效果；在快照中保留未完咨询和已迁移撤销事实。运行 `npm exec -- vitest run tests/recovery/T22.test.ts`，预期任一门槛误开放或数据被旧状态覆盖。
+- [x] 红测错位两库、较新 Vault 加旧备份、本地撤回链断裂/未落账、本机旧写者未停、飞书旧回调和不确定效果；在快照中保留未完咨询和已迁移撤销事实。运行 `npm exec -- vitest run tests/recovery/T22.test.ts`，预期任一门槛误开放或数据被旧状态覆盖。
 
 ~~~ts
 const restore = await restoreRecoverySet('set-old', 'drill');
@@ -1631,31 +1634,23 @@ expect(restore.external_writes).toBe(0);
 expect(restore.channels.feishu).toBe('requires_reauthorization');
 expect(restore.data_domains.personal.status).toBe('blocked');
 expect(await vaultText('标准修订/较新稿.md')).toBe('# 较新原稿');
-const competing = await Promise.all([
-  claimRecoveryWriter('personal', sealedRevision, 'activation-a'),
-  claimRecoveryWriter('personal', sealedRevision, 'activation-b'),
-]);
-expect(competing.sort()).toEqual(['acquired', 'lost']);
 ~~~
 
-- [x] 冻结入口与写者，未决调用记 uncertain，按 §6.4 用 SQLite backup API 加 Vault、blob、交接日志与版本清单构成本地完整集合。主机放行前把独立见证置 open；停止写者、证实已交接完整撤回日志后以 CAS 封存。启用离机备份时加密复制并校验目标、hash 和恢复凭据引用。
-- [x] 隔离恢复先校验闭合见证、日志和 fencing，再保护新稿/冲突、补采、逐项去重对账和重建。演练使用专用见证和隔离凭据。真实切换从权威见证读回当前证明，完成 `sealed → open` CAS 并按 activation_id 读回。撤销旧 Web 会话；用新 channel_incarnation 隔离旧测试/绑定/待发消息。按以下门禁开放范围。
+- [x] 冻结本机入口与写者，未决调用记 uncertain，按 §6.4 用 SQLite backup API 加 Vault、blob、交接日志与版本清单构成本地完整集合（`local_only`）。撤回事件通过本地撤回日志器原子落盘到不可变哈希链并清除待保护标记。
+- [x] 本机隔离恢复先校验清单与本地撤回链，再保护新稿/冲突、补采、逐项去重对账和重建。撤销旧 Web 会话；用新 `channel_incarnation` 隔离旧测试/绑定/待发消息。正式启用（`activate`）前确认本机旧写者已停并经连接级恢复门禁放行，按以下门禁开放范围。
 
 ~~~ts
 export function canActivateRecovery(evidence: {
-  manifestValid: boolean; sealedProofVerified: boolean; withdrawalsComplete: boolean;
-  previousWriterFenced: boolean; newerDraftsProtected: boolean; effectsReconciled: boolean;
-  writerClaim: 'acquired' | 'lost' | 'unconfirmed';
+  manifestValid: boolean; withdrawalsComplete: boolean;
+  localWriterStopped: boolean; newerDraftsProtected: boolean; effectsReconciled: boolean;
 }): boolean {
-  return evidence.manifestValid && evidence.sealedProofVerified && evidence.withdrawalsComplete
-    && evidence.previousWriterFenced && evidence.newerDraftsProtected
-    && evidence.effectsReconciled && evidence.writerClaim === 'acquired';
+  return evidence.manifestValid && evidence.withdrawalsComplete
+    && evidence.localWriterStopped && evidence.newerDraftsProtected
+    && evidence.effectsReconciled;
 }
 ~~~
 
-- [ ] 用已核验的 RecoverySet 在登记主机重跑 T22 有序交接。预期两个恢复候选只有一个通过 CAS，CAS 已提交但响应丢失只允许获胜 ID 继续；旧/不可达见证和失败候选保持关闭。逐项核对原事实、待确认远端效果及飞书重新授权，记录实测 RPO/RTO。提交 `feat: capture consistent recovery sets and gate restoration`。
-
-启用可选离机备份的部署还应独立演练远端快照读回、凭据恢复和失去本地副本后的恢复，并记录耗时及结果。
+- [ ] 用已核验的本地 RecoverySet 在当前已登记主机重跑 T22 本机隔离恢复与激活验收。预期演练模式零外写且不覆盖较新原稿，本机旧写者未停或本地撤回链未完时保持关闭；逐项核对原事实、待确认远端效果及飞书重新授权。提交 `feat: capture consistent recovery sets and gate restoration`。
 
 ### T27 Obsidian Desktop 与 Vault 初次部署
 

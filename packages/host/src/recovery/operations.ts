@@ -27,7 +27,7 @@ export type RecoveryBackupReadbackTarget = {
   scope: RecoveryScope;
   authority: RecoveryVerifier;
   readDatabase?: (db: RecoveryDatabaseQuery, role: 'service' | 'hub') => RecoveryDatabaseState;
-  protection?: { kind: 'local_only' } | { kind: 'off_host'; verify(set: RecoverySet): Promise<boolean> };
+  protection?: { kind: 'local_only' };
 };
 
 async function assertDirectoryAncestry(absolute: string, ancestor: string) {
@@ -86,7 +86,7 @@ function checkedIdentity(requested: RecoveryOperationTarget['identity']) {
 }
 
 async function backupBinding(request: RecoveryOperationRequest, root: string, identity: RecoveryOperationTarget['identity'],
-  target: { root: string; scope: RecoveryScope; authority: RecoveryVerifier; offHost: boolean },
+  target: { root: string; scope: RecoveryScope; authority: RecoveryVerifier },
   identifyRoot = rootIdentity): Promise<Binding> {
   const scope = structuredClone(target.scope);
   assertName(scope.setId);
@@ -96,7 +96,7 @@ async function backupBinding(request: RecoveryOperationRequest, root: string, id
   const roots = [await identifyRoot(root), await identifyRoot(target.root)];
   for (const resource of scope.resources) roots.push(await identifyRoot(resource.root));
   return { protocol: 'patrick-recovery-operation-v1', request, roots,
-    configuration: { identity, scope, authority: target.authority.keyId, offHost: target.offHost } };
+    configuration: { identity, scope, authority: target.authority.keyId } };
 }
 
 async function recordPath(root: string, binding: Binding, kind: RecordPayload['kind']) {
@@ -187,16 +187,13 @@ export function createRecoveryBackupReader(options: {
     if (!targetAuthority?.keyId || typeof targetAuthority.verify !== 'function'
       || !journalAuthority?.keyId || typeof journalAuthority.verify !== 'function') throw new Error('RECOVERY_OPERATION_UNAVAILABLE');
     const protection = registered!.protection;
-    const offHost = protection?.kind === 'off_host';
-    if (protection !== undefined && protection?.kind !== 'local_only' && (!offHost || typeof protection.verify !== 'function')) {
-      throw new Error('RECOVERY_OPERATION_UNAVAILABLE');
-    }
+    if (protection !== undefined && protection.kind !== 'local_only') throw new Error('RECOVERY_OPERATION_UNAVAILABLE');
     return {
       root: registered!.root, scope: structuredClone(registered!.scope), identity: checkedIdentity(registered!.identity),
-      journalRoot: structuredClone(options.root), readDatabase: registered!.readDatabase, offHost,
+      journalRoot: structuredClone(options.root), readDatabase: registered!.readDatabase,
       journalAuthority, journalKeyId: journalAuthority.keyId, verifyJournal: journalAuthority.verify,
       targetAuthority, authority: { keyId: targetAuthority.keyId, verify: targetAuthority.verify },
-      protection, verifyProtection: offHost ? protection.verify : undefined,
+      protection,
     };
   }
 
@@ -228,9 +225,6 @@ export function createRecoveryBackupReader(options: {
         const set = await verifyImmutableRecoverySet(path, authority, target.scope.versionLocks, target.readDatabase);
         verifyBackupOutcome(set, target.scope, outcome);
         if (canonical(set.manifest.domains) !== canonical(target.scope.domains)) throw new Error('RECOVERY_OPERATION_BINDING_MISMATCH');
-        if (target.verifyProtection && !await target.verifyProtection.call(target.protection, set)) {
-          throw new Error('RECOVERY_OFF_HOST_UNCONFIRMED');
-        }
         if (assertVerifiedSet) {
           recoverySetEvidence(set);
           assertVerifiedSet(set);
@@ -244,8 +238,8 @@ export function createRecoveryBackupReader(options: {
         || enrolled.journalAuthority !== target.journalAuthority || enrolled.journalKeyId !== target.journalKeyId
         || enrolled.verifyJournal !== target.verifyJournal || enrolled.targetAuthority !== target.targetAuthority
         || enrolled.authority.keyId !== target.authority.keyId || enrolled.authority.verify !== target.authority.verify
-        || enrolled.protection !== target.protection || enrolled.verifyProtection !== target.verifyProtection
-        || enrolled.readDatabase !== target.readDatabase || enrolled.root !== target.root || enrolled.offHost !== target.offHost
+        || enrolled.protection !== target.protection
+        || enrolled.readDatabase !== target.readDatabase || enrolled.root !== target.root
         || canonical(enrolled.scope) !== canonical(target.scope) || canonical(enrolled.identity) !== canonical(target.identity)) {
         throw new Error('RECOVERY_OPERATION_BINDING_MISMATCH');
       }
@@ -273,7 +267,7 @@ export function createRecoveryOperations(options: {
     if (request.mode === 'backup') {
       if (!backup?.options.freeze || request.manifestHash !== undefined) throw new Error('RECOVERY_OPERATION_UNAVAILABLE');
       const binding = await backupBinding(request, options.root, identity, { root: backup.options.root, scope: backup.scope,
-        authority: backup.options.authority, offHost: Boolean(backup.options.offHost) });
+        authority: backup.options.authority });
       return { binding, target };
     }
     if (!drill || !backup || !/^[a-f0-9]{64}$/.test(request.manifestHash ?? '')) throw new Error('RECOVERY_OPERATION_UNAVAILABLE');
@@ -283,8 +277,7 @@ export function createRecoveryOperations(options: {
     if (set.manifest.setId !== backup.scope.setId || set.manifestHash !== request.manifestHash
       || canonical(set.manifest.domains.map((domain) => domain.domain).sort()) !== canonical([...identity.domains].sort())) throw new Error('RECOVERY_OPERATION_BINDING_MISMATCH');
     const configuration = { identity, setId: set.manifest.setId, manifestHash: set.manifestHash, versionLocks: drill.versionLocks,
-      authority: drill.authority.keyId, survivors: drill.survivors ?? [], witness: Boolean(drill.witness), replay: Boolean(drill.replay),
-      fence: Boolean(drill.fence), withdrawalLog: Boolean(drill.withdrawalLog) };
+      authority: drill.authority.keyId, survivors: drill.survivors ?? [], localWriter: Boolean(drill.localWriter), replay: Boolean(drill.replay) };
     const binding: Binding = { protocol: 'patrick-recovery-operation-v1', request, configuration, roots };
     return { binding, target };
   }

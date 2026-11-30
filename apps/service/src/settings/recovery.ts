@@ -38,11 +38,11 @@ function configurationDigest(configuration: RecoverySettingsConfiguration, targe
   const { target } = targetFor(configuration, targetId, operation);
   return digest({ protocol: 'settings-recovery-v1', root: configuration.root, authority: configuration.authority.keyId,
     targetId, identity: target.identity, scope: target.backup!.scope, backupRoot: target.backup!.options.root,
-    backupAuthority: target.backup!.options.authority.keyId, offHost: Boolean(target.backup!.options.offHost),
+    backupAuthority: target.backup!.options.authority.keyId,
     ...(operation === 'start_restore' ? { input: inputFor(configuration, targetId, operation),
       recoveryRoot: target.drill!.recoveryRoot, isolationRoot: target.drill!.isolationRoot, authority: target.drill!.authority.keyId,
-      versionLocks: target.drill!.versionLocks, survivors: target.drill!.survivors ?? [], witness: Boolean(target.drill!.witness),
-      replay: Boolean(target.drill!.replay), fence: Boolean(target.drill!.fence), withdrawalLog: Boolean(target.drill!.withdrawalLog) } : {}),
+      versionLocks: target.drill!.versionLocks, survivors: target.drill!.survivors ?? [], localWriter: Boolean(target.drill!.localWriter),
+      replay: Boolean(target.drill!.replay) } : {}),
   });
 }
 function operationRequest(targetId: string, operation: Operation, operationId: string, input: Json): RecoveryOperationRequest {

@@ -469,59 +469,23 @@ test('ordinary SQL and a copied nonterminal checkpoint cannot publish operation 
   await expect(f.create().read(request)).rejects.toThrow('RECOVERY_OPERATION_RECORD_INVALID');
   expect(f.captures()).toBe(0);
 });
-test('actual configured off-host protection is handed off once across terminal readback', async () => {
-  const f = await fixture(); let protections = 0;
-  Object.assign(f.target.backup.options, { offHost: { async protect(set: { manifestHash: string }) {
-    protections++;
-    return { encrypted: true, offHost: true, verified: true, domains: ['personal'], targetId: 'synthetic-offhost',
-      snapshotId: 'snapshot', recoveryCredentialRef: 'synthetic-reference', verifiedAt: new Date().toISOString(), manifestHash: set.manifestHash };
-  } } });
+test('a completed local backup stays local-only across terminal readback', async () => {
+  const f = await fixture();
   await f.create().reserve(request); const completed = await f.create().run(request);
   expect(await f.create().run(request)).toEqual(completed);
-  expect(f.captures()).toBe(1); expect(protections).toBe(1);
+  expect(f.captures()).toBe(1);
   const manifest = JSON.parse(readFileSync(join(f.root, 'sets/set/manifest.json'), 'utf8'));
-  expect(manifest.manifest.protection.status).toBe('local_only');
+  expect(manifest.manifest.protection).toEqual({ status: 'local_only' });
 });
 
-test('verification-only readback requires independent proof for an off-host binding', async () => {
+test('verification-only readback accepts a local set and rejects a rotated journal verifier', async () => {
   const f = await fixture();
-  let copiedHash: string | undefined;
-  Object.assign(f.target.backup.options, { offHost: { async protect(set: { manifestHash: string }) {
-    copiedHash = set.manifestHash;
-    return { encrypted: true, offHost: true, verified: true, domains: ['personal'], targetId: 'synthetic-offhost',
-      snapshotId: 'snapshot', recoveryCredentialRef: 'synthetic-reference', verifiedAt: new Date().toISOString(), manifestHash: copiedHash };
-  } } });
   await f.create().reserve(request);
-  const reader = f.readback({ protection: { kind: 'off_host', async verify(set) {
-    return copiedHash === set.manifestHash;
-  } } });
+  const reader = f.readback({ protection: { kind: 'local_only' } });
   expect(await reader.read(request)).toEqual({ status: 'reserved' });
   const completed = await f.create().run(request);
   expect(completed.status).toBe('completed');
   f.closeSources();
-  await expect(f.readback({ protection: undefined }).read(request)).rejects.toThrow('RECOVERY_OPERATION_BINDING_MISMATCH');
-  await expect(f.readback().read(request)).rejects.toThrow('RECOVERY_OPERATION_BINDING_MISMATCH');
-  const refusing = f.readback({ protection: { kind: 'off_host', async verify() { return false; } } });
-  await expect(refusing.read(request)).rejects.toThrow('RECOVERY_OFF_HOST_UNCONFIRMED');
-  expect(await reader.read(request)).toEqual(completed);
-  expect(f.captures()).toBe(1);
-});
-
-test.each(['journal', 'off-host'])('verification-only readback refuses %s verifier rotation before return', async (which) => {
-  const f = await fixture();
-  Object.assign(f.target.backup.options, { offHost: { async protect(set: { manifestHash: string }) {
-    return { encrypted: true, offHost: true, verified: true, domains: ['personal'], targetId: 'synthetic-offhost',
-      snapshotId: 'snapshot', recoveryCredentialRef: 'synthetic-reference', verifiedAt: new Date().toISOString(), manifestHash: set.manifestHash };
-  } } });
-  await f.create().reserve(request);
-  expect((await f.create().run(request)).status).toBe('completed');
-  f.closeSources();
-  const protection = { kind: 'off_host' as const, async verify() {
-    await Promise.resolve();
-    if (which === 'journal') f.journal.authority = { ...f.journal.authority, async verify() { return false; } };
-    else protection.verify = async () => false;
-    return true;
-  } };
-  await expect(f.readback({ protection }).read(request)).rejects.toThrow('RECOVERY_OPERATION_BINDING_MISMATCH');
+  expect(await f.readback({ protection: { kind: 'local_only' } }).read(request)).toEqual(completed);
   expect(f.captures()).toBe(1);
 });

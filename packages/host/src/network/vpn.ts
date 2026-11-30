@@ -1,5 +1,5 @@
 /** Local policy only. The supervisor applies an approved repair under its host lock. */
-type TargetRole = 'hub' | 'target' | 'peer';
+type TargetRole = 'hub' | 'target';
 type Target = Readonly<{ id: string; role: TargetRole }>;
 export type VpnClient = 'openvpn' | 'shadowrocket';
 export type VpnRole = 'intranet' | 'public';
@@ -7,7 +7,7 @@ type VpnPath = Readonly<{ id: string; client: VpnClient; targets: readonly strin
 export type FixedRepair =
   | Readonly<{ id: string; kind: 'refresh_dns' | 'refresh_proxy'; target: string }>
   | Readonly<{ id: string; kind: 'reconnect_vpn'; target: string; path: string }>;
-type Fallback = 'device_split' | 'controlled_rotation';
+type Fallback = 'controlled_rotation';
 export type NetworkPolicy = Readonly<{
   schema_version: '1.0'; device_id: string; revision: number; targets: readonly Target[]; vpn_paths: readonly VpnPath[];
   repairs: readonly FixedRepair[]; limits: Readonly<{ maximum_attempts: number; cooldown_ms: number; deadline_ms: number }>;
@@ -24,7 +24,6 @@ export type VpnTrial = Readonly<{
   concurrentAccess: Outcome;
   enterpriseDns: Outcome;
   reconnect: Outcome;
-  peer: Outcome;
 }>;
 export type VpnCapability =
   | Readonly<{ dual_path: null; state: 'unknown'; fallback: null; observed_at: string | null }>
@@ -34,7 +33,7 @@ export type VpnCapability =
 const vpnEvidenceAgeMs = 60 * 60_000;
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,79}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
-const roles = ['hub', 'target', 'peer'] as const;
+const roles = ['hub', 'target'] as const;
 const clients = ['openvpn', 'shadowrocket'] as const;
 const clientRoles: Readonly<Record<VpnClient, VpnRole>> = Object.freeze({ openvpn: 'intranet', shadowrocket: 'public' });
 const clientBundles: Readonly<Record<string, VpnClient>> = Object.freeze({
@@ -47,7 +46,7 @@ export function vpnClientRole(client: VpnClient): VpnRole {
 export function vpnClientForBundle(bundleId: string): VpnClient | null {
   return clientBundles[bundleId] ?? null;
 }
-const fallbacks = ['none', 'device_split', 'controlled_rotation'] as const;
+const fallbacks = ['none', 'controlled_rotation'] as const;
 const outcomes = ['passed', 'failed', 'unknown'] as const;
 const allowedFailure: Readonly<Record<FixedRepair['kind'], string>> = Object.freeze({
   refresh_dns: 'dns', refresh_proxy: 'proxy', reconnect_vpn: 'route',
@@ -56,12 +55,12 @@ const allowedFailure: Readonly<Record<FixedRepair['kind'], string>> = Object.fre
 export function parseNetworkPolicy(raw: unknown): NetworkPolicy {
   const spec = exactObject(raw, ['schema_version', 'device_id', 'revision', 'targets', 'vpn_paths', 'repairs', 'limits', 'fallback']);
   if (spec.schema_version !== '1.0') invalid();
-  const targets = collection(spec.targets, 2, 12).map((input): Target => {
+  const targets = collection(spec.targets, 1, 12).map((input): Target => {
     const target = exactObject(input, ['id', 'role']);
     return Object.freeze({ id: id(target.id), role: choice(target.role, roles) });
   });
   unique(targets.map((target) => target.id));
-  if (!targets.some(({ role }) => role === 'hub') || !targets.some(({ role }) => role === 'peer')) invalid();
+  if (!targets.some(({ role }) => role === 'hub')) invalid();
   const vpnPaths = collection(spec.vpn_paths, 0, 2).map((input): VpnPath => {
     const path = exactObject(input, ['id', 'client', 'targets']);
     const namedTargets = collection(path.targets, 1, 12).map(id);
@@ -108,7 +107,7 @@ export function selectFixedRepair(policy: NetworkPolicy,
 export function repairVerificationTargets(policy: NetworkPolicy, failedTarget: string, previouslyHealthy: readonly string[]): readonly string[] {
   const registered = new Set(policy.targets.map(({ id }) => id));
   if (![failedTarget, ...previouslyHealthy].every((id) => registered.has(id))) throw new Error('NETWORK_TARGET_NOT_REGISTERED');
-  const checks = new Set([...previouslyHealthy, ...policy.targets.filter(({ role }) => role === 'peer').map(({ id }) => id)]);
+  const checks = new Set(previouslyHealthy);
   checks.delete(failedTarget);
   return [failedTarget, ...[...checks].sort()];
 }
@@ -135,7 +134,7 @@ export function assessVpnCapability(policy: NetworkPolicy, environmentDigest: st
       trial.order.some((key) => !keys.includes(key))) continue;
     const timestamp = instant(trial.observedAt);
     if (timestamp === null || timestamp > at || at - timestamp > vpnEvidenceAgeMs) continue;
-    const observations = [trial.concurrentAccess, trial.enterpriseDns, trial.reconnect, trial.peer];
+    const observations = [trial.concurrentAccess, trial.enterpriseDns, trial.reconnect];
     if (observations.some((value) => !outcomes.includes(value))) continue;
     const key = trial.order[0];
     const prior = latest.get(key);

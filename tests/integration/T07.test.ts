@@ -12,7 +12,6 @@ import { createBlobStore } from '../../packages/storage/src/blob-store.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
 import { createRecoveryRuntimeGate } from '../../packages/storage/src/recovery-gate.js';
 import { createRecoveryWithdrawalJournal } from '../../packages/host/src/recovery/withdrawals.js';
-import { createRecoveryWitness, type RecoveryWitnessRecord } from '../../packages/host/src/recovery/witness.js';
 import { createApp } from '../../apps/service/src/app.js';
 import { issueBootstrapTicket, issueCallerSession, ORIGIN } from '../../apps/service/src/auth.js';
 import { createCredentialStore } from '../../packages/host/src/credentials.js';
@@ -25,26 +24,12 @@ const DOMAIN = 'product';
 // standard-version regressions. Recovery tests separately assert closed-domain denial.
 async function protectWithdrawalFixture(db: SqliteDatabase): Promise<void> {
   const writerEpoch = 't07-fixture-writer';
-  let record: RecoveryWitnessRecord = { domain: DOMAIN, revision: '1', writerEpoch, writerId: 't07', state: 'open',
-    withdrawal: { seq: 0, hash: createHash('sha256').update('').digest('hex') }, certificate: null,
-    activationId: 't07-activation', parentSealedRevision: null };
-  const witness = createRecoveryWitness({ writerId: 't07', port: {
-    independence: 'independent_authority', consistency: 'linearizable', authorityId: 't07-memory-witness',
-    async readAuthoritative() { return structuredClone(record); },
-    async compareAndSwap(_domain, revision, next) {
-      if (record.revision !== revision) return false;
-      record = { ...next, revision: String(Number(revision) + 1) }; return true;
-    },
-  } });
-  const journal = createRecoveryWithdrawalJournal({ database: db, witness, now: () => new Date(NOW), log: {
-    independence: 'independent_authority',
-    async appendAndReadBack(entry) { return { domain: entry.domain, seq: entry.seq, hash: entry.hash, verified: true }; },
-  } });
+  const journal = createRecoveryWithdrawalJournal({ database: db, now: () => new Date(NOW) });
   expect(await journal.protectPending(DOMAIN, writerEpoch)).toBe('protected');
   expect(db.prepare('SELECT COUNT(*) AS n FROM recovery_withdrawal_pending').get()).toEqual({ n: 0 });
-  db.prepare(`UPDATE recovery_domain_gates SET writer_epoch=?,status='open',activation_id='t07-activation',witness_revision=?
-    WHERE data_domain=?`).run(writerEpoch, record.revision, DOMAIN);
-  createRecoveryRuntimeGate(db).admit({ domain: DOMAIN, writerEpoch, activationId: 't07-activation', witnessRevision: record.revision });
+  db.prepare(`UPDATE recovery_domain_gates SET writer_epoch=?,status='open',activation_id='t07-activation',witness_revision='local:t07'
+    WHERE data_domain=?`).run(writerEpoch, DOMAIN);
+  createRecoveryRuntimeGate(db).admit({ domain: DOMAIN, writerEpoch, activationId: 't07-activation', witnessRevision: 'local:t07' });
 }
 
 const MIGRATIONS = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));

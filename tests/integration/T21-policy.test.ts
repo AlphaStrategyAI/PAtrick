@@ -8,7 +8,7 @@ const at = new Date('2026-11-17T07:00:00.000Z');
 const config = () => ({
   schema_version: '1.0', device_id: 'test-mac', revision: 9,
   targets: [{ id: 'hub', role: 'hub' }, { id: 'gitlab', role: 'target' },
-    { id: 'github', role: 'target' }, { id: 'writer-peer', role: 'peer' }],
+    { id: 'github', role: 'target' }],
   vpn_paths: [
     { id: 'corporate', client: 'openvpn', targets: ['gitlab'] },
     { id: 'personal', client: 'shadowrocket', targets: ['github'] },
@@ -18,13 +18,13 @@ const config = () => ({
     { id: 'corporate-reconnect', kind: 'reconnect_vpn', target: 'gitlab', path: 'corporate' },
   ],
   limits: { maximum_attempts: 2, cooldown_ms: 30_000, deadline_ms: 120_000 },
-  fallback: 'device_split',
+  fallback: 'controlled_rotation',
 });
 const environment = 'a'.repeat(64);
 const trial = (order: VpnTrial['order'], overrides: Partial<VpnTrial> = {}): VpnTrial => ({
   deviceId: 'test-mac', policyRevision: 9, environmentDigest: environment,
   order, observedAt: at.toISOString(),
-  concurrentAccess: 'passed', enterpriseDns: 'passed', reconnect: 'passed', peer: 'passed', ...overrides,
+  concurrentAccess: 'passed', enterpriseDns: 'passed', reconnect: 'passed', ...overrides,
 });
 
 test('OpenVPN defaults to the intranet client and Shadowrocket defaults to the public client', () => {
@@ -71,7 +71,7 @@ test('registered policy rejects command fields, duplicate identities, unregister
     .toEqual(['refresh_dns', 'refresh_proxy', 'reconnect_vpn']);
 });
 
-test('dual path needs fresh passing evidence for both start orders, the peer, and the same device environment', () => {
+test('dual path needs fresh passing evidence for both start orders and the same device environment', () => {
   const policy = parseNetworkPolicy(config());
   const ab = trial(['corporate', 'personal']);
   const ba = trial(['personal', 'corporate']);
@@ -81,8 +81,6 @@ test('dual path needs fresh passing evidence for both start orders, the peer, an
   expect(assessVpnCapability(policy, environment, [ab, { ...ba, deviceId: 'other-mac' }], at))
     .toMatchObject({ dual_path: null, state: 'unknown' });
   expect(assessVpnCapability(policy, environment, [ab, ba], new Date(+at + 60 * 60_000 + 1)))
-    .toMatchObject({ dual_path: null, state: 'unknown' });
-  expect(assessVpnCapability(policy, environment, [ab, { ...ba, peer: 'unknown' }], at))
     .toMatchObject({ dual_path: null, state: 'unknown' });
   expect(assessVpnCapability(policy, environment, [ab, ba], at))
     .toEqual({ dual_path: true, state: 'supported', fallback: null, observed_at: at.toISOString() });
@@ -94,14 +92,14 @@ test('a measured conflict chooses only configured fallback advice; equally recen
   const ba = trial(['personal', 'corporate']);
   const conflict = { ...ba, enterpriseDns: 'failed' as const };
   expect(assessVpnCapability(policy, environment, [ab, conflict], at))
-    .toEqual({ dual_path: false, state: 'conflict', fallback: 'device_split', observed_at: at.toISOString() });
+    .toEqual({ dual_path: false, state: 'conflict', fallback: 'controlled_rotation', observed_at: at.toISOString() });
   expect(assessVpnCapability(policy, environment, [ab, ba, conflict], at))
     .toMatchObject({ dual_path: null, state: 'unknown' });
   expect(assessVpnCapability(parseNetworkPolicy({ ...config(), fallback: 'none' }), environment, [ab, conflict], at))
     .toMatchObject({ dual_path: false, fallback: null });
 });
 
-test('rollback is limited to the same operation and epoch; verification covers fault, healthy dependencies and peer', () => {
+test('rollback is limited to the same operation and epoch; verification covers the fault and healthy dependencies', () => {
   expect(mayRevert({ operationId: 'op-a', epoch: 4 }, { operationId: 'op-a', epoch: 4 })).toBe(true);
   expect(mayRevert({ operationId: 'op-a', epoch: 4 }, { operationId: 'op-b', epoch: 4 })).toBe(false);
   expect(mayRevert({ operationId: 'op-a', epoch: 4 }, { operationId: 'op-a', epoch: 5 })).toBe(false);
@@ -109,6 +107,6 @@ test('rollback is limited to the same operation and epoch; verification covers f
   expect(mayRevert(malformed, malformed)).toBe(false);
   expect(mayRevert({ operationId: 'op-a', epoch: NaN }, { operationId: 'op-a', epoch: NaN })).toBe(false);
   expect(repairVerificationTargets(parseNetworkPolicy(config()), 'gitlab', ['hub', 'github', 'hub']))
-    .toEqual(['gitlab', 'github', 'hub', 'writer-peer']);
+    .toEqual(['gitlab', 'github', 'hub']);
   expect(() => repairVerificationTargets(parseNetworkPolicy(config()), 'gitlab', ['not-registered'])).toThrow('NETWORK_TARGET_NOT_REGISTERED');
 });

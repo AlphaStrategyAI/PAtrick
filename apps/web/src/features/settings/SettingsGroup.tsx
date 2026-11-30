@@ -160,13 +160,13 @@ const networkStates: Record<string, MessageKey> = {
   mfa_required: 'network.mfa', needs_permission: 'network.permission', rate_limited: 'network.backoff',
   unavailable: 'network.unavailable', unresolved: 'network.unresolved', deadline: 'network.deadline',
   reverted: 'network.reverted', not_repaired: 'network.notRepaired', not_applicable: 'network.notApplicable',
-  peer_unavailable: 'network.peerUnavailable', busy: 'network.busy', in_progress: 'network.busy',
+  busy: 'network.busy', in_progress: 'network.busy',
   stale_epoch: 'network.changed', superseded: 'network.changed', not_confirmed: 'network.notConfirmed',
 };
 const networkProblems: Record<string, MessageKey> = {
   healthy: 'network.healthy', interface: 'network.interface', route: 'network.route', dns: 'network.dns',
   proxy: 'network.proxy', tcp: 'network.tcp', tls: 'network.tls', identity: 'network.login',
-  rate_limit: 'network.backoff', target: 'network.target', peer: 'network.peerUnavailable',
+  rate_limit: 'network.backoff', target: 'network.target',
   permission: 'network.permission', mfa: 'network.mfa', unknown: 'status.unknown',
 };
 

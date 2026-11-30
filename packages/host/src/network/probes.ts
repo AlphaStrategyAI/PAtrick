@@ -34,7 +34,7 @@ export type ProbeReading = 'passed' | 'failed' | 'unknown';
 export type ProbeEvidence = ProbeReading | 'skipped' | 'not_applicable';
 type TargetProbe<Result = ProbeReading> = (target: RegisteredTarget, signal: AbortSignal) => Promise<Result>;
 type HttpOutcome = 'identity' | 'rate_limit' | 'target' | 'healthy';
-export type NetworkOutcome = HttpOutcome | 'interface' | 'route' | 'dns' | 'proxy' | 'tcp' | 'tls' | 'peer' | 'mfa' | 'unknown';
+export type NetworkOutcome = HttpOutcome | 'interface' | 'route' | 'dns' | 'proxy' | 'tcp' | 'tls' | 'mfa' | 'unknown';
 
 export type NetworkHttpReading = Readonly<{
   status: number;
@@ -54,14 +54,13 @@ export type NetworkProbePorts = Readonly<{
   tcp: TargetProbe;
   tls: TargetProbe;
   http: TargetProbe<NetworkHttpReading>;
-  peer?: TargetProbe;
 }>;
 
 export type TargetNetworkReport = Readonly<{
   targetId: string;
   role: RegisteredTarget['role'];
   outcome: NetworkOutcome;
-  layers: Readonly<Record<'route' | 'dns' | 'proxy' | 'tcp' | 'tls' | 'http' | 'identity' | 'peer', ProbeEvidence>>;
+  layers: Readonly<Record<'route' | 'dns' | 'proxy' | 'tcp' | 'tls' | 'http' | 'identity', ProbeEvidence>>;
   httpStatus: number | null;
   /** A reported backoff hint, not a scheduled retry. */
   retryAfterMs: number | null;
@@ -116,7 +115,7 @@ async function inspectTarget(target: RegisteredTarget, interfaces: ProbeEvidence
   signal: AbortSignal): Promise<TargetNetworkReport> {
   const layers: Record<keyof TargetNetworkReport['layers'], ProbeEvidence> = {
     route: 'skipped', dns: 'skipped', proxy: 'skipped', tcp: 'skipped', tls: 'skipped', http: 'skipped',
-    identity: 'skipped', peer: target.role === 'peer' ? 'skipped' : 'not_applicable',
+    identity: 'skipped',
   };
   let httpStatus: number | null = null;
   let retryAfterMs: number | null = null;
@@ -168,10 +167,6 @@ async function inspectTarget(target: RegisteredTarget, interfaces: ProbeEvidence
     return report('unknown');
   }
   layers.identity = 'passed';
-  if (target.role === 'peer') {
-    const peer = layers.peer = await readStage(signal, () => ports.peer?.(target, signal));
-    if (peer !== 'passed') return report(peer === 'failed' ? 'peer' : 'unknown');
-  }
   return report('healthy');
 }
 

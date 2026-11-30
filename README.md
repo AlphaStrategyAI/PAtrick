@@ -142,6 +142,7 @@ The service runtime is built separately. Running it against real data requires a
 
 ## This version does not
 
+- Single-machine deployment only for now. Running PAtrick across two machines, two-machine mutual backup, cross-host failover, remote witness arbitration, and cross-device Vault sync are outside this version. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
 - Delivery ends at a verified proposal PR. Merging it, deploying the work product, and L3 multi-step delegation are outside this version. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
 - Re-pairing and rotating the credential of an existing Feishu connection both go through an authorized change: the new secret is staged by the secure credential endpoint, and the change drains the active connection and clears the old binding before it applies.
 - The native Feishu round trip still needs transport provisioning and live acceptance. Real GitHub delivery also needs live acceptance. Codex CLI, Grok Build, and DSH pass the admission probe inside the isolated executor guest: a live turn completed for each of them and the model called the Harness bundle, which read the admitted evidence through the restricted RPC. The three backends still need acceptance under their intended host identities. The local browser and service fixtures exercise their documented contracts.

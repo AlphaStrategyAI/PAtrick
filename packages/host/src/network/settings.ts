@@ -95,10 +95,9 @@ export function createNetworkSettingsHandler(options: {
       const readings = await options.observe({ deviceId: policy.device_id,
         targetIds: policy.targets.map(({ id }) => id), signal: AbortSignal.timeout(policy.limits.deadline_ms) });
       const target = readings.find(({ targetId }) => targetId === selected.targetId);
-      const peers = policy.targets.filter(({ role }) => role === 'peer');
       return { valid: Boolean(target && (target.problem === 'healthy' || selectFixedRepair(policy, {
         deviceId: policy.device_id, ...selected, problem: target.problem,
-      })) && peers.every(({ id }) => readings.find(({ targetId }) => targetId === id)?.problem === 'healthy')) };
+      }))) };
     },
     authorize(principal: Principal, draft: Draft, proof: Proof, controlReceiptId: string) {
       request(principal, draft);

@@ -17,7 +17,7 @@ export type CliResult = {
   status: 'preview' | 'completed' | 'invalid' | 'unavailable' | 'blocked' | 'uncertain' | 'absent' | 'reserved';
   code: string; exitCode: number; nextStep?: string; identity?: HostIdentity;
   manifestHash?: string; mode?: 'backup' | 'drill'; externalWrites?: number; elapsedMs?: number;
-  rpoMs?: number | null; rtoMs?: number | null; checks?: Record<string, DoctorCheck>;
+  checks?: Record<string, DoctorCheck>;
   installPreview?: Omit<Extract<InstallPreviewResult, { status: 'preview' }>, 'status'>;
   installSession?: Omit<Extract<InstallPreviewResult, { status: 'session-observed' }>, 'status'>;
   upgradePreview?: UpgradePreview;

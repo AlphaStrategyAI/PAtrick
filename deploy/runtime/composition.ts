@@ -23,8 +23,8 @@ export type {
 import { createLifecycleJournalReader } from './lifecycle-journal.js';
 import { assertMaintenanceRecoverySet, createMaintenanceCutReader } from './maintenance-readback.js';
 export { createMaintenanceCutReader } from './maintenance-readback.js';
-export { createWitnessAdmissionController } from './witness-admission.js';
-export type { WitnessAdmissionController, WitnessAdmissionEnrollment, WitnessAdmissionOutcome } from './witness-admission.js';
+export { createLocalWriterAdmissionController } from './local-admission.js';
+export type { LocalWriterAdmissionController, LocalWriterAdmissionEnrollment, LocalWriterAdmissionOutcome } from './local-admission.js';
 import { runUninstall } from '../host/uninstall.js';
 import {
   createInstalledUpgradePreview, runInstalledUpgradeRelease as runGenerationUpgradeRelease,
@@ -33,7 +33,6 @@ import {
 export { installedUpgradePlanSha256 } from './lifecycle-generation.js';
 import { closeSync, existsSync, openSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import Database from 'better-sqlite3';
-import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,7 +51,7 @@ import { createRecoveryBackupReader, createRecoveryOperations } from '../../pack
 import { assertDatabaseIntegrity, assertRecoveryBackupSource, readPinnedAutoloopRecoveryDatabase,
   verifyRecoverySet } from '../../packages/host/src/recovery/backup.js';
 import { assertName, canonical, containedPath, fileHash } from '../../packages/host/src/recovery/files.js';
-import type { RecoveryDatabaseReader, RecoveryFreezePort, RecoveryManifestAuthority, RecoveryOffHostPort, RecoveryScope } from '../../packages/host/src/recovery/types.js';
+import type { RecoveryDatabaseReader, RecoveryFreezePort, RecoveryManifestAuthority, RecoveryScope } from '../../packages/host/src/recovery/types.js';
 import { createNetworkInspector } from '../../packages/host/src/network/probes.js';
 import { createNodeNetworkProbePorts } from '../../packages/host/src/network/node-probes.js';
 import {
@@ -405,7 +404,7 @@ type CutPlan = {
   roles: Record<'service' | 'worker' | 'hub', CutRole>;
   writers: DomainWriter[]; scope: RecoveryScope;
   journalRoot: string; setRoot: string; handoffRoot: string;
-  protection: 'local_only' | 'off_host_required';
+  protection: 'local_only';
 };
 
 export type MaintenanceBinding = Readonly<CutPlan & {
@@ -436,8 +435,6 @@ export type MaintenanceRegistration = Readonly<{
     stop(binding: MaintenanceBinding): void;
   }>;
   signer: RecoveryManifestAuthority;
-  offHost?: RecoveryOffHostPort;
-  verifyProtection?(binding: MaintenanceBinding, manifestHash: string, receipt: unknown): Promise<boolean>;
   authorize(binding: MaintenanceBinding): boolean;
   begin(binding: MaintenanceBinding): {
     joinWorkerAndFence(): Promise<void>;
@@ -588,14 +585,11 @@ function createMaintenanceOwner(input: MaintenanceRegistration, registration: Ru
   const authorize = input.authorize.bind(input);
   const begin = input.begin.bind(input);
   const readClose = input.readClose.bind(input);
-  const offHost = input.offHost && Object.freeze({ protect: input.offHost.protect.bind(input.offHost) });
-  const verifyProtection = input.verifyProtection?.bind(input);
-  requireCut(!offHost || verifyProtection);
   const { readDatabase } = hub;
   const nativeHubBinding = Object.freeze({ database: hub.database, domains: Object.freeze([...hub.identity.domains]) });
   for (const name of [operationId, cutId, targetId, setId]) { requireCut(typeof name === 'string'); assertName(name); }
   requireCut(validToken(plan.installationId) && validToken(plan.generationId) && validToken(keyId));
-  requireCut(plan.protection === (offHost ? 'off_host_required' : 'local_only'));
+  requireCut(plan.protection === 'local_only');
   requireCut(Object.keys(scope.versionLocks).length > 0 &&
     Object.entries(scope.versionLocks).every(([key, version]) => validToken(key) && validToken(version)));
   const domainNames = canonical([...identity.domains].sort());
@@ -827,10 +821,6 @@ function createMaintenanceOwner(input: MaintenanceRegistration, registration: Ru
         const set = await verifyRecoverySet(await containedPath(setRoot, setId), signer, scope.versionLocks, readDatabase);
         assertMaintenanceRecoverySet(set, { scope: backupScope, cutId, manifestHash: result.outcome.manifestHash,
           localAnswersSha256: answerDigest });
-        if (offHost) {
-          const receipt: unknown = JSON.parse(await readFile(await containedPath(set.directory, 'off-host-receipt.json'), 'utf8'));
-          requireCut(await verifyProtection!(subject, set.manifestHash, receipt) === true);
-        }
         return set.manifestHash;
       }
       async function verifyClosed() {
@@ -878,7 +868,7 @@ function createMaintenanceOwner(input: MaintenanceRegistration, registration: Ru
         } };
         operations = createRecoveryOperations({ root: journalRoot, authority: signer, targets: {
           [targetId]: { identity, backup: { scope: backupScope, options: { root: setRoot, authority: signer,
-            databases: { service: attached.service!.db, hub: operational.db }, nativeHubBinding, readDatabase, freeze, offHost } } },
+            databases: { service: attached.service!.db, hub: operational.db }, nativeHubBinding, readDatabase, freeze } } },
         } });
         requireCut((await operations.read(request)).status === 'absent');
         current();

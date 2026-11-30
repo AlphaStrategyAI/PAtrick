@@ -98,7 +98,6 @@ function fixture() {
 
 type BackupModule = typeof import('../../packages/host/src/recovery/backup.js');
 type RestoreModule = typeof import('../../packages/host/src/recovery/restore.js');
-type WitnessModule = typeof import('../../packages/host/src/recovery/witness.js');
 
 function nativeHub(root: string) {
   const hub = new Database(join(root, 'hub.db'));
@@ -242,30 +241,25 @@ test('captures and verifies the pinned Autoloop fact watermark through both reco
 });
 
 test.each(['ready', 'uninitialized', 'ahead of service'] as const)(
-  'pinned Hub activation requires an initialized and aligned Hub before writer claim (%s)', async (startup) => {
+  'pinned Hub activation requires an initialized and aligned Hub before the local writer opens (%s)', async (startup) => {
   const fx = fixture();
   const hub = nativeHub(fx.root);
   try {
     const { readPinnedAutoloopRecoveryDatabase: readDatabase, createRecoveryBackup } = await feature<BackupModule>('backup');
     const { createRecoveryRestorer } = await feature<RestoreModule>('restore');
-    const { createRecoveryWitness } = await feature<WitnessModule>('witness');
     const recoveryRoot = join(fx.root, 'sets');
     fx.service.exec('UPDATE hub_snapshots SET hub_seq=0');
     await createRecoveryBackup({ root: recoveryRoot, databases: { service: fx.service, hub },
       nativeHubBinding: { database: hub, domains: ['personal'] }, readDatabase, freeze: fx.freeze, authority })
       .captureRecoverySet(fx.scope);
-    const witness = witnessFixture();
     const enableDomain = vi.fn(async () => ({ epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }));
     const receipt = await createRecoveryRestorer({
       recoveryRoot, isolationRoot: join(fx.root, 'drills'), authority, versionLocks, readDatabase,
-      witness: createRecoveryWitness({ port: witness.port, writerId: 'candidate', verifySealedProof: async () => true }),
-      fence: { async verify() { return { stopped: true, credentialsRevoked: true, proof: 'fence-fixture' }; } },
-      withdrawalLog: { independence: 'independent_authority', async readComplete() { return [initialEntry]; } },
+      localWriter: { async verifyStopped() { return { stopped: true }; } },
       replay: {
         externalAccess: 'read_only',
         async reconcileHub(context) {
           expect(context.hub.name).toBe(join(context.directory, 'databases/hub/hub.db'));
-          expect(witness.read().state).toBe('sealed');
           if (startup !== 'uninitialized') {
             const hubRuntime = new Database(context.hub.name, { fileMustExist: true });
             try {
@@ -287,7 +281,6 @@ test.each(['ready', 'uninitialized', 'ahead of service'] as const)(
     }).restoreRecoverySet(fx.scope.setId, 'activate');
     expect(enableDomain).toHaveBeenCalledTimes(startup === 'ready' ? 1 : 0);
     expect(receipt.data_domains.personal.status).toBe(startup === 'ready' ? 'open' : 'blocked');
-    expect(witness.read().state).toBe(startup === 'ready' ? 'open' : 'sealed');
     if (startup === 'uninitialized') expect(receipt.data_domains.personal.reasons).toContain('autoloop_hub_startup_unconfirmed');
     if (startup === 'ahead of service') expect(receipt.data_domains.personal.reasons).toContain('autoloop_hub_watermark_mismatch');
   } finally {
@@ -342,48 +335,6 @@ test('manifest hashes, signatures, schema locks and safe paths are validated bef
   } finally { fx.close(); }
 });
 
-function witnessFixture(timing?: { interruptedAt: string; recoveryPointAt: string; manifestSha256: string }) {
-  let record = {
-    domain: 'personal', revision: 'sealed-1', writerEpoch: 'epoch-before', writerId: 'old-writer',
-    state: 'sealed' as 'sealed' | 'open', withdrawal: { ...initialHead },
-    certificate: { id: 'handoff-1', cutId: 'cut-fixture', previousWriterId: 'old-writer', fenceProof: 'fence-fixture', withdrawalsReconciled: true,
-      ...(timing && { timing }) },
-    activationId: null as string | null, parentSealedRevision: null as string | null,
-  };
-  let loseResponse = false;
-  let unavailable = false;
-  const port = {
-    independence: 'independent_authority' as const, consistency: 'linearizable' as const, authorityId: 'fixture-only',
-    async readAuthoritative() { if (unavailable) throw new Error('offline'); return structuredClone(record); },
-    async compareAndSwap(_domain: string, revision: string, next: Omit<typeof record, 'revision'>) {
-      if (unavailable) throw new Error('offline');
-      if (record.revision !== revision) return false;
-      record = { ...structuredClone(next), revision: `${revision}-next` };
-      if (loseResponse) throw new Error('response lost after commit');
-      return true;
-    },
-  };
-  return { port, setLost(value: boolean) { loseResponse = value; }, setUnavailable(value: boolean) { unavailable = value; }, read: () => record };
-}
-
-test('only one recovery candidate wins exact sealed CAS and a lost response reads back its own activation', async () => {
-  const { createRecoveryWitness } = await feature<WitnessModule>('witness');
-  const fixture = witnessFixture();
-  const witness = createRecoveryWitness({ port: fixture.port, writerId: 'new-writer', verifySealedProof: async () => true });
-  fixture.setLost(true);
-  const results = await Promise.all([
-    witness.claimRecoveryWriter('personal', 'sealed-1', 'activation-a'),
-    witness.claimRecoveryWriter('personal', 'sealed-1', 'activation-b'),
-  ]);
-  expect(results.sort()).toEqual(['acquired', 'lost']);
-  expect(fixture.read().writerEpoch).not.toBe('epoch-before');
-  expect(await witness.claimRecoveryWriter('personal', 'sealed-1', fixture.read().activationId!)).toBe('acquired');
-  expect(await witness.claimRecoveryWriter('personal', 'stale-revision', 'activation-stale')).toBe('lost');
-  fixture.setUnavailable(true);
-  expect(await witness.claimRecoveryWriter('personal', 'sealed-1', 'activation-c')).toBe('unconfirmed');
-  expect(await createRecoveryWitness({ writerId: 'new-writer' }).claimRecoveryWriter('personal', 'sealed-1', 'activation-d')).toBe('unconfirmed');
-});
-
 test('isolated drill keeps newer Vault bytes, expires old channel/session authority and never claims a writer', async () => {
   const fx = fixture();
   try {
@@ -396,8 +347,6 @@ test('isolated drill keeps newer Vault bytes, expires old channel/session author
       survivors: [{ domain: 'personal', root: fx.vault }], now: () => new Date(stamp),
     }).restoreRecoverySet('set-old');
     expect(receipt.mode).toBe('drill');
-    expect(receipt.rpoMs).toBeNull();
-    expect(receipt).toHaveProperty('rtoMs', null);
     expect(receipt.external_writes).toBe(0);
     expect(receipt.channels.feishu).toBe('requires_reauthorization');
     expect(receipt.data_domains.personal.status).toBe('blocked');
@@ -439,25 +388,20 @@ test('isolated drill keeps newer Vault bytes, expires old channel/session author
   } finally { fx.close(); }
 });
 
-test('activation stays blocked for missing withdrawal tail, absent fence or unresolved effects', async () => {
+test('activation stays blocked when the local withdrawal chain or writer stop check fails', async () => {
   const fx = fixture();
   try {
     const { createRecoveryBackup } = await feature<BackupModule>('backup');
     const { createRecoveryRestorer } = await feature<RestoreModule>('restore');
-    const { createRecoveryWitness } = await feature<WitnessModule>('witness');
     await createRecoveryBackup({ root: join(fx.root, 'sets'), databases: fx, freeze: fx.freeze, authority }).captureRecoverySet(fx.scope);
-    const witness = witnessFixture();
-    witness.read().withdrawal.seq = 2;
-    witness.read().withdrawal.hash = hash('missing-tail');
-    const manager = createRecoveryWitness({ port: witness.port, writerId: 'candidate', verifySealedProof: async () => true });
     const receipt = await createRecoveryRestorer({
-      recoveryRoot: join(fx.root, 'sets'), isolationRoot: join(fx.root, 'drills'), authority, versionLocks, witness: manager,
-      withdrawalLog: { independence: 'independent_authority', async readComplete() { return []; } },
+      recoveryRoot: join(fx.root, 'sets'), isolationRoot: join(fx.root, 'drills'), authority, versionLocks,
+      localWriter: { async verifyStopped() { return { stopped: false }; } },
+      activation: { async enableDomain() { return { epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }; } },
     }).restoreRecoverySet('set-old', 'activate');
     expect(receipt.external_writes).toBe(0);
     expect(receipt.data_domains.personal.status).toBe('blocked');
-    expect(receipt.data_domains.personal.reasons).toEqual(expect.arrayContaining(['withdrawals_incomplete', 'previous_writer_not_fenced', 'reconciliation_incomplete']));
-    expect(witness.read().state).toBe('sealed');
+    expect(receipt.data_domains.personal.reasons).toEqual(expect.arrayContaining(['local_writer_not_stopped', 'reconciliation_incomplete']));
   } finally { fx.close(); }
 });
 
@@ -472,23 +416,14 @@ test('capture refuses to call an unchained historical withdrawal ledger complete
   } finally { fx.close(); }
 });
 
-test.each(['verified timing', 'different manifest', 'missing observation', 'inconsistent times'] as const)(
-  'verified native restore opens only after full recovery gates and validates handoff timing (%s)', async (timingCase) => {
+test('verified native restore opens only after the local writer is stopped and replay is complete', async () => {
   const fx = fixture();
   try {
     const { createRecoveryBackup } = await feature<BackupModule>('backup');
     const { createRecoveryRestorer } = await feature<RestoreModule>('restore');
-    const { createRecoveryWitness } = await feature<WitnessModule>('witness');
-    const recoveryPointAt = '2026-11-17T06:00:00.000Z';
-    const interruptedAt = '2026-11-17T07:00:00.000Z';
-    const set = await createRecoveryBackup({
-      root: join(fx.root, 'sets'), databases: fx, freeze: fx.freeze, authority, now: () => new Date(recoveryPointAt),
+    await createRecoveryBackup({
+      root: join(fx.root, 'sets'), databases: fx, freeze: fx.freeze, authority, now: () => new Date('2026-11-17T06:00:00.000Z'),
     }).captureRecoverySet(fx.scope);
-    const witness = witnessFixture(timingCase === 'missing observation' ? undefined : {
-      interruptedAt,
-      recoveryPointAt: timingCase === 'inconsistent times' ? '2026-11-17T07:08:00.000Z' : recoveryPointAt,
-      manifestSha256: timingCase === 'different manifest' ? emptyHash : set.manifestHash,
-    });
     let wallClock = new Date('2026-11-17T07:05:00.000Z');
     let monotonicTime = 1000;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => monotonicTime);
@@ -504,9 +439,7 @@ test.each(['verified timing', 'different manifest', 'missing observation', 'inco
         },
       },
       now: () => wallClock,
-      witness: createRecoveryWitness({ port: witness.port, writerId: 'candidate', verifySealedProof: async () => true }),
-      fence: { async verify() { return { stopped: true, credentialsRevoked: true, proof: 'fence-fixture' }; } },
-      withdrawalLog: { independence: 'independent_authority', async readComplete() { return [initialEntry]; } },
+      localWriter: { async verifyStopped() { return { stopped: true }; } },
       replay: {
         externalAccess: 'read_only',
         async reconcileHub(context) { expect(context.externalAccess).toBe('read_only'); observed.push('hub'); return { confirmed: true }; },
@@ -515,8 +448,8 @@ test.each(['verified timing', 'different manifest', 'missing observation', 'inco
         async rebuildProjections() { observed.push('rebuild'); return { confirmed: true }; },
       },
       activation: { async enableDomain(input) {
-        expect(input.writerEpoch).toBe(witness.read().writerEpoch);
-        expect(witness.read().activationId).toBe(input.activationId);
+        expect(input.writerEpoch).toEqual(expect.any(String));
+        expect(input.witnessRevision).toBe(`local:${input.activationId}`);
         observed.push('install-epoch');
         wallClock = new Date('2026-11-17T07:17:00.000Z');
         monotonicTime += 11 * 60 * 1000;
@@ -524,41 +457,27 @@ test.each(['verified timing', 'different manifest', 'missing observation', 'inco
       } },
     }).restoreRecoverySet('set-old', 'activate').finally(() => clock.mockRestore());
     expect(receipt.data_domains.personal.status).toBe('open');
-    expect(receipt.orderlyHandoff).toBe(true);
     expect(receipt.startedAt).toBe('2026-11-17T07:06:00.000Z');
     expect(receipt.elapsedMs).toBe(12 * 60 * 1000);
     expect(receipt.external_writes).toBe(0);
-    expect(receipt.rpoMs).toBe(timingCase === 'verified timing' ? 60 * 60 * 1000 : null);
-    expect(receipt).toHaveProperty('rtoMs', timingCase === 'verified timing' ? 17 * 60 * 1000 : null);
     expect(observed).toEqual(['hub', 'ingest', 'unfinished', 'rebuild', 'install-epoch']);
     const restored = new Database(join(receipt.directory, 'databases/service.sqlite'), { readonly: true });
     try {
       const durable = restored.prepare('SELECT receipt_json FROM recovery_receipts WHERE receipt_id=?').get(receipt.receiptId) as { receipt_json: string };
-      expect(JSON.parse(durable.receipt_json)).toMatchObject({ rpoMs: receipt.rpoMs, rtoMs: receipt.rtoMs });
+      expect(JSON.parse(durable.receipt_json)).toMatchObject({ external_writes: 0, elapsedMs: receipt.elapsedMs });
+      expect(JSON.parse(durable.receipt_json)).not.toHaveProperty('rpoMs');
     } finally { restored.close(); }
   } finally { fx.close(); }
 });
 
-test('unavailable or invalid sealed verifiers keep a writer unconfirmed', async () => {
-  const { createRecoveryWitness } = await feature<WitnessModule>('witness');
-  const fixture = witnessFixture();
-  const witness = createRecoveryWitness({ writerId: 'candidate', port: fixture.port, verifySealedProof: async () => { throw new Error('certificate authority unavailable'); } });
-  await expect(witness.claimRecoveryWriter('personal', 'sealed-1', 'activation')).resolves.toBe('unconfirmed');
-  expect(fixture.read().state).toBe('sealed');
-});
-
-test('witness loss permits only authenticated scoped owner import, a new epoch and separate no-resend timing', async () => {
+test('authenticated scoped owner import records a new epoch without resending effects', async () => {
   const fx = fixture();
   try {
     const { createOwnerRecoveryImporter } = await feature<typeof import('../../packages/host/src/recovery/owner-import.js')>('owner-import');
-    const witness = witnessFixture();
-    const { createRecoveryWitness } = await feature<WitnessModule>('witness');
-    const manager = createRecoveryWitness({ writerId: 'candidate', port: witness.port });
-    witness.setUnavailable(true);
     const request = { importId: 'owner-recovery', accountId: 'owner', domain: 'personal', controlReceiptRef: 'fresh-control-proof',
       root: fx.vault, approvedPaths: ['标准修订/较新稿.md'], previousEpoch: 'epoch-before' };
     const importer = createOwnerRecoveryImporter({
-      database: fx.service, isolationRoot: join(fx.root, 'imports'), witness: manager,
+      database: fx.service, isolationRoot: join(fx.root, 'imports'),
       control: {
         async authorizeRead(input) { return { authenticatedOwner: input.accountId === 'owner', domain: input.domain }; },
         async verify(input) { return { authenticatedOwner: input.accountId === 'owner', trustedControl: true, domain: input.domain, controlReceiptRef: input.controlReceiptRef }; },
@@ -566,75 +485,28 @@ test('witness loss permits only authenticated scoped owner import, a new epoch a
     });
     const receipt = await importer.importSurvivors(request);
     expect(receipt.mode).toBe('owner_import');
-    expect(receipt.orderlyHandoff).toBe(false);
-    expect(receipt.rpoMs).toBe(null);
-    expect(receipt.rtoMs).toBe(null);
     expect(receipt.data_domains.personal.status).toBe('imported');
     expect(receipt.data_domains.personal.writerEpoch).not.toBe('epoch-before');
     expect(receipt.external_writes).toBe(0);
+    expect(receipt).not.toHaveProperty('rpoMs');
     expect(readFileSync(join(receipt.directory, 'vault/personal/标准修订/较新稿.md'), 'utf8')).toBe('# 旧原稿');
     expect(fx.service.prepare('SELECT status FROM recovery_domain_gates').get()).toEqual({ status: 'imported' });
-    witness.setUnavailable(false);
-    await expect(importer.importSurvivors({ ...request, importId: 'online-bypass' })).rejects.toThrow('RECOVERY_WITNESS_AVAILABLE');
-    const unauthenticated = createOwnerRecoveryImporter({ database: fx.service, isolationRoot: join(fx.root, 'imports'), witness: manager });
-    witness.setUnavailable(true);
+    const unauthenticated = createOwnerRecoveryImporter({ database: fx.service, isolationRoot: join(fx.root, 'imports') });
     await expect(unauthenticated.importSurvivors({ ...request, importId: 'unauthenticated' })).rejects.toThrow('RECOVERY_OWNER_CONTROL_REQUIRED');
   } finally { fx.close(); }
 });
 
-test('restic protection requires admitted encrypted off-host target and complete content readback', async () => {
-  const fx = fixture();
-  try {
-    const { createRecoveryBackup } = await feature<BackupModule>('backup');
-    const { createResticRecoveryBackup } = await feature<typeof import('../../packages/host/src/recovery/restic.js')>('restic');
-    const captured = await createRecoveryBackup({ root: join(fx.root, 'sets'), databases: fx, freeze: fx.freeze, authority }).captureRecoverySet(fx.scope);
-    const calls: string[][] = [];
-    let corrupt = false;
-    const port = createResticRecoveryBackup({
-      target: { targetId: 'fixture-offsite', repository: 'sftp:fixture:/backup', domains: ['personal'], authorized: true,
-        offHostVerified: true, credentialRef: 'fixture-credential', recoveryCredentialRef: 'independent-recovery-material', expectedVersion: 'restic fixture' },
-      credentials: { async resolve() { return { RESTIC_PASSWORD: 'fixture-only' }; } },
-      runner: async (args, _environment, emit) => {
-        calls.push(args);
-        if (args.includes('version')) emit(Buffer.from('restic fixture\n'));
-        else if (args.includes('backup')) emit(Buffer.from(JSON.stringify({ message_type: 'summary', snapshot_id: 'a'.repeat(64) }) + '\n'));
-        else if (args.includes('dump')) emit(corrupt ? Buffer.from('corrupted') : readFileSync(args.at(-1)!));
-      },
-    });
-    const protectedSet = await port.protect(captured);
-    expect(protectedSet).toMatchObject({ encrypted: true, offHost: true, verified: true, targetId: 'fixture-offsite', manifestHash: captured.manifestHash });
-    expect(calls.filter((args) => args.includes('dump'))).toHaveLength(captured.manifest.artifacts.length + 1);
-    corrupt = true;
-    await expect(port.protect(captured)).rejects.toThrow('RECOVERY_RESTIC_READBACK_MISMATCH');
-  } finally { fx.close(); }
-});
-
-test('withdrawal is blocked in the same SQL commit and stays pending until independent durability and witness readback', async () => {
+test('a pending withdrawal is protected in the local hash chain and then blocks the domain', async () => {
   const fx = fixture();
   try {
     const { createRecoveryWithdrawalJournal } = await feature<typeof import('../../packages/host/src/recovery/withdrawals.js')>('withdrawals');
-    const { createRecoveryWitness } = await feature<WitnessModule>('witness');
-    const fixtureWitness = witnessFixture();
-    fixtureWitness.read().state = 'open';
-    fixtureWitness.read().writerId = 'current-writer';
-    const witness = createRecoveryWitness({ port: fixtureWitness.port, writerId: 'current-writer' });
-    let unavailable = true;
-    const journal = createRecoveryWithdrawalJournal({
-      database: fx.service, witness,
-      log: { independence: 'independent_authority', async appendAndReadBack(entry) {
-        if (unavailable) throw new Error('offsite log unavailable');
-        return { domain: entry.domain, seq: entry.seq, hash: entry.hash, verified: true };
-      } },
-    });
+    const journal = createRecoveryWithdrawalJournal({ database: fx.service, now: () => new Date(stamp) });
     fx.service.prepare(`INSERT INTO withdrawal_events VALUES ('next-withdrawal','personal','knowledge','another',1,5,'owner withdrew again',?)`).run(stamp);
     expect(fx.service.prepare('SELECT status FROM recovery_domain_gates WHERE data_domain=?').get('personal')).toEqual({ status: 'protection_pending' });
-    expect(await journal.protectPending('personal', 'epoch-before')).toBe('protection_pending');
-    expect(fixtureWitness.read().withdrawal).toEqual(initialHead);
-    unavailable = false;
     expect(await journal.protectPending('personal', 'epoch-before')).toBe('protected');
-    expect(fixtureWitness.read().withdrawal.seq).toBe(2);
+    expect(fx.service.prepare('SELECT COUNT(*) AS n FROM recovery_withdrawal_pending').get()).toEqual({ n: 0 });
     expect(fx.service.prepare('SELECT status FROM recovery_domain_gates WHERE data_domain=?').get('personal')).toEqual({ status: 'blocked' });
-    expect(fx.service.prepare("SELECT protection FROM recovery_withdrawal_log WHERE sequence=2").get()).toEqual({ protection: 'protected' });
+    expect(fx.service.prepare("SELECT protection,sequence FROM recovery_withdrawal_log WHERE json_extract(event_json,'$.eventId')='next-withdrawal'").get()).toEqual({ protection: 'protected', sequence: 2 });
   } finally { fx.close(); }
 });
 
@@ -654,15 +526,11 @@ test('an ingest-time withdrawal invalidates earlier activation evidence and rema
   try {
     const { createRecoveryBackup } = await feature<BackupModule>('backup');
     const { createRecoveryRestorer } = await feature<RestoreModule>('restore');
-    const { createRecoveryWitness } = await feature<WitnessModule>('witness');
     await createRecoveryBackup({ root: join(fx.root, 'sets'), databases: fx, freeze: fx.freeze, authority }).captureRecoverySet(fx.scope);
-    const witness = witnessFixture();
     let activations = 0;
     const receipt = await createRecoveryRestorer({
       recoveryRoot: join(fx.root, 'sets'), isolationRoot: join(fx.root, 'drills'), authority, versionLocks,
-      witness: createRecoveryWitness({ port: witness.port, writerId: 'candidate', verifySealedProof: async () => true }),
-      fence: { async verify() { return { stopped: true, credentialsRevoked: true, proof: 'fence-fixture' }; } },
-      withdrawalLog: { independence: 'independent_authority', async readComplete() { return [initialEntry]; } },
+      localWriter: { async verifyStopped() { return { stopped: true }; } },
       replay: {
         externalAccess: 'read_only', async reconcileHub() { return { confirmed: true }; },
         async recoverPendingIngest(context) {
@@ -677,7 +545,6 @@ test('an ingest-time withdrawal invalidates earlier activation evidence and rema
     expect(receipt.data_domains.personal.status).toBe('blocked');
     expect(receipt.data_domains.personal.reasons).toContain('withdrawal_changed_during_replay');
     expect(activations).toBe(0);
-    expect(witness.read().state).toBe('sealed');
   } finally { fx.close(); }
 });
 

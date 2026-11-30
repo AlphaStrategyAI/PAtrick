@@ -8,7 +8,7 @@ const idPattern = /^[a-z0-9][a-z0-9_-]{0,159}$/u;
 const maximumBackoffMs = 24 * 60 * 60_000;
 const rulePattern = /^[a-f0-9]{64}$/u;
 const problems = ['healthy', 'interface', 'route', 'dns', 'proxy', 'tcp', 'tls',
-  'identity', 'rate_limit', 'target', 'peer', 'permission', 'mfa', 'unknown'] as const;
+  'identity', 'rate_limit', 'target', 'permission', 'mfa', 'unknown'] as const;
 
 export type NetworkObservation = Readonly<{
   targetId: string; problem: (typeof problems)[number]; retryAfterMs?: number | null;
@@ -43,7 +43,7 @@ export type FixedNetworkActuator = Readonly<{
 
 type ReceiptState = 'not_confirmed' | 'busy' | 'in_progress' | 'stale_epoch' | 'superseded' |
   'unresolved' | 'not_applicable' | 'already_healthy' | 'needs_login' | 'mfa_required' | 'rate_limited' |
-  'peer_unavailable' | 'needs_permission' | 'unavailable' | 'deadline' | 'repaired' | 'reverted' | 'not_repaired';
+  'needs_permission' | 'unavailable' | 'deadline' | 'repaired' | 'reverted' | 'not_repaired';
 export type RepairReceipt = Readonly<{
   proposalId: string; deviceId: string; state: ReceiptState; epoch: number | null; attempts: number;
   verification?: readonly NetworkObservation[]; rollbackVerification?: readonly NetworkObservation[];
@@ -88,7 +88,6 @@ export function createNetworkSupervisor(db: SqliteDatabase, options: NetworkSupe
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
   const allTargets = Object.freeze(policy.targets.map(({ id }) => id));
-  const peers = policy.targets.filter(({ role }) => role === 'peer').map(({ id }) => id);
   const terminalReceipt = (proposalId: string, state: ReceiptState, epoch: number | null = null,
     attempts = 0, details: ReceiptDetails = {}): RepairReceipt => ({ proposalId, deviceId, state, epoch, attempts, ...details });
 
@@ -300,9 +299,6 @@ export function createNetworkSupervisor(db: SqliteDatabase, options: NetworkSupe
           return finalize(known);
         }
         if (readBlocker(target)?.mfa_question_id) return finalize('mfa_required');
-        if (!peers.every((peer) => baseline.find(({ targetId }) => targetId === peer)?.problem === 'healthy')) {
-          return finalize('peer_unavailable');
-        }
         const repair = selectFixedRepair(policy, { deviceId, targetId: target, repairId: run.approval.repairId, problem: baselineProblem });
         if (!repair) return finalize('not_applicable');
         if (!owned(run)) return finalize('superseded');

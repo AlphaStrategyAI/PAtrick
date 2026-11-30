@@ -49,7 +49,7 @@ OpenVPN 与 Shadowrocket 支持 `{repairId, client, configuration}`，客户端�
 
 服务通过原 `settings_changes → settings_validations → control_receipts → control_proposals → network_repair_operations` 精确 join 重建历史草案，校验原 action/target/domain、双方提案 hash、草案 hash、原 expected epoch、设备身份和当前登记摘要。历史 caller/auth epoch 仅要求链内一致；新授权可以来自当前合法的其他 owner。历史过期时间不授权恢复，也不会被改写。新 proof 的 scope 额外绑定原 change/提案/确认、当前 owner/epoch/锁、最新尝试/规则以及网络回执摘要；这些内部值不返回客户端。
 
-主机监督器的 `reconcileNetwork(proposalId, originalExpectedEpoch)` 使用单独可信 closure 接收 `source` 与 `freshControl`，不会把新确认伪装成原提案续期。只有原操作、设备、策略/修复/目标、当前 owner/epoch/锁全部匹配，最新尝试已持久确认合法 `changed_rule` 且没有 `restore_epoch`，才开始有界只读对账。对账前后读取实际规则并检查全部登记目标（包括 peer）健康，提交前再次核对当前新授权和拥有权。成功时原子更新网络回执并释放其设备锁，不调用 apply/restore。
+主机监督器的 `reconcileNetwork(proposalId, originalExpectedEpoch)` 使用单独可信 closure 接收 `source` 与 `freshControl`，不会把新确认伪装成原提案续期。只有原操作、设备、策略/修复/目标、当前 owner/epoch/锁全部匹配，最新尝试已持久确认合法 `changed_rule` 且没有 `restore_epoch`，才开始有界只读对账。对账前后读取实际规则并检查全部登记目标健康（2026-11-27 单机范围修订后不再包含跨机 `peer` 目标或 `device_split` 分机方案），提交前再次核对当前新授权和拥有权。成功时原子更新网络回执并释放其设备锁，不调用 apply/restore。
 
 独立 `settings_recoveries` 通过 `0024_settings_recoveries.sql` 持久记录新的命令 ID、一次性 proof/control、原 change 和 source 摘要。普通设置 apply 无法执行该动作，proof/control 不能在普通 apply 与恢复之间复用。主机提交后，设置引擎再次核验当前会话、owner、权限、proof/T03 有效期及持久网络结果，然后以原 receipt bytes/phase/updated_at 做 CAS，更新同一个 T17 回执；原 validation/control/command 引用保持不变。竞争请求只能有一个 CAS 生效，完成请求重放持久结果，不执行第二次检查或原生操作。
 

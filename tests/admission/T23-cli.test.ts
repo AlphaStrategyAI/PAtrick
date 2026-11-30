@@ -106,7 +106,7 @@ test('actual recovery backup previews without reservation then survives fresh CL
   expect(f.captures()).toBe(1);
   expect(JSON.stringify(completed)).not.toContain(f.root);
   const drill = await f.cli().run(['restore', '--target', 'target', '--manifest', completed.manifestHash!, '--execute', '--operation', 'drill']);
-  expect(drill).toMatchObject({ status: 'completed', mode: 'drill', externalWrites: 0, elapsedMs: expect.any(Number), rpoMs: null, rtoMs: null });
+  expect(drill).toMatchObject({ status: 'completed', mode: 'drill', externalWrites: 0, elapsedMs: expect.any(Number),  });
   const readback = await f.cli().run(['restore', '--target', 'target', '--manifest', completed.manifestHash!, '--readback', '--operation', 'drill']);
   expect(readback).toEqual({ ...drill, action: 'readback' });
   expect(readdirSync(join(f.root, 'isolated'))).toHaveLength(1);
@@ -514,7 +514,7 @@ test('standalone doctor collects real UID/platform/disk facts and explicit unreg
 test('doctor projects actual network TLS rejection and separates optional editor from core checks', async () => {
   const f = fixture();
   const policy = { schema_version: '1.0' as const, device_id: 'device', revision: 1,
-    targets: [{ id: 'origin', role: 'hub' as const }, { id: 'peer', role: 'peer' as const }], vpn_paths: [], repairs: [],
+    targets: [{ id: 'origin', role: 'hub' as const }], vpn_paths: [], repairs: [],
     limits: { maximum_attempts: 1, cooldown_ms: 5000, deadline_ms: 5000 }, fallback: 'none' as const };
   const ports = { interfaces: async () => 'passed' as const, route: async () => 'passed' as const,
     proxy: async () => 'not_applicable' as const, dns: async () => 'passed' as const, tcp: async () => 'passed' as const,
@@ -852,10 +852,10 @@ test('doctor uses real Node TLS verification on a synthetic loopback server', as
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('fixture listener');
     const origin = `https://127.0.0.1:${address.port}`;
     const policy = { schema_version: '1.0' as const, device_id: 'device', revision: 1,
-      targets: [{ id: 'origin', role: 'hub' as const }, { id: 'peer', role: 'peer' as const }], vpn_paths: [], repairs: [],
+      targets: [{ id: 'origin', role: 'hub' as const }], vpn_paths: [], repairs: [],
       limits: { maximum_attempts: 1, cooldown_ms: 5000, deadline_ms: 5000 }, fallback: 'none' as const };
     const node = { policy, localDeviceId: 'device', endpoints: policy.targets.map((target) => ({ targetId: target.id, url: origin,
-      identity: () => 'verified' as const, peer: async () => 'passed' as const, ...(target.id === 'peer' ? { ca: readFileSync(certificatePath) } : {}) })),
+      identity: () => 'verified' as const, ...(target.id === 'peer' ? { ca: readFileSync(certificatePath) } : {}) })),
       local: { interfaces: async () => 'passed' as const, route: async () => 'passed' as const, proxy: async () => 'not_applicable' as const } };
     const host = { ...f.host, origin, rpId: '127.0.0.1', network: { identity: f.host.identity, policy, node, originTargetId: 'origin' },
       runtime: { ...f.host.runtime, createNodeNetworkProbePorts } };
@@ -888,34 +888,13 @@ test('doctor reads existing signed backup and drill completion without invoking 
   expect(readdirSync(join(f.root, 'operations'))).toEqual(before);
 });
 
-test('doctor checks enrolled off-host protection even when live recovery is available', async () => {
+test('doctor reads a local signed backup without off-host protection', async () => {
   const f = fixture();
-  Object.assign(f.target.backup.options, { offHost: { async protect(set: { manifestHash: string }) {
-    return { encrypted: true, offHost: true, verified: true, domains: ['personal'], targetId: 'fixture-offsite',
-      snapshotId: 'fixture-snapshot', recoveryCredentialRef: 'fixture-ref', verifiedAt: new Date().toISOString(), manifestHash: set.manifestHash };
-  } } });
   const completed = await f.cli().run(['backup', '--target', 'target', '--execute', '--operation', 'backup']);
   expect(completed.status).toBe('completed');
   const recoveryReadbacks = [{ targetId: 'target', backupOperationId: 'backup', drillOperationId: 'drill', manifestHash: completed.manifestHash! }];
   expect((await createPatrickCli({ ...f.host, recoveryReadbacks }).run(['doctor'])).checks?.recovery_backup)
-    .toMatchObject({ status: 'ready', evidence: { localSet: 'completed', offHostProtection: 'unverified' } });
-  const { backupReadback } = verificationOnlyHost(f);
-  let confirmed = false;
-  let verifications = 0;
-  const host = {
-    ...f.host,
-    runtime: { ...f.host.runtime, createRecoveryBackupReader },
-    backupReadback: { ...backupReadback, targets: { target: { ...backupReadback.targets.target,
-      protection: { kind: 'off_host' as const, async verify() { verifications++; return confirmed; } },
-    } } },
-    recoveryReadbacks,
-  };
-  const cli = createPatrickCli(host);
-  expect((await cli.run(['doctor'])).checks?.recovery_backup).toMatchObject({ status: 'blocked' });
-  confirmed = true;
-  expect((await cli.run(['doctor'])).checks?.recovery_backup)
-    .toMatchObject({ status: 'ready', evidence: { localSet: 'completed', offHostProtection: 'verified' } });
-  expect(verifications).toBe(2);
+    .toMatchObject({ status: 'ready', evidence: { localSet: 'completed' } });
   expect(f.captures()).toBe(1);
 });
 
@@ -943,7 +922,7 @@ test('installed doctor verifies a signed backup when only its cold reader remain
   const journal = backupReadback.root.path;
   const before = readdirSync(journal).sort().map((file) => [file, digest(readFileSync(join(journal, file)))]);
   const result = await createRuntimeCli(provisioning).run(['doctor']);
-  expect(result.checks?.recovery_backup).toMatchObject({ status: 'ready', evidence: { localSet: 'completed', offHostProtection: 'not_configured' } });
+  expect(result.checks?.recovery_backup).toMatchObject({ status: 'ready', evidence: { localSet: 'completed' } });
   expect(result.checks?.recovery_drill).toMatchObject({ status: 'unavailable', evidence: { code: 'SIGNED_DRILL_READBACK_REQUIRED' } });
   expect(result.checks?.recovery).toMatchObject({ status: 'unavailable' });
   expect(readdirSync(journal).sort().map((file) => [file, digest(readFileSync(join(journal, file)))])).toEqual(before);
@@ -968,7 +947,7 @@ test('doctor refuses a replacement cold verifier installed during an early netwo
     recoveryReadbacks: [{ targetId: 'target', backupOperationId: 'backup', drillOperationId: 'drill', manifestHash: completed.manifestHash! }],
     network: {
       identity: cold.identity, origin: 'https://patrick.test', originTargetId: 'origin',
-      policy: { schema_version: '1.0', device_id: 'device', revision: 1, targets: [{ id: 'origin', role: 'hub' }, { id: 'peer', role: 'peer' }],
+      policy: { schema_version: '1.0', device_id: 'device', revision: 1, targets: [{ id: 'origin', role: 'hub' }],
         vpn_paths: [], repairs: [], limits: { maximum_attempts: 1, cooldown_ms: 5000, deadline_ms: 5000 }, fallback: 'none' },
       ports: {
         async interfaces() {
@@ -1129,7 +1108,7 @@ test.each(['host', 'registration', 'configuration'] as const)('doctor blocks rea
 test.each(['registration', 'configuration', 'host'] as const)('actual network doctor blocks awaited %s mutation', async (kind) => {
   const f = fixture();
   const policy = { schema_version: '1.0' as const, device_id: 'device', revision: 1,
-    targets: [{ id: 'origin', role: 'hub' as const }, { id: 'peer', role: 'peer' as const }], vpn_paths: [], repairs: [],
+    targets: [{ id: 'origin', role: 'hub' as const }], vpn_paths: [], repairs: [],
     limits: { maximum_attempts: 1, cooldown_ms: 5000, deadline_ms: 5000 }, fallback: 'none' as const };
   let mutated = false;
   const ports = { interfaces: async () => 'passed' as const, route: async () => 'passed' as const, proxy: async () => 'not_applicable' as const,
@@ -1141,7 +1120,7 @@ test.each(['registration', 'configuration', 'host'] as const)('actual network do
         if (kind === 'host') host.identity = { ...host.identity, configRevision: '2' };
       }
       return 'passed' as const;
-    }, http: async () => ({ status: 200, identity: 'verified' as const }), peer: async () => 'passed' as const };
+    }, http: async () => ({ status: 200, identity: 'verified' as const }) };
   const host = { ...f.host, origin: 'https://localhost', rpId: 'localhost', network: { identity: { ...f.host.identity }, policy, ports, originTargetId: 'origin', origin: 'https://localhost' } };
   const result = await createPatrickCli(host).run(['doctor']);
   expect(result.checks?.network).toMatchObject({ status: 'blocked', evidence: { code: 'HOST_IDENTITY_MISMATCH' } });

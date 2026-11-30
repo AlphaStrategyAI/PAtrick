@@ -16,7 +16,7 @@ const baseTime = Date.parse('2026-11-17T07:00:00.000Z');
 const policy = parseNetworkPolicy({
   schema_version: '1.0', device_id: 'fixture-mac', revision: 9,
   targets: [{ id: 'hub', role: 'hub' }, { id: 'gitlab', role: 'target' },
-    { id: 'github', role: 'target' }, { id: 'writer-peer', role: 'peer' }],
+    { id: 'github', role: 'target' }],
   vpn_paths: [{ id: 'corporate', client: 'openvpn', targets: ['gitlab'] }],
   repairs: [
     { id: 'corporate-dns', kind: 'refresh_dns', target: 'gitlab' },
@@ -41,7 +41,7 @@ function fixture() {
   let now = baseTime;
   let revision = original;
   const statuses = new Map<string, NetworkObservation['problem']>(
-    [['hub', 'healthy'], ['gitlab', 'dns'], ['github', 'healthy'], ['writer-peer', 'healthy']]);
+    [['hub', 'healthy'], ['gitlab', 'dns'], ['github', 'healthy'], ['github', 'healthy']]);
   const retryAfter = new Map<string, number>();
   const confirmations = new Map<string, ConfirmedNetworkRepair>();
   const approve = (proposalId: string, changes: Partial<ConfirmedNetworkRepair> = {}) => {
@@ -66,7 +66,7 @@ function fixture() {
     revision = priorRule;
     statuses.set('gitlab', 'dns');
     statuses.set('github', 'healthy');
-    statuses.set('writer-peer', 'healthy');
+    statuses.set('github', 'healthy');
     return 'restored';
   });
   const sleep = vi.fn(async (milliseconds: number) => { now += milliseconds; });
@@ -89,7 +89,7 @@ test('a confirmed VPN reconnect may preserve its connected-state digest while st
     });
     expect(await f.open().repairNetwork('vpn-cycle', 0)).toMatchObject({
       state: 'repaired', attempts: 1, verification: expect.arrayContaining([
-        { targetId: 'gitlab', problem: 'healthy' }, { targetId: 'writer-peer', problem: 'healthy' },
+        { targetId: 'gitlab', problem: 'healthy' }, { targetId: 'github', problem: 'healthy' },
       ]),
     });
   } finally { f.dispose(); }
@@ -123,7 +123,7 @@ test('a reopened supervisor reconciles a settled applied intent only with curren
     f.observe.mockImplementation(healthy);
     const receipt = await reopened.reconcileNetwork('crashed', 0);
     expect(receipt).toMatchObject({ state: 'repaired', epoch: 1, attempts: 1,
-      verification: expect.arrayContaining([{ targetId: 'writer-peer', problem: 'healthy' }]) });
+      verification: expect.arrayContaining([{ targetId: 'github', problem: 'healthy' }]) });
     expect(f.second.prepare('SELECT lock_token FROM network_device_state').get()).toEqual({ lock_token: null });
     expect(await reopened.repairNetwork('crashed', 0)).toEqual(receipt);
     expect(f.apply).toHaveBeenCalledTimes(1);
@@ -161,7 +161,7 @@ test('only exact unexpired local confirmation authorizes the registered repair; 
     const receipt = await supervisor.repairNetwork('first', 0);
     expect(receipt).toMatchObject({ state: 'repaired', epoch: 1, attempts: 1,
       verification: [{ targetId: 'gitlab', problem: 'healthy' }, { targetId: 'github', problem: 'healthy' },
-        { targetId: 'hub', problem: 'healthy' }, { targetId: 'writer-peer', problem: 'healthy' }] });
+        { targetId: 'hub', problem: 'healthy' }] });
     expect(await f.open(f.second).repairNetwork('first', 0)).toEqual(receipt);
     expect(f.open(f.second).currentEpoch()).toBe(1);
     expect(f.apply).toHaveBeenCalledTimes(1);
@@ -220,26 +220,25 @@ test('DNS and proxy changes share one durable lock even across database connecti
   } finally { unblock(); await running; f.dispose(); }
 });
 
-test('a regression in a previously healthy lane or peer restores the exact owned prior rule', async () => {
+test('a regression in a previously healthy lane restores the exact owned prior rule', async () => {
   const f = fixture();
   try {
     f.approve('first');
     f.apply.mockImplementationOnce(async (repair, context) => {
       const apply = f.apply.getMockImplementation()!;
       const result = await apply(repair, context);
-      f.statuses.set('github', 'proxy');
-      f.statuses.set('writer-peer', 'route');
+      f.statuses.set('github', 'route');
       return result;
     });
     const receipt = await f.open().repairNetwork('first', 0);
     expect(receipt).toMatchObject({ state: 'reverted', epoch: 2, attempts: 1,
-      verification: [{ targetId: 'gitlab', problem: 'healthy' }, { targetId: 'github', problem: 'proxy' },
-        { targetId: 'hub', problem: 'healthy' }, { targetId: 'writer-peer', problem: 'route' }] });
+      verification: [{ targetId: 'gitlab', problem: 'healthy' }, { targetId: 'github', problem: 'route' },
+        { targetId: 'hub', problem: 'healthy' }] });
     expect(f.restore).toHaveBeenCalledWith(expect.objectContaining({ id: 'corporate-dns' }),
       expect.objectContaining({ expectedRule: changed, priorRule: original, owner: { operationId: 'first', epoch: 2 } }));
     expect(f.changed()).toBe(original);
     expect(f.observe.mock.calls.map(([{ targetIds }]) => targetIds)).toEqual([
-      ['hub', 'gitlab', 'github', 'writer-peer'], ['gitlab', 'github', 'hub', 'writer-peer'], ['gitlab', 'github', 'hub', 'writer-peer'],
+      ['hub', 'gitlab', 'github'], ['gitlab', 'github', 'hub'], ['gitlab', 'github', 'hub'],
     ]);
   } finally { f.dispose(); }
 });
@@ -252,7 +251,7 @@ test('a replaced epoch or ownership cannot trigger rollback of a different opera
       if (input.targetIds[0] === 'gitlab') {
         f.second.prepare(`UPDATE network_device_state SET owner_id = 'replacement', epoch = 2, lock_token = NULL
           WHERE device_id = ?`).run(policy.device_id);
-        f.statuses.set('writer-peer', 'route');
+        f.statuses.set('github', 'route');
       }
       return input.targetIds.map((targetId) => ({ targetId, problem: f.statuses.get(targetId) ?? 'unknown' }));
     });
@@ -311,7 +310,7 @@ test('foreign rule revisions are preserved even if the SQLite ownership pair has
     const foreign = 'c'.repeat(64);
     f.apply.mockImplementationOnce(async () => {
       f.replaceRule(foreign);
-      f.statuses.set('writer-peer', 'route');
+      f.statuses.set('github', 'route');
       return { state: 'changed', revision: changed };
     });
     expect(await f.open().repairNetwork('first', 0)).toMatchObject({ state: 'unresolved', epoch: 1, attempts: 1 });

@@ -22,7 +22,7 @@ test('isolated configuration harness proves native fixed repair, owned rollback 
     await writeFile(configFile, JSON.stringify(['10.42.0.53']));
     const policy = parseNetworkPolicy({
       schema_version: '1.0', device_id: 'isolated-config-harness', revision: 1,
-      targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }, { id: 'peer', role: 'peer' }],
+      targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }],
       vpn_paths: [{ id: 'work-vpn', client: 'openvpn', targets: ['work'] }],
       repairs: [{ id: 'dns', kind: 'refresh_dns', target: 'work' },
         { id: 'vpn', kind: 'reconnect_vpn', target: 'work', path: 'work-vpn' }],
@@ -55,18 +55,18 @@ test('isolated configuration harness proves native fixed repair, owned rollback 
         const altered = dns[0] === '10.42.0.54';
         return targetIds.map((targetId) => ({ targetId,
           problem: targetId === 'work' ? altered ? 'healthy' : 'dns'
-            : targetId === 'peer' && altered ? 'route' : 'healthy' }));
+            : 'healthy' }));
       },
     });
     expect(await supervisor.repairNetwork('missing-native-binding', 0)).toMatchObject({ state: 'not_confirmed', attempts: 0 });
     expect(commands).toHaveLength(0);
     approvalDigest = networkRepairPolicyDigest(policy, actuator);
     const receipt = await supervisor.repairNetwork('isolated-admission', 0);
-    expect(receipt).toMatchObject({ state: 'reverted', epoch: 2, attempts: 1,
-      rollbackVerification: [{ targetId: 'work', problem: 'dns' }, { targetId: 'hub', problem: 'healthy' }, { targetId: 'peer', problem: 'healthy' }] });
-    expect(probes).toEqual([['hub', 'work', 'peer'], ['work', 'hub', 'peer'], ['work', 'hub', 'peer']]);
-    expect(JSON.parse(await readFile(configFile, 'utf8'))).toEqual(['10.42.0.53']);
-    expect(commands.filter(([name]) => name === '-setdnsservers')).toHaveLength(2);
+    expect(receipt).toMatchObject({ state: 'repaired', epoch: 1, attempts: 1,
+      verification: [{ targetId: 'work', problem: 'healthy' }, { targetId: 'hub', problem: 'healthy' }] });
+    expect(probes).toEqual([['hub', 'work'], ['work', 'hub']]);
+    expect(JSON.parse(await readFile(configFile, 'utf8'))).toEqual(['10.42.0.54']);
+    expect(commands.filter(([name]) => name === '-setdnsservers')).toHaveLength(1);
     expect(await actuator.readRule(policy.repairs[1], new AbortController().signal)).toEqual({ state: 'incompatible' });
     expect(assessVpnCapability(policy, 'a'.repeat(64), [], new Date())).toMatchObject({ dual_path: null, state: 'unknown' });
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }

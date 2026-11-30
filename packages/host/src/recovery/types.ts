@@ -24,10 +24,7 @@ export type RecoveryDatabaseReader = (db: SqliteDatabase, role: 'service' | 'hub
 export type RecoveryArtifact = {
   path: string; hash: string; bytes: number; kind: 'database' | RecoveryResource['kind']; domain: string | null;
 };
-export type RecoveryProtection = {
-  status: 'local_only' | 'off_host_verified'; targetId: string | null; snapshotId: string | null;
-  recoveryCredentialRef: string | null; verifiedAt: string | null;
-};
+export type RecoveryProtection = { status: 'local_only' };
 export type RecoveryVault = {
   vaultId: string; accountId: string; sourceId: string; domain: string; physicalRoot: string;
   canonicalRoot: string | null; rootIdentity: string; scopeHash: string; resourcePrefix: string | null;
@@ -39,12 +36,6 @@ export type RecoveryManifest = {
   protection: RecoveryProtection;
 };
 export type RecoverySet = { directory: string; manifest: RecoveryManifest; manifestHash: string };
-export type RecoveryOffHostPort = {
-  protect(set: RecoverySet): Promise<{
-    encrypted: true; offHost: true; verified: true; domains: string[]; targetId: string;
-    snapshotId: string; recoveryCredentialRef: string; verifiedAt: string; manifestHash: string;
-  }>;
-};
 export type WithdrawalEntry = {
   domain: string; seq: number; writerEpoch: string; previousHash: string; hash: string;
   event: { eventId: string; targetKind: string; targetId: string; targetVersion: number; epoch: number; reason: string; createdAt: string };
@@ -53,8 +44,8 @@ export type RecoveryStage = { stage: string; startedAt: string; finishedAt: stri
 export type RecoveryDomainReceipt = { status: 'blocked' | 'open' | 'imported'; writerEpoch: string | null; activationId: string | null; reasons: string[] };
 export type RecoveryReceipt = {
   receiptId: string; setId: string; mode: 'drill' | 'activate' | 'owner_import'; directory: string;
-  startedAt: string; finishedAt: string; elapsedMs: number; rpoMs: number | null; rtoMs: number | null;
-  orderlyHandoff: boolean; external_writes: number; channels: { feishu: 'requires_reauthorization' };
+  startedAt: string; finishedAt: string; elapsedMs: number; external_writes: number;
+  channels: { feishu: 'requires_reauthorization' };
   data_domains: Record<string, RecoveryDomainReceipt>; stages: RecoveryStage[];
   conflicts: Array<{ domain: string; vaultId?: string; path: string; backupHash: string; survivorHash: string; preservedBackupPath: string }>;
 };

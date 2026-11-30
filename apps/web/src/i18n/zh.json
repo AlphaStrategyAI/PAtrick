@@ -162,7 +162,6 @@
   "network.reverted": "已恢复先前网络设置",
   "network.notRepaired": "登记目标仍需修复",
   "network.notApplicable": "此固定修复与观测故障不匹配",
-  "network.peerUnavailable": "登记的同伴设备不可用",
   "network.busy": "网络操作仍占有此设备",
   "network.changed": "设备已变化，请重新校验修复",
   "network.notConfirmed": "需要当前有效授权",

@@ -9,7 +9,7 @@ import { parseNetworkPolicy } from '../../packages/host/src/network/vpn.js';
 const assertEffect = () => {};
 const policy = parseNetworkPolicy({
   schema_version: '1.0', device_id: 'registered-mac', revision: 1,
-  targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }, { id: 'peer', role: 'peer' }],
+  targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }],
   vpn_paths: [], repairs: [{ id: 'work-dns', kind: 'refresh_dns', target: 'work' }],
   limits: { maximum_attempts: 1, cooldown_ms: 5_000, deadline_ms: 5_000 }, fallback: 'none',
 });

@@ -18,7 +18,7 @@ test(`a second fixed repair preserves its input and the same ${scenario} receipt
   const db = openDatabase(databasePath);
   const now = () => new Date('2026-11-17T07:00:00.000Z');
   const policy = parseNetworkPolicy({ schema_version: '1.0', device_id: 'test-mac', revision: 1,
-    targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }, { id: 'peer', role: 'peer' }],
+    targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }],
     vpn_paths: [], repairs: [{ id: 'fixed-dns', kind: 'refresh_dns', target: 'work' },
       { id: 'fixed-proxy', kind: 'refresh_proxy', target: 'work' }],
     limits: { maximum_attempts: 1, cooldown_ms: 5_000, deadline_ms: 5_000 }, fallback: 'none' });
@@ -50,16 +50,17 @@ test(`a second fixed repair preserves its input and the same ${scenario} receipt
       await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() });
     });
     await page.goto('/settings/operation');
-    await page.getByLabel('Registered target').selectOption({ label: 'work / fixed-proxy · test-mac' });
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByText('Validation passed')).toBeVisible();
+    const repair = page.locator('li', { has: page.getByRole('heading', { name: 'Repair a registered network target' }) });
+    await repair.getByLabel('Registered target').selectOption({ label: 'work / fixed-proxy · test-mac' });
+    await repair.getByRole('button', { name: 'Continue' }).click();
+    await expect(repair.getByText('Validation passed')).toBeVisible();
     expect(requests.find(({ path }) => path.endsWith('/settings/validations'))?.payload).toMatchObject({
       operation: 'repair_network', target: 'test-mac', input: { target_id: 'work', repair_id: 'fixed-proxy' },
     });
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByRole('button', { name: 'Confirm and apply' })).toBeVisible();
+    await repair.getByRole('button', { name: 'Continue' }).click();
+    await expect(repair.getByRole('button', { name: 'Confirm and apply' })).toBeVisible();
     expect(applied).toEqual([]);
-    await page.getByRole('button', { name: 'Confirm and apply' }).click();
+    await repair.getByRole('button', { name: 'Confirm and apply' }).click();
     const receipt = page.getByTestId('settings-change-receipt');
     await expect(receipt.getByText(scenario === 'success' ? 'Verified after applying' : 'Complete MFA in the target app', { exact: true })).toBeVisible();
     const id = await receipt.locator('code').textContent();
@@ -98,7 +99,7 @@ test(`fresh recovery is reachable from ${entry} and retains the original receipt
   const paths: string[] = [];
   const inputs: unknown[] = [];
   const policy = parseNetworkPolicy({ schema_version: '1.0', device_id: 'fixture-mac', revision: 1,
-    targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }, { id: 'peer', role: 'peer' }],
+    targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }],
     vpn_paths: [], repairs: [{ id: 'fixed-dns', kind: 'refresh_dns', target: 'work' }],
     limits: { maximum_attempts: 1, cooldown_ms: 5_000, deadline_ms: 5_000 }, fallback: 'none' });
   try {

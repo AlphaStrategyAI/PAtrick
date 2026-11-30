@@ -135,8 +135,6 @@ function projectRecovery(request, context, operation, validate, result) {
     ...(operation.mode === 'drill' && result.outcome.receipt ? {
       externalWrites: result.outcome.receipt.external_writes,
       elapsedMs: result.outcome.receipt.elapsedMs,
-      rpoMs: null,
-      rtoMs: null,
     } : {}),
   });
   if (result.status === 'running_or_uncertain') return response(request, 'uncertain', 'RECOVERY_OUTCOME_UNCERTAIN', 'Read back this operation ID without repeating its effects.', context);

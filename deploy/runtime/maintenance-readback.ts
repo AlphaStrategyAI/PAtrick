@@ -90,8 +90,7 @@ export function createMaintenanceCutReader(registration: MaintenanceCutReadbackR
       identity,
       authority: bindVerifier(registration.target.authority),
       scope,
-      protection: protection?.kind === 'off_host' ? { kind: 'off_host', verify: protection.verify.bind(protection) }
-        : protection && { ...protection },
+      protection: protection?.kind === 'local_only' ? { kind: 'local_only' } : undefined,
     } },
   });
 

@@ -16,11 +16,11 @@ vi.mock('node:dns/promises', async (importOriginal) => {
 });
 
 const policy = parseNetworkPolicy({ schema_version: '1.0', device_id: 'registered-mac', revision: 1,
-  targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }, { id: 'peer', role: 'peer' }],
+  targets: [{ id: 'hub', role: 'hub' }, { id: 'work', role: 'target' }],
   vpn_paths: [], repairs: [{ id: 'work-proxy', kind: 'refresh_proxy', target: 'work' }],
   limits: { maximum_attempts: 1, cooldown_ms: 5_000, deadline_ms: 5_000 }, fallback: 'none' });
 const endpoints = policy.targets.map(({ id }) => ({ targetId: id, url: 'https://127.0.0.1/health',
-  identity: () => 'verified' as const, peer: async () => 'passed' as const }));
+  identity: () => 'verified' as const }));
 
 test('a failed registered CONNECT path is a proxy fault without falling back to direct transport', async () => {
   let attempts = 0;

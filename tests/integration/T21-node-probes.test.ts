@@ -57,7 +57,7 @@ test('native read-only probes use real DNS, TCP, verified TLS and target identit
     if (!address || typeof address === 'string') throw new Error('no loopback address');
     const policy = parseNetworkPolicy({
       schema_version: '1.0', device_id: 'local-harness', revision: 1,
-      targets: [{ id: 'hub', role: 'hub' }, { id: 'peer', role: 'peer' }, { id: 'bad-tls', role: 'target' },
+      targets: [{ id: 'hub', role: 'hub' }, { id: 'bad-tls', role: 'target' },
         { id: 'login', role: 'target' }, { id: 'limited', role: 'target' }, { id: 'redirect', role: 'target' },
         { id: 'proxied', role: 'target' }, { id: 'closed-proxy', role: 'target' }],
       vpn_paths: [], repairs: [], limits: { maximum_attempts: 1, cooldown_ms: 5_000, deadline_ms: 5_000 }, fallback: 'none',
@@ -70,16 +70,15 @@ test('native read-only probes use real DNS, TCP, verified TLS and target identit
         return ['proxied', 'closed-proxy'].includes(targetId) ? { server: '127.0.0.1', port: proxyAddress.port } : null;
       },
       endpoints: policy.targets.map(({ id }) => ({ targetId: id,
-        url: `https://127.0.0.1:${id === 'closed-proxy' ? 1 : address.port}/${['hub', 'peer', 'bad-tls', 'proxied'].includes(id) ? 'healthy' : id}`,
+        url: `https://127.0.0.1:${id === 'closed-proxy' ? 1 : address.port}/${['hub', 'bad-tls', 'proxied'].includes(id) ? 'healthy' : id}`,
         ...(id === 'bad-tls' ? {} : { ca: readFileSync(certificatePath) }),
         identity: ({ body }) => body.toString() === 'verified-local-principal' ? 'verified' as const : 'unconfirmed' as const,
-        peer: async () => 'passed' as const,
+       
       })),
     });
     const report = await createNetworkInspector(policy, ports)(policy.targets.map(({ id }) => id));
     expect.soft(report.targets).toMatchObject([
       { targetId: 'hub', outcome: 'healthy', layers: { dns: 'not_applicable', tcp: 'passed', tls: 'passed', identity: 'passed' } },
-      { targetId: 'peer', outcome: 'healthy', layers: { peer: 'passed' } },
       { targetId: 'bad-tls', outcome: 'tls', layers: { http: 'skipped' } },
       { targetId: 'login', outcome: 'identity' },
       { targetId: 'limited', outcome: 'rate_limit', retryAfterMs: 15_000 },
@@ -87,7 +86,7 @@ test('native read-only probes use real DNS, TCP, verified TLS and target identit
       { targetId: 'proxied', outcome: 'healthy', layers: { proxy: 'passed', tcp: 'passed', tls: 'passed', identity: 'passed' } },
       { targetId: 'closed-proxy', outcome: 'proxy', layers: { proxy: 'failed', http: 'skipped' } },
     ]);
-    expect.soft(requests.filter((url) => url === '/healthy')).toHaveLength(3);
+    expect.soft(requests.filter((url) => url === '/healthy')).toHaveLength(2);
     expect.soft(tunnels).toBe(4);
     server.setSecureContext({
       key: readFileSync(keyPath),

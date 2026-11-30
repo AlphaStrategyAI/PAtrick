@@ -13,7 +13,6 @@ type Endpoint = Readonly<{
   targetId: string; url: string; ca?: string | Buffer;
   headers?: () => Promise<Readonly<Record<string, string>>>;
   identity: (response: Readonly<{ status: number; headers: IncomingHttpHeaders; body: Buffer }>) => NetworkHttpReading['identity'];
-  peer?: (signal: AbortSignal) => Promise<ProbeReading>;
 }>;
 
 export function createNodeNetworkProbePorts(options: {
@@ -200,7 +199,6 @@ export function createNodeNetworkProbePorts(options: {
         outbound.end();
       });
     },
-    peer: (target, signal) => endpointFor(target.id).peer?.(signal) ?? Promise.resolve('unknown'),
   };
 }
 

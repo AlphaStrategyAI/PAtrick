@@ -28,7 +28,7 @@
     },
     "targets": {
       "type": "array",
-      "minItems": 2,
+      "minItems": 1,
       "maxItems": 12,
       "items": {
         "type": "object",
@@ -44,8 +44,7 @@
           "role": {
             "enum": [
               "hub",
-              "target",
-              "peer"
+              "target"
             ]
           }
         }
@@ -60,19 +59,6 @@
             "properties": {
               "role": {
                 "const": "hub"
-              }
-            }
-          }
-        },
-        {
-          "contains": {
-            "type": "object",
-            "required": [
-              "role"
-            ],
-            "properties": {
-              "role": {
-                "const": "peer"
               }
             }
           }
@@ -213,7 +199,6 @@
     "fallback": {
       "enum": [
         "none",
-        "device_split",
         "controlled_rotation"
       ]
     }
@@ -224,7 +209,6 @@
         "properties": {
           "fallback": {
             "enum": [
-              "device_split",
               "controlled_rotation"
             ]
           }
