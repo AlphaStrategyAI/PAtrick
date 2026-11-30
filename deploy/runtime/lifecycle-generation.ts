@@ -1790,7 +1790,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       await selectReserved(canonicalize({ order: next, signature }), checkSelection, lease, async () => {
         checkRestoredFiles = await verifyBeforeCommit();
       }, checkLocal, () => { writingSelection = true; });
-      checkSelection();
+      checkLocal();
       return { ...selected, receipt };
     }, true, enrolled)).catch(error => {
       if (writingSelection) throw uncertain(operationId);

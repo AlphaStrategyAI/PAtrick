@@ -24,7 +24,7 @@ RecoverySet 使用可信宿主登记的签名端口签出 manifest。恢复验�
 
 `createLocalWriterAdmissionController` 和 `createLocalRecoveryRuntime` 提供单机连接级准入。受监督的已安装 Service 固定按登记资料域和本机设备身份接入后者；测试配置仍可注入独立准入。正常首次启动可建立缺失门禁，再次启动沿用有效 `open` 门禁及原 epoch。标准或证据撤回在同一事务内写入本地哈希链；落账失败时保留撤回事实并继续关闭该域。闭锁、无效身份或有待保护撤回的域继续关闭。`witness_revision=local:<activationId>` 是激活记录的本机标识。已安装服务的进程 fencing 和数据代次启用需要独立的本机观察回执。
 
-可信宿主入口 `runInstalledRecovery` 在同一安装租约内持有登记的 Service 和 Hub 写者锁。它从当前签名选择对应的 Service 库及 WAL 建立私有读回副本，保留原库文件。隔离库通过全部资料域准入后，控制器检验未使用的后继代次，并复用签名选择记录切换本机指针。恢复原生 Autoloop Hub 时，控制器核验宿主在后继代次预置的 `master.key` 与源密钥一致，以该密钥注册 `card_hash` 并核验 Hub 完整性和卡片索引。两代没有密钥时，源与恢复库均须没有 Hub 事实及卡片投影。控制器测试使用临时代次和注入的只读对账，签名包用例另通过发行包入口验证安装代次选择。已安装服务的实际停机、fencing 和重启准入仍需独立观察。[控制器测试](../../tests/recovery/T22-installed-generation.test.ts)
+可信宿主入口 `runInstalledRecovery` 在同一安装租约内持有登记的 Service 和 Hub 写者锁。它从当前签名选择对应的 Service 库及 WAL 建立私有读回副本，保留原库文件。隔离库通过全部资料域准入后，控制器检验未使用的后继代次，并复用签名选择记录切换本机指针。恢复原生 Autoloop Hub 时，控制器核验后继 `master.key` 与源密钥一致且登记 Hub UID/GID 能读取后继密钥，随后注册 `card_hash` 并核验 Hub 完整性和卡片索引。两代没有密钥时，源与恢复库均须没有 Hub 事实及卡片投影，且登记 Hub 账号须能在后继目录创建密钥。停机证明和恢复文件在选择落盘前最后复核。控制器测试使用临时代次和注入的只读对账，签名包用例另通过发行包入口验证安装代次选择。已安装服务的实际停机、fencing 和重启准入仍需独立观察。[控制器测试](../../tests/recovery/T22-installed-generation.test.ts)
 
 2026-11-30，`68713bad` 的 `arm64` 部署材料两次构建清单一致，解包复验和四项运行场景通过。一次性本机验收密钥签出的包摘要为 `bb95c4e2ce67344236428d83e9b6e44c22d0063590aa52db6d9e437d1850d64f`，清单摘要为 `ae54815172d5e2e6a4f8481559fd4c6c39fcf9856a1e93cb558a6b467625f006`。T22 代次测试通过 17 项。签名包内的 `runtime/cli.mjs` 在当前用户的临时登记中首次选择恢复代次，以同一操作 ID 读回选择，并核对后续撤回、原生 Hub 卡片索引、零外写和飞书重授权状态。停机核验和只读对账使用注入端口。
 

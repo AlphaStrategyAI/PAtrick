@@ -1,4 +1,5 @@
-import { constants, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
 import { mkdtemp, open, rm } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import Database from 'better-sqlite3';
@@ -63,6 +64,24 @@ function assertEmptyNativeHub(database: SqliteDatabase) {
   assertDatabaseIntegrity(database);
 }
 
+function assertHubAccess(path: string, mode: number, { uid, gid }: NonNullable<GenerationEnrollment['hubOwner']>) {
+  const sameUser = uid === process.getuid!();
+  const sameGroup = gid === process.getgid!();
+  try {
+    if (sameUser && sameGroup) accessSync(path, mode);
+    else {
+      execFileSync(process.execPath, ['--input-type=module', '--eval',
+        'import { accessSync } from "node:fs"; accessSync(process.argv[1], Number(process.argv[2]));',
+        '--', path, String(mode)], {
+        ...(sameUser ? {} : { uid }), ...(sameGroup ? {} : { gid }),
+        env: {}, stdio: 'ignore', timeout: 2000,
+      });
+    }
+  } catch {
+    throw new Error('INSTALLED_RECOVERY_ADMISSION_FAILED');
+  }
+}
+
 async function admitNativeHubKeys(originalHub: string, nextHub: string,
   owner: NonNullable<GenerationEnrollment['hubOwner']>, guard: () => void) {
   const originalKey = join(dirname(originalHub), 'master.key');
@@ -76,6 +95,7 @@ async function admitNativeHubKeys(originalHub: string, nextHub: string,
       noSidecars(originalHub);
       requireRecovery(fileIdentity(privateFile(originalHub)) === identity &&
         paths.every(path => !lstatSync(path, { throwIfNoEntry: false })));
+      assertHubAccess(dirname(nextHub), constants.W_OK | constants.X_OK, owner);
     };
     validate();
     readDatabase(originalHub, assertEmptyNativeHub);
@@ -94,12 +114,18 @@ async function admitNativeHubKeys(originalHub: string, nextHub: string,
     guard();
     requireRecovery(paths.every((path, index) => fileIdentity(privateFile(path)) === identities[index]));
   };
+  const validateAccess = () => {
+    validate();
+    assertHubAccess(nextKey, constants.R_OK, owner);
+    validate();
+  };
+  validateAccess();
   const original = await readRegularFile(originalKey, 45, { root: dirname(originalKey), validate });
   const next = await readRegularFile(nextKey, 45, { root: dirname(nextKey), validate });
   const secret = original.toString('utf8').trim();
   requireRecovery(original.equals(next) && /^[A-Za-z0-9_-]{43}$/.test(secret));
-  validate();
-  return { secret, validate };
+  validateAccess();
+  return { secret, validate: validateAccess };
 }
 
 function consolidateSnapshot(path: string) {

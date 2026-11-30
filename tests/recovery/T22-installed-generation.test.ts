@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +11,7 @@ import { openDatabase, recoveryWriteAllowed, createRecoveryRuntimeGate } from '@
 import { createLocalHubPort } from '@patrick/integrations/autoloop/answers';
 import { createGenerationReader, createGenerationStore, reserveServiceWriter, withConfirmedGeneration,
   type GenerationEnrollment, type InstalledGeneration } from '../../deploy/runtime/lifecycle-generation.js';
-import { loadAutoloopKernel } from '../../deploy/runtime/autoloop-kernel.js';
+import { loadAutoloopKernel, replayAutoloopProjection } from '../../deploy/runtime/autoloop-kernel.js';
 import { createLocalRecoveryRuntime } from '../../deploy/runtime/local-admission.js';
 import * as installedCli from '../../deploy/runtime/cli.js';
 import { canonicalize } from '../../deploy/lib/release.mjs';
@@ -213,8 +214,9 @@ async function fixture({ retainWal = false, signedCandidate, nativeState }: {
       const fact = { version: 1, seq: 1, at: card.created_at, type: 'fixture',
         changes: [{ table: 'cards', key: String(card.id), row: card }] };
       hub.prepare('INSERT INTO facts VALUES (1,?)').run(JSON.stringify(fact));
-      hub.prepare("INSERT INTO projection_meta VALUES (1,1,'{}','fixture-format')").run();
+      hub.prepare("INSERT INTO projection_meta VALUES (1,1,?,'fixture-format')").run(JSON.stringify({ cards: card.id }));
       hub.prepare("INSERT INTO projections VALUES ('cards','1',?)").run(JSON.stringify(card));
+      hub.prepare("INSERT INTO projection_refs VALUES ('cards','1',1)").run();
     }
     service.prepare('INSERT INTO blobs (sha256,byte_length,created_at) VALUES (?,?,?)').run(blobId, Buffer.byteLength(blobText), stamp);
     service.prepare(`INSERT INTO knowledge_records VALUES
@@ -240,6 +242,11 @@ async function fixture({ retainWal = false, signedCandidate, nativeState }: {
     if (retainWal) retained = { main: readFileSync(servicePath), wal: readFileSync(servicePath + '-wal') };
     const assertQuiesced = vi.fn(() => true);
     const reconcileHub = vi.fn(async (context: RecoveryReplayContext) => {
+      if (hubKernel) {
+        const database = new DatabaseSync(context.hub.name, { readOnly: true });
+        try { replayAutoloopProjection(hubKernel, database, hubKey ? 1 : 0, () => {}); }
+        finally { database.close(); }
+      }
       if (nativeHub) {
         context.hub.function('card_hash', { deterministic: true }, (id, at) => {
           if (!hubKey) throw new Error('EMPTY_HUB_UNEXPECTED_CARD');
@@ -415,6 +422,20 @@ test.skipIf(process.platform !== 'darwin')('refuses to select a generation if it
   expect((await createGenerationReader(host.enrollment, host.owner).observe()).current?.sha256).toBe(host.selectedSha256);
 });
 
+test.skipIf(process.platform !== 'darwin')('does not invoke the recovery callback after committing the selected generation', async () => {
+  const host = await fixture({ nativeState: 'keyed' });
+  const nextKey = join(host.nextRoot, 'hub/master.key');
+  const before = lstatSync(nextKey, { bigint: true });
+  host.registration.assertQuiesced.mockImplementation(() => {
+    if (readdirSync(join(host.enrollment.root, 'history')).some(name => /^restore-.*\.durable$/.test(name))) {
+      writeFileSync(nextKey, randomBytes(32).toString('base64url') + '\n');
+    }
+    return true;
+  });
+  expect(await installedCli.runInstalledRecovery(host.registration)).toMatchObject({ status: 'selected', generationId: 'recovered' });
+  expect(lstatSync(nextKey, { bigint: true }).ctimeNs).toBe(before.ctimeNs);
+});
+
 test.skipIf(process.platform !== 'darwin')('selects an empty native Hub without provisioning a key during recovery', async () => {
   const host = await fixture({ nativeState: 'empty' });
   expect(await installedCli.runInstalledRecovery(host.registration)).toMatchObject({ status: 'selected', generationId: 'recovered' });
@@ -422,6 +443,17 @@ test.skipIf(process.platform !== 'darwin')('selects an empty native Hub without 
     expect(lstatSync(join(path, 'hub/master.key'), { throwIfNoEntry: false })).toBeUndefined();
   }
 });
+
+test.skipIf(process.platform !== 'darwin' || process.getuid?.() === 0)(
+  'rejects a keyless successor Hub when an ACL prevents the Hub owner from creating its key', async () => {
+    const host = await fixture({ nativeState: 'empty' });
+    const hub = join(host.nextRoot, 'hub');
+    execFileSync('/bin/chmod', ['+a', `user:${userInfo().username} deny add_file`, hub]);
+    try {
+      await expect(installedCli.runInstalledRecovery(host.registration)).rejects.toThrow('INSTALLED_RECOVERY_ADMISSION_FAILED');
+    } finally { execFileSync('/bin/chmod', ['-N', hub]); }
+    expect((await createGenerationReader(host.enrollment, host.owner).observe()).current?.sha256).toBe(host.selectedSha256);
+  });
 
 test.skipIf(process.platform !== 'darwin')('rejects keyless native Hub recovery when the predecessor already has facts', async () => {
   const host = await fixture({ nativeState: 'keyed' });
