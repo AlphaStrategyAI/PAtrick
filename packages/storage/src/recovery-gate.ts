@@ -1,10 +1,14 @@
-import type { SqliteDatabase } from './database.js';
+import { withImmediateTransaction, type SqliteDatabase } from './database.js';
 
 export type RecoveryRuntimeAdmission = Readonly<{
   domain: string; writerEpoch: string; activationId: string; witnessRevision: string;
 }>;
 type GateRow = { writer_epoch: string; status: string; activation_id: string | null; witness_revision: string | null };
-type RuntimeState = { admitted: Map<string, RecoveryRuntimeAdmission> };
+type LocalWithdrawalProtector = (domain: string, writerEpoch: string) => void;
+type RuntimeState = {
+  admitted: Map<string, RecoveryRuntimeAdmission>;
+  protectLocalWithdrawals?: LocalWithdrawalProtector;
+};
 const runtimes = new WeakMap<SqliteDatabase, RuntimeState>();
 
 function gate(db: SqliteDatabase, domain: string): GateRow | undefined {
@@ -24,7 +28,7 @@ function matches(row: GateRow, admission: RecoveryRuntimeAdmission): boolean {
  * Persisted SQL never installs admission, including when a copied database already says open.
  */
 export function createRecoveryRuntimeGate(db: SqliteDatabase) {
-  const state = runtimes.get(db) ?? { admitted: new Map<string, RecoveryRuntimeAdmission>() };
+  const state: RuntimeState = runtimes.get(db) ?? { admitted: new Map<string, RecoveryRuntimeAdmission>() };
   runtimes.set(db, state);
   return Object.freeze({
     admit(admission: RecoveryRuntimeAdmission): void {
@@ -39,6 +43,39 @@ export function createRecoveryRuntimeGate(db: SqliteDatabase) {
       state.admitted.set(admission.domain, Object.freeze({ ...admission }));
     },
     revoke(domain: string): void { state.admitted.delete(domain); },
+  });
+}
+
+export function bindLocalWithdrawalProtection(db: SqliteDatabase, protect: LocalWithdrawalProtector): void {
+  const state = runtimes.get(db);
+  if (!state) throw new Error('RECOVERY_RUNTIME_REQUIRED');
+  state.protectLocalWithdrawals = protect;
+}
+
+export function withRecoveryWithdrawal<T>(db: SqliteDatabase, domain: string, withdraw: () => T): T {
+  return withImmediateTransaction(db, () => {
+    const runtime = runtimes.get(db);
+    const protect = runtime?.protectLocalWithdrawals;
+    const admitted = runtime?.admitted.get(domain);
+    const canResume = protect && admitted && recoveryWriteAllowed(db, domain);
+    const result = withdraw();
+    if (canResume && withdrawalPending(db, domain)) {
+      try {
+        db.transaction(() => {
+          protect(domain, admitted.writerEpoch);
+          const reopened = db.prepare(`UPDATE recovery_domain_gates
+            SET status='open', reason='local_withdrawal_protected'
+            WHERE data_domain=? AND writer_epoch=? AND activation_id=? AND witness_revision=?
+              AND status='blocked' AND reason='withdrawal_recorded_requires_admission'`).run(
+            domain, admitted.writerEpoch, admitted.activationId, admitted.witnessRevision,
+          );
+          if (reopened.changes !== 1 || !recoveryWriteAllowed(db, domain)) throw new Error('RECOVERY_WITHDRAWAL_PENDING');
+        })();
+      } catch (error) {
+        if (!db.inTransaction) throw error;
+      }
+    }
+    return result;
   });
 }
 

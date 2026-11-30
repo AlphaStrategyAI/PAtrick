@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { canonicalPayload } from '@patrick/contracts';
-import { assertRecoveryWriteAllowed, recoveryWriteAllowed, appendDomainEvent, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
+import { assertRecoveryWriteAllowed, recoveryWriteAllowed, appendDomainEvent, withImmediateTransaction, withRecoveryWithdrawal, type SqliteDatabase } from '@patrick/storage';
 import {
   decideTraining,
   evaluateFrozen,
@@ -769,7 +769,7 @@ export function createStandardsApi(db: SqliteDatabase, principal: StandardsPrinc
     async withdrawStandardVersion(standardId: string, version: number, reason: string): Promise<{ epoch: number }> {
       assertDomain();
       const stamped = stamp();
-      return withImmediateTransaction(db, () => {
+      return withRecoveryWithdrawal(db, domain, () => {
         const versionRow = db.prepare(`SELECT data_domain FROM standard_versions WHERE standard_id = ? AND version = ?`).get(standardId, version) as {
           data_domain: string;
         } | undefined;

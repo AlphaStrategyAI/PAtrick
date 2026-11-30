@@ -23,6 +23,7 @@ export type {
 import { createLifecycleJournalReader } from './lifecycle-journal.js';
 import { assertMaintenanceRecoverySet, createMaintenanceCutReader } from './maintenance-readback.js';
 export { createMaintenanceCutReader } from './maintenance-readback.js';
+import { createLocalRecoveryRuntime } from './local-admission.js';
 export { createLocalRecoveryRuntime, createLocalWriterAdmissionController } from './local-admission.js';
 export type {
   LocalRecoveryRuntime, LocalWriterAdmissionController, LocalWriterAdmissionEnrollment, LocalWriterAdmissionOutcome,
@@ -1063,7 +1064,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
   }
   if (!service || !isAbsolute(service.databasePath ?? '') ||
       !isAbsolute(service.credentialDirectory ?? '') ||
-      typeof service.recoveryRuntime?.attach !== 'function' ||
+      (!controlledService && service.recoveryRuntime !== undefined && typeof service.recoveryRuntime?.attach !== 'function') ||
       typeof service.bindRecoveryOperations !== 'function') {
     throw new Error('SERVICE_RECOVERY_CAPABILITIES_REQUIRED');
   }
@@ -1137,14 +1138,17 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
   });
   Object.freeze(host);
   const {
-    databasePath, credentialDirectory, recoveryRuntime, bindRecoveryOperations, networkRepair,
+    databasePath, credentialDirectory, bindRecoveryOperations, networkRepair,
     feishuCredentials, feishuTestOutbound, httpSources, settingsHandlers, prDeliveryWorker,
     productViewHub, notificationMaintenance, workStopSupervisor, httpSourceWorker,
     githubApi, sourceCredentialStore, sourceWorkDispatch,
   } = service;
+  const recoveryRuntime = !controlledService && service.recoveryRuntime
+    ? service.recoveryRuntime
+    : createLocalRecoveryRuntime(domains.map(domain => ({ domain, writerId: identity.deviceId })));
   let maintenance: ReturnType<typeof createMaintenanceOwner> | undefined;
   if (input.maintenance) {
-    requireCut(worker && operationalRecoveryHub && recoveryRuntime);
+    requireCut(worker && operationalRecoveryHub);
     maintenance = createMaintenanceOwner(input.maintenance, registrationData, databasePath!, operationalRecoveryHub,
       recoveryRuntime.attach.bind(recoveryRuntime));
     if (registeredRecovery) maintenance.assertPrivateTargets(registeredRecovery);

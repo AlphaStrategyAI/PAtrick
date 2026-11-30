@@ -581,14 +581,14 @@ describe('T23 installed runtime build and bootstrap', () => {
     });
   }, 120_000);
 
-  test('emitted createLocalRecoveryRuntime opens a fresh personal gate for owner bootstrap and blocks when gate is closed', async () => {
+  test('emitted Service provisioning opens an enrolled local gate and preserves an operator hold on restart', async () => {
     const harness = join(temporary, 'local-recovery-runtime-harness.mjs');
     const entry = (name: string) => JSON.stringify(pathToFileURL(join(relocated, 'runtime', name + '.mjs')).href);
     await writeFile(harness, `
       import { request } from 'node:http';
       import { hostname } from 'node:os';
       import { join } from 'node:path';
-      import { createLocalRecoveryRuntime, createRuntimeProvisioning, openRuntimeDatabase } from ${entry('composition')};
+      import { createRuntimeProvisioning, openRuntimeDatabase } from ${entry('composition')};
       import { createInstalledService, startServiceListener } from ${entry('service')};
 
       const origin = 'https://local-owner.patrick.test';
@@ -619,36 +619,30 @@ describe('T23 installed runtime build and bootstrap', () => {
         });
       }
 
-      const firstRecovery = createLocalRecoveryRuntime([{ domain: 'personal', writerId: identity.deviceId }]);
-      const firstProvisioning = createRuntimeProvisioning({
-        registration, service: { databasePath, credentialDirectory, recoveryRuntime: firstRecovery, bindRecoveryOperations },
+      const provision = () => createRuntimeProvisioning({
+        registration, service: { databasePath, credentialDirectory, bindRecoveryOperations },
       });
+      const firstProvisioning = provision();
       const firstListener = await startServiceListener(createInstalledService(firstProvisioning), firstProvisioning);
-      const firstAdmitted = firstRecovery.outcomes();
       let challengeStatus;
       try {
         const firstTicket = firstListener.issueOwnerBootstrap();
         challengeStatus = (await post(firstListener.url, firstTicket.ticket)).status;
       } finally {
         await firstListener.drain();
-        firstRecovery.stop();
       }
 
       const inspectFirst = openRuntimeDatabase(databasePath);
       const firstGate = inspectFirst.prepare('SELECT status,writer_epoch,activation_id,witness_revision FROM recovery_domain_gates WHERE data_domain=?').get('personal');
       inspectFirst.close();
 
-      const secondRecovery = createLocalRecoveryRuntime([{ domain: 'personal', writerId: identity.deviceId }]);
-      const secondProvisioning = createRuntimeProvisioning({
-        registration, service: { databasePath, credentialDirectory, recoveryRuntime: secondRecovery, bindRecoveryOperations },
-      });
+      const secondProvisioning = provision();
       const secondListener = await startServiceListener(createInstalledService(secondProvisioning), secondProvisioning);
       let secondTicketIssued = false;
       try {
         secondTicketIssued = Boolean(secondListener.issueOwnerBootstrap().ticket);
       } finally {
         await secondListener.drain();
-        secondRecovery.stop();
       }
 
       const inspectSecond = openRuntimeDatabase(databasePath);
@@ -656,12 +650,8 @@ describe('T23 installed runtime build and bootstrap', () => {
       inspectSecond.prepare("UPDATE recovery_domain_gates SET status='blocked',reason='operator_hold' WHERE data_domain='personal'").run();
       inspectSecond.close();
 
-      const blockedRecovery = createLocalRecoveryRuntime([{ domain: 'personal', writerId: identity.deviceId }]);
-      const blockedProvisioning = createRuntimeProvisioning({
-        registration, service: { databasePath, credentialDirectory, recoveryRuntime: blockedRecovery, bindRecoveryOperations },
-      });
+      const blockedProvisioning = provision();
       const blockedListener = await startServiceListener(createInstalledService(blockedProvisioning), blockedProvisioning);
-      const blockedBeforeStop = blockedRecovery.outcomes();
       let blockedError = null;
       try {
         blockedListener.issueOwnerBootstrap();
@@ -669,34 +659,25 @@ describe('T23 installed runtime build and bootstrap', () => {
         blockedError = error.message;
       } finally {
         await blockedListener.drain();
-        blockedRecovery.stop();
       }
 
       process.stdout.write(JSON.stringify({
-        firstAdmitted,
-        firstAfterStop: firstRecovery.outcomes(),
         challengeStatus,
         secondTicketIssued,
         reusedGate: JSON.stringify(firstGate) === JSON.stringify(secondGate),
         gateStatus: firstGate.status,
         witnessRevision: firstGate.witness_revision,
-        blockedBeforeStop,
-        blockedAfterStop: blockedRecovery.outcomes(),
         blockedError,
       }));
     `);
     const result = runNode([harness], { cwd: temporary });
     expect(result.status, output(result)).toBe(0);
     expect(JSON.parse(String(result.stdout))).toMatchObject({
-      firstAdmitted: { personal: 'admitted' },
-      firstAfterStop: { personal: 'revoked' },
       challengeStatus: 200,
       secondTicketIssued: true,
       reusedGate: true,
       gateStatus: 'open',
       witnessRevision: 'local:mac-single-1',
-      blockedBeforeStop: { personal: 'blocked' },
-      blockedAfterStop: { personal: 'revoked' },
       blockedError: 'RECOVERY_WRITE_BLOCKED',
     });
   }, 120_000);

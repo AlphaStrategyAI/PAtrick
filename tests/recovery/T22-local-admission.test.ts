@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { createRecoveryRuntimeGate, openDatabase, recoveryWriteAllowed } from '@patrick/storage';
 import { createLocalRecoveryRuntime, createLocalWriterAdmissionController } from '../../deploy/runtime/local-admission.js';
+import { createStandardsApi } from '../../packages/domain/src/standards.js';
 
 const roots: string[] = [];
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }); });
@@ -96,4 +97,32 @@ test('local recovery runtime opens missing gates across service handles, reuses 
   expect(() => reopenedRuntime.attach({ database: restartedDb, admission: createRecoveryRuntimeGate(restartedDb) }))
     .toThrow('LOCAL_ADMISSION_STOPPED');
   restartedDb.close();
+});
+
+test.each([false, true])('the local Service records real withdrawals and stays closed if journaling fails (%s)', async (journalFails) => {
+  const db = database();
+  try {
+    const runtime = createLocalRecoveryRuntime([{ domain: 'personal', writerId: 'mac-host-1' }]);
+    runtime.attach({ database: db, admission: createRecoveryRuntimeGate(db) });
+    const stamped = '2026-11-30T08:00:00.000Z';
+    db.prepare("INSERT INTO standards VALUES ('standard','owner','personal',1,1,'1.0',?,?)").run(stamped, stamped);
+    db.prepare(`INSERT INTO standard_versions
+      VALUES ('standard',1,'personal','','[]','','','',NULL,NULL,NULL,NULL,'active','1.0',?)`).run(stamped);
+    if (journalFails) db.exec(`CREATE TRIGGER test_journal_refusal BEFORE INSERT ON recovery_withdrawal_log
+      BEGIN SELECT RAISE(ABORT,'RECOVERY_JOURNAL_UNAVAILABLE'); END`);
+    const standards = createStandardsApi(db, {
+      account_id: 'owner', caller_id: 'web', auth_epoch: 1, domains: ['personal'], operations: ['owner', 'standards.write'],
+    }, { domain: 'personal', now: () => new Date(stamped) });
+    expect(await standards.withdrawStandardVersion('standard', 1, 'owner withdrew')).toEqual({ epoch: 1 });
+    expect(db.prepare("SELECT status FROM standard_versions WHERE standard_id='standard'").get()).toEqual({ status: 'withdrawn' });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM recovery_withdrawal_pending').get()).toEqual({ n: journalFails ? 1 : 0 });
+    expect(db.prepare("SELECT sequence,protection FROM recovery_withdrawal_log WHERE data_domain='personal'").all())
+      .toEqual(journalFails ? [] : [{ sequence: 1, protection: 'protected' }]);
+    expect(recoveryWriteAllowed(db, 'personal')).toBe(!journalFails);
+    runtime.stop();
+
+    const restarted = createLocalRecoveryRuntime([{ domain: 'personal', writerId: 'mac-host-1' }]);
+    restarted.attach({ database: db, admission: createRecoveryRuntimeGate(db) });
+    expect(recoveryWriteAllowed(db, 'personal')).toBe(!journalFails);
+  } finally { db.close(); }
 });

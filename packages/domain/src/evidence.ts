@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { assertRecoveryWriteAllowed, appendDomainEvent, withDeferredTransaction, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
+import { assertRecoveryWriteAllowed, appendDomainEvent, withDeferredTransaction, withImmediateTransaction, withRecoveryWithdrawal, type SqliteDatabase } from '@patrick/storage';
 
 const CJK = /[\u3400-\u9fff]/;
 
@@ -235,7 +235,7 @@ export function withdrawEvidence(
   input: { domain: string; evidenceId: string; reason: string; now?: string },
 ): { epoch: number } {
   const now = input.now ?? new Date().toISOString();
-  return withImmediateTransaction(db, () => {
+  return withRecoveryWithdrawal(db, input.domain, () => {
     const row = db.prepare(`SELECT knowledge_id, data_domain, status FROM evidence_refs
       WHERE evidence_id = ? AND data_domain = ?`).get(input.evidenceId, input.domain) as {
       knowledge_id: string;

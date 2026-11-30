@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { createRecoveryRuntimeGate, recoveryWriteAllowed, type SqliteDatabase } from '@patrick/storage';
+import { bindLocalWithdrawalProtection, createRecoveryRuntimeGate, recoveryWriteAllowed, type SqliteDatabase } from '@patrick/storage';
+import { protectLocalPendingWithdrawals } from '../../packages/host/src/recovery/withdrawals.js';
 
 /** Single-machine writer admission. The local gate table is the only authority.
  * A copied database, a settings draft, or an environment string cannot install admission.
@@ -235,6 +236,7 @@ export function createLocalRecoveryRuntime(
       }
       pruneClosed();
       attached.set(database, admission);
+      bindLocalWithdrawalProtection(database, (domain, writerEpoch) => protectLocalPendingWithdrawals(database, domain, writerEpoch));
       for (const domain of writers.keys()) {
         const outcome = reconcileDomainOnConnection(database, admission, writers, domain);
         if (outcome !== 'admitted') revokeAll(domain);
