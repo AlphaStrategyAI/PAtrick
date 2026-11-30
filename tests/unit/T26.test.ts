@@ -177,10 +177,17 @@ describe('T26 release evidence coverage', () => {
         const existsSync = fs.existsSync;
         const installPaths = ['/Applications/PAtrick.app', '/Library/Application Support/PAtrick'];
         fs.existsSync = path => installPaths.includes(path) || existsSync(path);
-        childProcess.spawnSync = bin => ({ status: 0, stdout: bin === 'git' ? '${commit}' : 'fixture command succeeded', stderr: '' });
+        childProcess.spawnSync = (bin, argsOrOptions) => {
+          let stdout = 'fixture command succeeded';
+          if (bin === 'git') stdout = '${commit}';
+          if (bin.includes('tests/admission/T21.test.ts')) stdout = argsOrOptions.env.PATRICK_T21_REGISTERED_DEVICE_ID;
+          return { status: 0, stdout, stderr: '' };
+        };
         syncBuiltinESMExports();
         delete process.env.PATRICK_DARWIN_RELEASE_RUN;
-        process.argv = ['node', 'collector', 'local', '--only', 'T22,T23,T27', ...process.argv.slice(1)];
+        process.env.PATRICK_T21_REGISTERED_DEVICE_ID = 'other-device';
+        process.env.PATRICK_T21_LIVE_EVIDENCE = 'unused-fixture.json';
+        process.argv = ['node', 'collector', 'local', '--only', 'T21,T22,T23,T27', ...process.argv.slice(1)];
         await import('./scripts/collect-release-evidence.mjs');
       `, '--', ...args], { cwd: temporary, encoding: 'utf8' });
     }
@@ -234,6 +241,8 @@ describe('T26 release evidence coverage', () => {
       expect(collectedHostReports(output)).toMatchObject(installedHostScenarios.map(([, id]) => ({
         id, status: 'passed', exitCode: 0, evidenceFile: host.evidenceFile, evidenceSha256: digest(receipt),
       })));
+      const vpnLog = readFileSync(join(output, 'evidence', 'T21', 'registered-device-vpn-admission.log'), 'utf8');
+      expect(vpnLog).toContain(`--- stdout ---\n${host.receipt.host.deviceId}\n`);
       const files = [host.evidenceFile, ...[host.receipt.recovery, host.receipt.lifecycle, host.receipt.vault]
         .flatMap(section => Object.values(section.readbacks).map(({ path }) => path))];
       for (const file of files) expect(readFileSync(join(output, file))).toEqual(readFileSync(join(bundle, file)));

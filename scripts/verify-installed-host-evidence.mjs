@@ -76,5 +76,5 @@ export async function verifyInstalledHostEvidence(readEvidence, { commit, assets
     }
   }
   validatePaths([...files.keys()].sort());
-  return files;
+  return { files, deviceId: host.deviceId };
 }

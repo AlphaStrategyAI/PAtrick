@@ -99,6 +99,26 @@ test('a measured conflict chooses only configured fallback advice; equally recen
     .toMatchObject({ dual_path: false, fallback: null });
 });
 
+test('target admission requires complete observations in both orders even when one shows a conflict', () => {
+  const policy = parseNetworkPolicy(config());
+  const options = { requireCompleteTrials: true };
+  const conflict = trial(['corporate', 'personal'], { enterpriseDns: 'failed' });
+  const reverse = trial(['personal', 'corporate']);
+  for (const invalid of [
+    { ...reverse, deviceId: 'other-mac' },
+    { ...reverse, policyRevision: 8 },
+    { ...reverse, environmentDigest: 'b'.repeat(64) },
+    { ...reverse, observedAt: new Date(+at - 60 * 60_000 - 1).toISOString() },
+    { ...reverse, reconnect: 'unknown' as const },
+  ]) {
+    expect(assessVpnCapability(policy, environment, [conflict, invalid], at, options))
+      .toMatchObject({ dual_path: null, state: 'unknown' });
+  }
+  expect(assessVpnCapability(policy, environment, [conflict], at)).toMatchObject({ state: 'conflict' });
+  expect(assessVpnCapability(policy, environment, [conflict, reverse], at, options))
+    .toMatchObject({ dual_path: false, fallback: 'controlled_rotation' });
+});
+
 test('rollback is limited to the same operation and epoch; verification covers the fault and healthy dependencies', () => {
   expect(mayRevert({ operationId: 'op-a', epoch: 4 }, { operationId: 'op-a', epoch: 4 })).toBe(true);
   expect(mayRevert({ operationId: 'op-a', epoch: 4 }, { operationId: 'op-b', epoch: 4 })).toBe(false);

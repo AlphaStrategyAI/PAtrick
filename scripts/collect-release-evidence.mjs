@@ -65,13 +65,13 @@ function evaluatePrecondition(precondition) {
   }
 }
 
-function runCommand(command, commit) {
+function runCommand(command, env) {
   const startedAt = Date.now();
   const result = spawnSync(command, {
     cwd: root,
     shell: '/bin/zsh',
     encoding: 'utf8',
-    env: { ...process.env, PATRICK_EVIDENCE_COMMIT: commit },
+    env,
     maxBuffer: 64 * 1024 * 1024,
   });
   const durationMs = Date.now() - startedAt;
@@ -137,7 +137,12 @@ async function readReviewedInstalledHost({ darwinPins, installedHostEvidence }, 
 const options = parseArguments(process.argv.slice(2));
 const evidenceRoot = join(root, 'release-evidence', options.release);
 const versions = versionContext();
-const installedHostFiles = await readReviewedInstalledHost(options, versions.code);
+const installedHost = await readReviewedInstalledHost(options, versions.code);
+const commandEnvironment = {
+  ...process.env,
+  PATRICK_EVIDENCE_COMMIT: versions.code,
+  ...(installedHost && { PATRICK_T21_REGISTERED_DEVICE_ID: installedHost.deviceId }),
+};
 // The collection runs against a clean checkout: the runtime build refuses an
 // overridden working tree, so the report is staged outside the repository and
 // only moved into place once every command has run.
@@ -154,8 +159,8 @@ function writeEvidence(path, bytes) {
   writeFileSync(destination, bytes);
 }
 
-if (installedHostFiles && tasks.some(task => releaseEvidencePlan[task].scenarios.some(scenario => scenario.installedHostAcceptance))) {
-  for (const [path, bytes] of installedHostFiles) writeEvidence(path, bytes);
+if (installedHost && tasks.some(task => releaseEvidencePlan[task].scenarios.some(scenario => scenario.installedHostAcceptance))) {
+  for (const [path, bytes] of installedHost.files) writeEvidence(path, bytes);
 }
 
 const summary = { scenarios: 0, passed: 0, failed: 0, blocked: 0, pending: 0 };
@@ -166,7 +171,7 @@ for (const task of tasks) {
   const scenarios = [];
   for (const scenario of entry.scenarios) {
     process.stdout.write(`${task}/${scenario.id} … `);
-    const hostReceipt = scenario.installedHostAcceptance && installedHostFiles?.get(installedHostEvidenceFile);
+    const hostReceipt = scenario.installedHostAcceptance && installedHost?.files.get(installedHostEvidenceFile);
     const missingCommand = !scenario.command && !hostReceipt;
     const blocked = missingCommand || evaluatePrecondition(scenario.blockedBy);
     const pending = !blocked && evaluatePrecondition(scenario.pendingBy);
@@ -176,7 +181,7 @@ for (const task of tasks) {
     let run;
     if (skip) run = { exitCode: -1, output: blocked ? blockedReason : pendingReason, durationMs: 0 };
     else if (hostReceipt) run = { exitCode: 0, output: hostReceipt, durationMs: 0 };
-    else run = runCommand(scenario.command, versions.code);
+    else run = runCommand(scenario.command, commandEnvironment);
     const failed = !skip && run.exitCode !== 0;
     const status = failed ? 'failed' : blocked ? 'blocked' : pending ? 'pending' : 'passed';
     summary.scenarios += 1;

@@ -122,7 +122,7 @@ export function mayRevert(owned: NetworkOwner, current: NetworkOwner): boolean {
 
 /** Use observations produced by the trusted device supervisor; this result never performs a fallback action. */
 export function assessVpnCapability(policy: NetworkPolicy, environmentDigest: string,
-  trials: readonly VpnTrial[], now: Date): VpnCapability {
+  trials: readonly VpnTrial[], now: Date, { requireCompleteTrials = false } = {}): VpnCapability {
   const unknown = (observed_at: string | null): VpnCapability => ({ dual_path: null, state: 'unknown', fallback: null, observed_at });
   const at = now.getTime();
   if (policy.vpn_paths.length !== 2 || !digestPattern.test(environmentDigest) || !Number.isFinite(at)) return unknown(null);
@@ -145,10 +145,12 @@ export function assessVpnCapability(policy: NetworkPolicy, environmentDigest: st
   const selected = [...latest.values()];
   const atResult = selected.map(({ stamp }) => stamp).sort()[0] ?? null;
   if (!atResult || selected.some(({ mixed }) => mixed)) return unknown(atResult);
+  const complete = selected.length === 2 && selected.every(({ result }) => !result.includes('unknown'));
+  if (!complete && requireCompleteTrials) return unknown(atResult);
   if (selected.some(({ result }) => result.includes('failed'))) {
     return { dual_path: false, state: 'conflict', fallback: policy.fallback === 'none' ? null : policy.fallback, observed_at: atResult };
   }
-  if (selected.length !== 2 || selected.some(({ result }) => result.includes('unknown'))) return unknown(atResult);
+  if (!complete) return unknown(atResult);
   // Preserve the older of the two required observations so the combined proof cannot look newer than either half.
   return { dual_path: true, state: 'supported', fallback: null, observed_at: atResult };
 }

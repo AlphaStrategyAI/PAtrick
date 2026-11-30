@@ -177,7 +177,7 @@ export const releaseEvidencePlan = {
         command: vitest('tests/admission/T21.test.ts'),
         kind: 'admission',
         blockedBy: { type: 'env-absent', name: 'PATRICK_T21_LIVE_EVIDENCE' },
-        blockedReason: '登记设备的双 VPN 启动顺序、企业 DNS 与重连验收需要实机证据；本机没有登记设备和观测记录，用例按设计跳过。',
+        blockedReason: '本次登记的单机需要双 VPN 启动顺序、企业 DNS 与重连的近期实测回执。',
       },
     ],
   },

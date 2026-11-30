@@ -727,7 +727,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
-| T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 本机实测不能并用：单独 OpenVPN 时内网通过，单独 Shadowrocket 时外网代理通过，两种同时启动都失败。替代路径定为 `controlled_rotation`。证据是 `docs/operations/evidence/t21-registered-device-2026-11-21.json` | 本次准入通过。`release-evidence/impl-2026-11-19` 里的 T21 行仍是采集当时的 blocked |
+| T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 在 Mac mini 实测需 `controlled_rotation`。2026-12-01 复核发现该回执含当时的跨机探针登记，且设备及客户端版本与当前 MacBook Pro 不同。[网络实测记录](../operations/network-report.md#2026-11-21-本机登记设备) | `T21/registered-device-vpn-admission` blocked，等待本次登记主机的两种启动顺序、DNS 与重连读回 |
 | T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
 | T23 在目标机下载并安装候选包 | `d7f1043` 的双架构托管候选均已下载复核。同一提交的本机 `arm64` 与托管 `x64` 验收包通过联合验签。目标 MacBook Pro 的 `arm64` 系统域初装、重复安装、首代次读回、三服务启动及 launchd 停启通过。停启后核对两代次指针、服务 UID 和登记证书下的回环 HTTPS。单机本地写者准入已替代独立远程见证；所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[签名与系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed，`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采和卸载保留待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
@@ -1620,7 +1620,8 @@ export function mayRevert(owned: { operationId: string; epoch: number }, current
 }
 ~~~
 
-- [x] 运行设置保存并复查 `git.lifepilot.xyz` 与 `www.google.com` 后，重跑 T21，再以 `npm exec -- vitest run tests/admission/T21.test.ts` 跑已登记设备的双启动顺序、这两个目标的并发访问、企业 DNS 与重连。以实测记录 dual_path 或受控替代路径；未知用登录/权限/兼容状态提示。提交 `feat: supervise registered network targets and repair under epoch lock`。
+- [x] 历史 Mac mini 的两种启动顺序均确认需要本机受控轮换。T21 发布采集使用单机验收回执中的登记设备 ID，两种启动顺序分别核对有效期、策略版本、环境摘要与观测项。
+- [ ] 在本次发布登记的 Mac 保存并复查 `git.lifepilot.xyz` 与 `www.google.com`，重跑 T21 的两种启动顺序、目标并发访问、企业 DNS 与重连。登记 `dual_path` 或受控轮换的实测结果，并核对登录、权限及兼容状态。[单机验收入口](../operations/network-report.md#验证与剩余准入)
 
 ### T22 RecoverySet、一致备份与隔离恢复
 

@@ -73,19 +73,19 @@ test('isolated configuration harness proves native fixed repair, owned rollback 
 });
 
 const liveEvidencePath = process.env.PATRICK_T21_LIVE_EVIDENCE;
-test.skipIf(!liveEvidencePath)('registered-device VPN admission requires fresh real observations for both launch orders, DNS, reconnect and peer', () => {
+test.skipIf(!liveEvidencePath)('VPN admission requires complete, fresh observations in both orders on the registered Mac', () => {
   const evidence = JSON.parse(readFileSync(liveEvidencePath!, 'utf8')) as {
     mode: string; policy: unknown; environmentDigest: string; trials: VpnTrial[];
     versions: Record<string, string>; approvedDeviceId: string;
   };
   const policy = parseNetworkPolicy(evidence.policy);
   expect(evidence.mode).toBe('registered-device');
+  expect(process.env.PATRICK_T21_REGISTERED_DEVICE_ID, 'expected independently registered device ID').toBe(policy.device_id);
   expect(evidence.approvedDeviceId).toBe(policy.device_id);
   expect(policy.vpn_paths).toHaveLength(2);
   for (const path of policy.vpn_paths) expect(evidence.versions[path.id]).toMatch(/^\S.+$/u);
-  const capability = assessVpnCapability(policy, evidence.environmentDigest, evidence.trials, new Date());
-  expect(evidence.trials.some(({ order }) => order[0] === policy.vpn_paths[0].id)).toBe(true);
-  expect(evidence.trials.some(({ order }) => order[0] === policy.vpn_paths[1].id)).toBe(true);
+  const capability = assessVpnCapability(policy, evidence.environmentDigest, evidence.trials, new Date(),
+    { requireCompleteTrials: true });
   expect(capability.state).not.toBe('unknown');
-  if (!capability.dual_path) expect(capability.fallback).not.toBeNull();
+  if (!capability.dual_path) expect(capability.fallback).toBe('controlled_rotation');
 });
