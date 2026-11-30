@@ -23,8 +23,10 @@ export type {
 import { createLifecycleJournalReader } from './lifecycle-journal.js';
 import { assertMaintenanceRecoverySet, createMaintenanceCutReader } from './maintenance-readback.js';
 export { createMaintenanceCutReader } from './maintenance-readback.js';
-export { createLocalWriterAdmissionController } from './local-admission.js';
-export type { LocalWriterAdmissionController, LocalWriterAdmissionEnrollment, LocalWriterAdmissionOutcome } from './local-admission.js';
+export { createLocalRecoveryRuntime, createLocalWriterAdmissionController } from './local-admission.js';
+export type {
+  LocalRecoveryRuntime, LocalWriterAdmissionController, LocalWriterAdmissionEnrollment, LocalWriterAdmissionOutcome,
+} from './local-admission.js';
 import { runUninstall } from '../host/uninstall.js';
 import {
   createInstalledUpgradePreview, runInstalledUpgradeRelease as runGenerationUpgradeRelease,
