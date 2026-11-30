@@ -3,6 +3,7 @@ import {
   closeSync, constants, fsyncSync, fstatSync, lstatSync, openSync, readSync, realpathSync, writeFileSync, type Stats,
 } from 'node:fs';
 import { isAbsolute, join, parse, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { bindRegistration } from '../lib/doctor.mjs';
 import type { LifecycleEvidenceSubject, LifecycleRegistration } from '../runtime/lifecycle-journal.js';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
@@ -12,13 +13,22 @@ export const launchdStopOrder = Object.freeze([
   'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor',
 ] as const);
 const labels = new Set<string>(launchdStopOrder);
+const supervisors = new Set(['com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']);
+const writerContention = new Set([
+  'INSTALLED_SERVICE_WRITER_BUSY', 'INSTALLED_HUB_WRITER_BUSY', 'INSTALLED_ROOT_OWNER_BUSY', 'INSTALLED_SERVICE_DRAIN_REQUIRED',
+]);
 const systemLaunchDaemons = '/Library/LaunchDaemons';
 const maxPlistBytes = 64 * 1024;
+const writerStopTimeoutMs = 60_000;
 
 type FileIdentity = { device: number; inode: number };
 export type LaunchDirectory = FileIdentity & { path: string };
 type LaunchJob = FileIdentity & { label: string; sha256: string };
 export type LaunchdTarget = { launchDaemons: LaunchDirectory; jobs: readonly LaunchJob[] };
+
+export function isLaunchdSupervisor(label: string) {
+  return supervisors.has(label);
+}
 
 function requireLaunchd(condition: unknown): asserts condition {
   if (!condition) throw new Error('LAUNCHD_ADMISSION_FAILED');
@@ -88,14 +98,14 @@ export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void
   function requireJob(condition: unknown): asserts condition {
     if (!condition) throw new Error(errorCode);
   }
-  function launchctl(action: 'print' | 'bootout' | 'bootstrap' | 'kill', label: string) {
+  function launchctl(action: 'print' | 'bootout' | 'bootstrap', label: string) {
     guard();
     requireJob(process.platform === 'darwin' && process.getuid?.() === 0 && process.geteuid?.() === 0 &&
       target.launchDaemons.path === systemLaunchDaemons);
     const job = jobs.get(label);
     requireJob(job && labels.has(label));
     const args = action === 'bootstrap' ? ['system', checkedLaunchJob(target.launchDaemons, job)]
-      : action === 'kill' ? ['SIGTERM', `system/${label}`] : [`system/${label}`];
+      : [`system/${label}`];
     const output = spawnSync('/bin/launchctl', [action, ...args], {
       encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: action === 'bootout' ? 65_000 : 15_000, maxBuffer: 64 * 1024,
     });
@@ -114,10 +124,65 @@ export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void
   }
   return {
     inspect,
-    signal(label: string) { requireJob(launchctl('kill', label).status === 0); },
     load(label: string) { requireJob(launchctl('bootstrap', label).status === 0 && inspect(label)?.loaded); },
     unload(label: string) { requireJob(launchctl('bootout', label).status === 0 && !inspect(label)); },
   };
+}
+
+type GuardedOperation = (guard: () => void) => Promise<void>;
+
+export async function withStoppedLaunchdJobs(
+  jobs: ReturnType<typeof createSystemLaunchdJobs>, order: readonly string[], ports: {
+    withCurrent(use: GuardedOperation): Promise<void>;
+    withWriterFences(use: GuardedOperation): Promise<void>;
+    checkClaim(): Promise<void>;
+    finish: GuardedOperation;
+  }, errorCode: string,
+) {
+  const roles = order.filter(label => !isLaunchdSupervisor(label));
+  const supervisors = order.filter(isLaunchdSupervisor);
+  async function unload(labels: readonly string[], guard: () => void) {
+    for (const label of labels) {
+      await ports.checkClaim();
+      guard();
+      if (jobs.inspect(label)?.loaded) jobs.unload(label);
+    }
+  }
+  function requireUnloaded(labels: readonly string[]) {
+    if (labels.some(label => jobs.inspect(label)?.loaded)) throw new Error(errorCode);
+  }
+  await ports.withCurrent(async guard => {
+    await ports.checkClaim();
+    guard();
+    for (const label of order) jobs.inspect(label);
+    await unload(roles, guard);
+  });
+  const deadline = performance.now() + writerStopTimeoutMs;
+  for (;;) {
+    let writersHeld = false;
+    try {
+      await ports.withWriterFences(async checkWriters => {
+        writersHeld = true;
+        await ports.withCurrent(async checkGeneration => {
+          const guard = () => { checkWriters(); checkGeneration(); };
+          await ports.checkClaim();
+          guard();
+          requireUnloaded(roles);
+          await unload(supervisors, guard);
+          await ports.checkClaim();
+          guard();
+          requireUnloaded(order);
+          guard();
+          await ports.finish(guard);
+          guard();
+        });
+      });
+      return;
+    } catch (error) {
+      if (writersHeld || !(error instanceof Error) || !writerContention.has(error.message) || performance.now() >= deadline) throw error;
+      await delay(250);
+    }
+  }
 }
 
 type EvidenceCommand = 'start' | 'stop' | 'uninstall';

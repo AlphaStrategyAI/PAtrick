@@ -123,25 +123,18 @@ test('a claimed role operation without readback remains uncertain across control
 test('stop waits for the service writer to drain and does not sign while the writer is busy', async () => {
   const fx = await darwinFixture('stop');
   let drainPending = true;
-  const actions: string[] = [];
   native.withStoppedGenerationWriters.mockImplementation(async (_generation, use) => {
-    actions.push('fence');
+    expect(fx.generationHeld()).toBe(false);
     if (drainPending) throw new Error('INSTALLED_SERVICE_DRAIN_REQUIRED');
     return use(() => {});
   });
-  native.createSystemLaunchdJobs.mockReturnValue({
-    inspect(label: string) { return fx.loaded.has(label) ? { loaded: true, ...(fx.pids.has(label) ? { pid: fx.pids.get(label) } : {}) } : undefined; },
-    signal(label: string) { actions.push(`signal:${label}`); fx.pids.delete(label); },
-    load: fx.load,
-    unload(label: string) { actions.push(`unload:${label}`); fx.unload(label); },
-  });
   const running = fx.run('execute', fx.register());
-  await vi.waitFor(() => expect(actions).toContain('unload:com.patrick.autoloop-hub-supervisor'), { timeout: 1000, interval: 10 });
-  expect(actions.filter(action => action === 'fence').length).toBe(1);
+  await vi.waitFor(() => expect(native.withStoppedGenerationWriters).toHaveBeenCalled(), { timeout: 1000, interval: 10 });
+  expect(fx.loaded).toEqual(new Set(['com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']));
   expect((await readdir(fx.journalRoot)).some(name => name.endsWith('.terminal.json'))).toBe(false);
   drainPending = false;
   await expect(running).resolves.toMatchObject({ status: 'completed' });
-  expect(actions.filter(action => action === 'fence').length).toBe(2);
+  expect(native.withStoppedGenerationWriters.mock.calls.length).toBeGreaterThan(1);
   expect(fx.loaded.size).toBe(0);
 });
 
@@ -154,7 +147,6 @@ test('start rechecks the selected generation before loading each role', async ()
   const loaded: string[] = [];
   native.createSystemLaunchdJobs.mockReturnValue({
     inspect() { return undefined; },
-    signal() {},
     load(label: string) {
       loaded.push(label);
       generation = 'next';
@@ -215,7 +207,6 @@ async function darwinFixture(command: 'start' | 'stop') {
   });
   native.createSystemLaunchdJobs.mockReturnValue({
     inspect(label: string) { return loaded.has(label) ? { loaded: true, ...(pids.has(label) ? { pid: pids.get(label) } : {}) } : undefined; },
-    signal(label: string) { pids.delete(label); },
     load, unload,
   });
   const {
@@ -261,9 +252,8 @@ test('Darwin refuses to record a stopped generation while its service session re
   await vi.advanceTimersByTimeAsync(61_000);
   await expect(running).resolves.toMatchObject({ status: 'uncertain' });
   expect(attempts).toBeGreaterThan(1);
-  expect(fx.loaded.size).toBe(0);
-  expect((await readdir(fx.journalRoot)).some(name => name.endsWith('.terminal.json'))).toBe(false);
-  vi.useRealTimers();
+  expect(fx.loaded).toEqual(new Set(['com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']));
+  expect((await readdir(fx.journalRoot)).some(name => /^stop-[a-f0-9]{64}\.json$|\.terminal\.json$/.test(name))).toBe(false);
 });
 
 test('a role replacement between the readiness probe and its confirmation cannot complete start', async () => {
@@ -279,11 +269,12 @@ test('a role replacement between the readiness probe and its confirmation cannot
 
 test('Darwin unloads the registered roles before persisting a stop observation under both writer fences', async () => {
   const fx = await darwinFixture('stop');
-  native.withStoppedGenerationWriters.mockImplementationOnce(async () => { throw new Error('INSTALLED_HUB_WRITER_BUSY'); });
+  native.withStoppedGenerationWriters.mockImplementationOnce(async () => { throw new Error('INSTALLED_ROOT_OWNER_BUSY'); });
   native.withStoppedGenerationWriters.mockImplementationOnce(async (_generation, use) => {
-    expect(fx.loaded.size).toBe(0);
-    expect(fx.generationHeld()).toBe(true);
+    expect(fx.loaded).toEqual(new Set(['com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']));
+    expect(fx.generationHeld()).toBe(false);
     await use(() => expect(fx.generationHeld()).toBe(true));
+    expect(fx.loaded.size).toBe(0);
     const files = await readdir(fx.journalRoot);
     expect(files.some(name => /^stop-[a-f0-9]{64}\.json$/.test(name))).toBe(true);
     expect(files.some(name => name.endsWith('.terminal.json'))).toBe(false);
@@ -296,36 +287,28 @@ test('Darwin unloads the registered roles before persisting a stop observation u
   expect(native.withStoppedGenerationWriters).toHaveBeenCalledTimes(2);
 });
 
-test('Darwin unloads each role before waiting for its exit so a keepalive cannot relaunch it', async () => {
-  vi.useFakeTimers();
+test('Darwin unloads a loaded job that temporarily has no process ID', async () => {
   const fx = await darwinFixture('stop');
-  const events: string[] = [];
-  const supervisor = 'com.patrick.service-supervisor';
-  let relaunched = false;
-  fx.unload.mockImplementation((label: string) => {
-    expect(fx.generationHeld()).toBe(true);
-    events.push(`unload:${label}`);
-    fx.loaded.delete(label);
-    fx.pids.delete(label);
+  fx.pids.delete('com.patrick.service');
+  native.withStoppedGenerationWriters.mockImplementation(async (_generation, use) => {
+    expect(fx.loaded.has('com.patrick.service')).toBe(false);
+    await use(() => {});
   });
-  native.createSystemLaunchdJobs.mockReturnValue({
-    inspect(label: string) {
-      if (label === supervisor && !relaunched && !fx.loaded.has(label)) {
-        relaunched = true;
-        fx.loaded.add(label);
-        fx.pids.set(label, 900);
-      }
-      return fx.loaded.has(label) ? { loaded: true, ...(fx.pids.has(label) ? { pid: fx.pids.get(label) } : {}) } : undefined;
-    },
-    signal(label: string) { events.push(`signal:${label}`); fx.pids.delete(label); },
-    load: fx.load, unload: fx.unload,
+  expect(await fx.run('execute', fx.register())).toMatchObject({ status: 'completed' });
+  expect(fx.unload).toHaveBeenCalledWith('com.patrick.service');
+});
+
+test('Darwin leaves a concurrent start alone when a role is reloaded during the drain', async () => {
+  const fx = await darwinFixture('stop');
+  const service = 'com.patrick.service';
+  native.withStoppedGenerationWriters.mockImplementation(async (_generation, use) => {
+    fx.loaded.add(service);
+    fx.pids.set(service, 900);
+    await use(() => {});
   });
-  const running = fx.run('execute', fx.register());
-  await vi.advanceTimersByTimeAsync(61_000);
-  await expect(running).resolves.toMatchObject({ status: 'uncertain' });
-  expect(events.filter(event => event.startsWith('unload:'))).toContain(`unload:${supervisor}`);
-  expect(events.indexOf(`signal:${supervisor}`)).toBeLessThan(events.indexOf(`unload:${supervisor}`));
-  vi.useRealTimers();
+  expect(await fx.run('execute', fx.register())).toMatchObject({ status: 'uncertain' });
+  expect(fx.loaded).toEqual(new Set([service, 'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']));
+  expect((await readdir(fx.journalRoot)).some(name => /^stop-[a-f0-9]{64}\.json$/.test(name))).toBe(false);
 });
 
 test('Darwin refuses to boot a selection that changed after the operation was enrolled', async () => {

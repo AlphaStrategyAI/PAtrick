@@ -55,15 +55,9 @@ function controller() {
 function jobs(paths: Record<string, string> = {}) {
   const present = new Set(enrollment.jobs.map(job => job.label));
   const writes: string[] = [];
-  invoke.mockImplementation((program, [action, signal, target]) => {
+  invoke.mockImplementation((program, [action, target]) => {
     expect(program).toBe('/bin/launchctl');
-    const commandTarget = action === 'kill' ? target : signal;
-    const label = commandTarget.replace(/^system\//, '');
-    if (action === 'kill') {
-      expect(signal).toBe('SIGTERM');
-      expect(commandTarget).toBe(`system/${label}`);
-      return { status: 0, stdout: '', stderr: '', signal: null };
-    }
+    const label = target.replace(/^system\//, '');
     if (action === 'bootout') {
       writes.push(label);
       present.delete(label);
@@ -71,7 +65,7 @@ function jobs(paths: Record<string, string> = {}) {
     }
     expect(action).toBe('print');
     return present.has(label)
-      ? { status: 0, stdout: `${commandTarget} = {\n\tpath = ${paths[label] ?? `${root}/${label}.plist`}\n\tpid = 100\n\tstate = running\n\ttype = LaunchDaemon\n}\n`,
+      ? { status: 0, stdout: `${target} = {\n\tpath = ${paths[label] ?? `${root}/${label}.plist`}\n\tpid = 100\n\tstate = running\n\ttype = LaunchDaemon\n}\n`,
         stderr: '', signal: null }
       : { status: 113, stdout: '', stderr: `Bad request.\nCould not find service "${label}" in domain for system\n`, signal: null };
   });
@@ -95,7 +89,15 @@ afterEach(() => {
 test('Darwin unloads registered jobs in dependency order and holds both writer fences during removal', async () => {
   const { present, writes } = jobs();
   let fenced = false;
+  let installationLocked = false;
+  withConfirmedGeneration.mockImplementation(async (_generation, _owner, use) => {
+    installationLocked = true;
+    try { await use({ order: { generation: { id: 'first' } } }, undefined, () => {}); }
+    finally { installationLocked = false; }
+  });
   withStoppedGenerationWriters.mockImplementation(async (_generation, use) => {
+    expect(installationLocked).toBe(false);
+    expect(present).toEqual(new Set([supervisor, hubSupervisor]));
     fenced = true;
     try { return await use(() => {}); } finally { fenced = false; }
   });
@@ -103,6 +105,7 @@ test('Darwin unloads registered jobs in dependency order and holds both writer f
   const check = vi.fn(async () => {});
   await native.withStoppedWriters(async () => {
     expect(fenced).toBe(true);
+    expect(installationLocked).toBe(true);
     expect(present.size).toBe(0);
     await expect(native.absent(service)).resolves.toBe(true);
   }, check, subject);
@@ -133,9 +136,8 @@ test('Darwin refuses to inspect or stop jobs for a different signed install inve
 });
 
 test('Darwin refuses an inventory that omits either supervisor before unloading anything', async () => {
-  enrollment.jobs = enrollment.jobs.filter(job => job.label !== supervisor);
-  subject.binding.plan.planSha256 = uninstallPlanSha256(journalIdentity, 'first', location, enrollment.jobs);
   const { writes } = jobs();
-  expect(() => controller()).toThrow('UNINSTALL_ADMISSION_FAILED');
+  const incomplete = { ...enrollment, jobs: enrollment.jobs.filter(job => job.label !== supervisor) };
+  expect(() => createDarwinUninstallController(incomplete, generation, undefined, vi.fn())).toThrow('UNINSTALL_ADMISSION_FAILED');
   expect(writes).toEqual([]);
 });

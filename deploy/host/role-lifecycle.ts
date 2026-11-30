@@ -8,8 +8,8 @@ import {
   type LifecycleRegistration, type LifecycleRequest, type LifecycleStatus,
 } from '../runtime/lifecycle-journal.js';
 import {
-  checkedLaunchJob, createLaunchdLifecycleEvidence, createSystemLaunchdJobs, launchdEvidenceId,
-  launchdStopOrder, validLaunchJobs, type LaunchdTarget,
+  checkedLaunchJob, createLaunchdLifecycleEvidence, createSystemLaunchdJobs, isLaunchdSupervisor,
+  launchdEvidenceId, launchdStopOrder, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
 } from './launchd.js';
 
 type RoleCommand = 'start' | 'stop';
@@ -28,12 +28,8 @@ export type RoleLifecycleEnrollment = RoleTarget & {
 
 const requiredJobs = ['com.patrick.service', 'com.patrick.autoloop-hub', 'com.patrick.autoloop-worker',
   'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor'];
-const supervisorJobs = new Set(['com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']);
-const writerBusy = new Set(['INSTALLED_SERVICE_WRITER_BUSY', 'INSTALLED_HUB_WRITER_BUSY', 'INSTALLED_SERVICE_DRAIN_REQUIRED']);
 const readinessTimeoutMs = 60_000;
-const stopTimeoutMs = 60_000;
 const pollMs = 250;
-const stopPollMs = 50;
 
 function requireRoles(condition: unknown): asserts condition {
   if (!condition) throw new Error('ROLE_LIFECYCLE_ADMISSION_FAILED');
@@ -113,32 +109,11 @@ export function createDarwinRoleLifecycleEnrollment(
     for (const label of stopOrder) {
       const job = jobs.inspect(label);
       if (!job?.loaded) return;
-      if (supervisorJobs.has(label)) continue;
+      if (isLaunchdSupervisor(label)) continue;
       if (!job.pid) return;
       observed[label] = job.pid;
     }
     return observed;
-  }
-  async function confirmStopped(subject: LifecycleEvidenceSubject, evidenceId: string, check: () => Promise<void>, guard: () => void) {
-    const deadline = performance.now() + stopTimeoutMs;
-    for (;;) {
-      try {
-        await withStoppedGenerationWriters(installed, async checkWriters => {
-          await check();
-          guard();
-          checkWriters();
-          checkInventory(target);
-          requireRoles(stopOrder.every(label => !jobs.inspect(label)?.loaded));
-          guard();
-          checkWriters();
-          await evidence.record(subject, evidenceId);
-        }, owner);
-        return;
-      } catch (error) {
-        if (!(error instanceof Error) || !writerBusy.has(error.message) || performance.now() >= deadline) throw error;
-        await delay(pollMs);
-      }
-    }
   }
   const controller: RoleController | undefined = command === 'start' && !readReady ? undefined : {
     async apply(subject, evidenceId, checkClaim) {
@@ -146,38 +121,32 @@ export function createDarwinRoleLifecycleEnrollment(
         subject.binding.identity.installationId === installed.installationId &&
         canonical(subject.binding.plan) === canonical(target.journal.plan) &&
         evidenceId === launchdEvidenceId(command, target.operationId));
-      const order = command === 'start' ? [...stopOrder].reverse() : stopOrder;
+      if (command === 'stop') {
+        await withStoppedLaunchdJobs(jobs, stopOrder, {
+          withCurrent,
+          withWriterFences: use => withStoppedGenerationWriters(installed, use, owner),
+          async checkClaim() { await checkClaim(); checkInventory(target); },
+          finish: () => evidence.record(subject, evidenceId),
+        }, 'ROLE_LIFECYCLE_ADMISSION_FAILED');
+        return;
+      }
+      const order = [...stopOrder].reverse();
       await withCurrent(async guard => {
         await checkClaim();
         guard();
         checkInventory(target);
         for (const label of order) jobs.inspect(label);
-        const deadline = performance.now() + stopTimeoutMs;
         for (const label of order) {
           await checkClaim();
           guard();
           const observed = jobs.inspect(label);
           checkedLaunchJob(target.launchDaemons, target.jobs.find(job => job.label === label)!);
-          if (command === 'start' && observed?.loaded !== true) {
+          if (!observed?.loaded) {
             guard();
             jobs.load(label);
           }
-          if (command !== 'stop' || observed?.loaded !== true) continue;
-          if (observed.pid) {
-            guard();
-            jobs.signal(label);
-          }
-          guard();
-          jobs.unload(label);
-          while (jobs.inspect(label)?.loaded || jobs.inspect(label)?.pid) {
-            if (performance.now() >= deadline) throw new Error('ROLE_LIFECYCLE_STOP_TIMEOUT');
-            await delay(stopPollMs);
-          }
-          guard();
         }
-        if (command === 'stop') await confirmStopped(subject, evidenceId, checkClaim, guard);
       });
-      if (command === 'stop') return;
       const pids = await waitForReadiness(async signal => {
         binding.validate();
         const observed = runningJobs();

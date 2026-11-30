@@ -9,7 +9,7 @@ import {
 import { withConfirmedGeneration, withStoppedGenerationWriters, type GenerationEnrollment } from '../runtime/lifecycle-generation.js';
 import {
   checkedLaunchJob, createLaunchdLifecycleEvidence, createSystemLaunchdJobs, launchdEvidenceId, launchdStopOrder,
-  openLaunchDirectory, validLaunchJobs, type LaunchdTarget,
+  openLaunchDirectory, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
 } from './launchd.js';
 
 export type UninstallEnrollment = LaunchdTarget & {
@@ -73,26 +73,18 @@ export function createDarwinUninstallController(
         identity.installationId === installed.installationId && sameIdentity(identity, installed.identity) &&
         typeof plan.expectedGeneration === 'string' &&
         plan.planSha256 === uninstallPlanSha256(identity, plan.expectedGeneration, enrolled.launchDaemons, enrolled.jobs));
-      await withConfirmedGeneration(installed, owner, async (current, _deployment, checkGeneration) => {
-        requireUninstall(current.order.generation.id === plan.expectedGeneration);
-        for (const label of selected) stopped(label);
-        for (const label of selected) {
-          await checkEnrollment();
-          checkGeneration();
-          if (jobs.inspect(label)?.pid) jobs.signal(label);
-        }
-        for (const label of selected) {
-          await checkEnrollment();
-          checkGeneration();
-          if (!stopped(label)) jobs.unload(label);
-        }
-        await withStoppedGenerationWriters(installed, async checkWriters => {
-          const check = () => { binding.validate(); checkGeneration(); checkWriters(); };
-          check();
-          await use(check);
-          check();
-        }, owner);
-      });
+      let selectionSha256: string | undefined;
+      await withStoppedLaunchdJobs(jobs, selected, {
+        withCurrent: perform => withConfirmedGeneration(installed, owner, async (current, _deployment, checkGeneration) => {
+          requireUninstall(current.order.generation.id === plan.expectedGeneration &&
+            (selectionSha256 === undefined || selectionSha256 === current.sha256));
+          selectionSha256 = current.sha256;
+          await perform(() => { binding.validate(); checkGeneration(); });
+        }),
+        withWriterFences: perform => withStoppedGenerationWriters(installed, perform, owner),
+        checkClaim: checkEnrollment,
+        finish: use,
+      }, 'UNINSTALL_ADMISSION_FAILED');
     },
     async absent(label) { return stopped(label); },
     recordRemoved,
