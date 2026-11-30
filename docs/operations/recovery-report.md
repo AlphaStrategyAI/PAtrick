@@ -158,3 +158,13 @@ HTTP 的咨询命令、答复、编辑/采纳、来源配置、委托及工作�
 本轮提供的是可信配置到实际恢复库的设置入口。生产冻结、独立见证/日志、fencing、离机目标和凭据并未因此登记；本轮也未启用真实切换。隔离演练保留 `external_writes=0` 与飞书重新授权要求，真实 RPO/RTO 仍按前述灾难演练要求验收。
 
 本轮最终验证覆盖 9 个相关测试文件，共 146 项通过，其中新增设置恢复集成测试 19 项。保留集成入口、撤去本轮最终交接与投影防护后，同一新增测试有 6 项失败、13 项通过；恢复修复后通过。定向 lint 与根/Web 类型检查均以退出码 0 完成。命令、时间、日志摘要及最终源码摘要保存在 `T22-settings-recovery-impl-verification.json`；这些验证使用隔离的真实恢复库与测试端口，不证明生产宿主或异地目标已验收。
+
+## 2026-11-30 单机本地准入与实机隔离恢复验收
+
+在收敛为单机运行范围后，新增 `deploy/runtime/local-admission.ts`（`createLocalRecoveryRuntime` 与 `createLocalWriterAdmissionController`，见提交 `3c771461`）和单机实机验收测试 `tests/recovery/T22-single-host-acceptance.test.ts`（见提交 `d2135223`），在当前已登记 Mac 主机（macOS 27.2.1 / 26B131 / arm64 / Node v26.13.1 / SQLite 3.53.2）上执行完整单机备份、演练、负例阻断与激活验证，脱敏回执保存在 [单机恢复回执](evidence/t22-single-host-recovery-2026-11-30.json)。
+
+- **本地一致备份与读回**：写入真实业务事实、已撤回知识、待决咨询、不确定飞书通知、活跃 Web 会话、飞书绑定与 Vault 文件；`createLocalRecoveryRuntime` 开放 `personal` 域，本地撤回日志器原子落账形成哈希链（`seq=1`）。签名 `createRecoveryOperations` 签出 `local_only` 且 `recoverable=true` 的 RecoverySet（耗时 121ms），`patrick doctor` 读回 `recovery_backup=ready`。
+- **隔离演练与较新原稿保全**：备份后改写并新增 Vault 本地草稿，执行签名隔离 `drill`（耗时 88ms，`externalWrites=0`，`doctor` 读回 `recovery_drill=ready`）。实测较新原稿与新增草稿逐字节保全，旧稿落入冲突目录；旧 Web 会话全部撤销且实时库原会话未受影响；飞书切换为 `requires_reauthorization` 且旋转 `channel_incarnation`；来源暂停；保留事实可用、撤回事实维持 `withdrawn`、不确定通知转入隔离表、待决咨询保留。
+- **负例激活门禁**：本机旧写者未停（`local_writer_not_stopped`）、本地撤回链不完整（`withdrawal_chain_incomplete:personal`）或不确定外部效果未确认（`notification_intents_unconfirmed:notif-uncertain`）三种场景均保持 `blocked` 且 `externalWrites=0`。
+- **正式激活与服务重连**：确认本机旧写者停机、本地撤回链完整且逐阶段只读对账完成（`hub`、`ingest`、`consultation`、`notification`、`projections`、`enable_domain`）后完成 `activate`（耗时 106ms，`externalWrites=0`）。恢复库接入 `createLocalRecoveryRuntime` 后复用激活 epoch（`witness_revision=local:<activationId>`）并成功签发 owner bootstrap ticket，同时飞书仍保持 `requires_reauthorization`。
+- **回归验证**：`npm run test:recovery` 全部 16 个文件、379 项测试通过；`npm run lint` 与 `npm run typecheck`（含 `@patrick/web`）均退出 0。

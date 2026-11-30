@@ -1,0 +1,112 @@
+{
+  "format": "patrick-t22-single-host-recovery-v1",
+  "observedAt": "2026-11-30T09:18:39.708Z",
+  "sourceCommit": "d2135223dee9ec0f268355a5586aaa273584722c",
+  "host": {
+    "os": "macOS 27.2.1 (26B131)",
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v26.13.1",
+    "sqlite": "3.53.2"
+  },
+  "scope": "single-machine-local-only",
+  "backup": {
+    "setId": "set-single-host-1",
+    "operationId": "op-backup-1",
+    "status": "completed",
+    "protection": "local_only",
+    "recoverable": true,
+    "manifestHash": "e4edf523361ee9835d2c82933d7118a2976090b7677568edd99087fc23549e39",
+    "withdrawalHead": {
+      "seq": 1,
+      "hash": "7f68234914846277d561e8a4b34dd6dccf53a0f1d2fbd9bf75dc8d4e29fb9971"
+    },
+    "elapsedMs": 121,
+    "doctorStatus": "ready"
+  },
+  "drill": {
+    "operationId": "op-drill-1",
+    "receiptId": "03e06cfe-c958-4028-a947-d1a15d625d5c",
+    "mode": "drill",
+    "domainStatus": "blocked",
+    "reasons": [
+      "reconciliation_incomplete",
+      "read_only_replay_ports_unavailable",
+      "drill_mode"
+    ],
+    "externalWrites": 0,
+    "conflictsRecorded": 1,
+    "newerDraftPreserved": true,
+    "elapsedMs": 87.59725000000003,
+    "doctorStatus": "ready",
+    "checks": {
+      "sessionsRevoked": true,
+      "liveSessionsUntouched": true,
+      "feishuStatus": "requires_reauthorization",
+      "feishuIncarnationRotated": true,
+      "sourcesPaused": true,
+      "keptFactAvailable": true,
+      "withdrawnFactExcluded": true,
+      "uncertainNotificationQuarantined": true,
+      "pendingConsultationPreserved": true
+    }
+  },
+  "blockedActivationGates": {
+    "localWriterNotStopped": {
+      "status": "blocked",
+      "reasons": [
+        "local_writer_not_stopped"
+      ],
+      "externalWrites": 0
+    },
+    "incompleteWithdrawalChain": {
+      "manifestRecoverable": false,
+      "manifestGaps": [
+        "withdrawal_chain_incomplete:personal"
+      ],
+      "status": "blocked",
+      "reasons": [
+        "withdrawals_incomplete",
+        "reconciliation_incomplete",
+        "read_only_replay_ports_unavailable",
+        "manifest_incomplete",
+        "withdrawal_chain_incomplete:personal"
+      ],
+      "externalWrites": 0
+    },
+    "unreconciledUncertainEffect": {
+      "status": "blocked",
+      "reasons": [
+        "reconciliation_incomplete",
+        "notification_intents_unconfirmed:notif-uncertain"
+      ],
+      "externalWrites": 0
+    }
+  },
+  "activation": {
+    "receiptId": "360286e5-6305-4be3-b3de-0589a7060b6a",
+    "receiptSha256": "ae10afa5a8ab3e24c0f0c970888ceecd46681159f5e6f454f19321ef50804aa0",
+    "mode": "activate",
+    "domainStatus": "open",
+    "externalWrites": 0,
+    "elapsedMs": 105.84716600000002,
+    "reconciledStages": [
+      "hub",
+      "ingest",
+      "consultation:consult-pending",
+      "notification:notif-uncertain",
+      "projections",
+      "enable_domain"
+    ],
+    "newerDraftPreserved": true,
+    "postActivationRuntime": {
+      "status": "open",
+      "witnessRevisionMatchesActivation": true,
+      "ownerBootstrapIssued": true,
+      "uncertainNotificationReconciledTo": "superseded",
+      "keptFactStatus": "available",
+      "withdrawnFactStatus": "withdrawn",
+      "feishuStatus": "requires_reauthorization"
+    }
+  }
+}

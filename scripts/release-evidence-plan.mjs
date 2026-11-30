@@ -183,7 +183,15 @@ export const releaseEvidencePlan = {
       },
     ],
   },
-  T22: { scenarios: [{ id: 'recovery-set-and-restore', command: vitest('tests/recovery/T22.test.ts'), kind: 'recovery' }] },
+  T22: {
+    scenarios: [
+      {
+        id: 'recovery-set-and-restore',
+        command: vitest('tests/recovery/T22.test.ts tests/recovery/T22-local-admission.test.ts tests/recovery/T22-single-host-acceptance.test.ts'),
+        kind: 'recovery',
+      },
+    ],
+  },
   T23: {
     scenarios: [
       { id: 'release-candidate-admission', command: vitest('tests/admission/T23.test.ts'), kind: 'admission' },

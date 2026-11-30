@@ -643,7 +643,7 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 | 隔离/设备 | `npm run test:admission` | Mac真实后台身份、三个执行器、凭据/出站边界、VPN、备份目标；不在共享CI带真实密钥 |
 | 恢复/升级 | `npm run test:recovery` | 可注入崩溃窗口、恢复集缺口、撤回/新稿、远端不确定效果、schema升级与单写者 |
 
-PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑完整UI/视觉/恢复沙箱。真实模型、平台、VPN和有序恢复在获准设备上按发布候选执行并留脱敏证据。启用离机备份的部署单独验收远端存储和离机恢复。覆盖率仅作缺口线索，不能替代反例和实际身份路径；不为简单文字或token映射重复写低价值测试。
+PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑完整UI/视觉/恢复沙箱。真实模型、平台、VPN和单机恢复在获准设备上按发布候选执行并留脱敏证据。覆盖率仅作缺口线索，不能替代反例和实际身份路径；不为简单文字或token映射重复写低价值测试。
 
 ### 8.2 必须阻止发布的反例
 
@@ -728,7 +728,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
 | T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 本机实测不能并用：单独 OpenVPN 时内网通过，单独 Shadowrocket 时外网代理通过，两种同时启动都失败。替代路径定为 `controlled_rotation`。证据是 `docs/operations/evidence/t21-registered-device-2026-11-21.json` | 本次准入通过。`release-evidence/impl-2026-11-19` 里的 T21 行仍是采集当时的 blocked |
-| T22 单机本地备份与隔离恢复实机演练 | 当前版本仅支持单机运行，不再要求第二台机器上的独立 mTLS 见证与跨机有序交接 RPO/RTO；保留目标机本地一致备份、本地隔离恢复演练和本地写者准入实测 | `T22/recovery-set-and-restore` 的 passed 记录来自本地隔离测试 |
+| T22 单机本地备份与隔离恢复实机演练 | 2026-11-30 已在目标 Mac（macOS 27.2.1 / arm64）完成单机本地一致备份、`doctor` 读回、隔离演练（零外写、保留较新原稿、飞书待重授权）、三类负例门禁阻断及验证后激活与重启准入验收。证据见 [单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | 本次单机恢复验收通过。`release-evidence/impl-2026-11-19` 里的 `T22/recovery-set-and-restore` 记录为旧提交下的隔离测试 |
 | T23 在目标机下载并安装候选包 | `d7f1043` 的双架构托管候选均已下载复核。同一提交的本机 `arm64` 与托管 `x64` 验收包通过联合验签。目标 MacBook Pro 的 `arm64` 系统域初装、重复安装、首代次读回、三服务启动及 launchd 停启通过。停启后核对两代次指针、服务 UID 和登记证书下的回环 HTTPS。单机本地写者准入已替代独立远程见证；所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[签名与系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed，`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采、卸载保留和试点同步待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
 | T25 真实三执行器与三条工作路线 | 隔离执行器已在来宾内通过准入。T10 已在真实飞书连接上完成竞答与排空。2026-11-26 只读核对了私有演练库，GitHub 分支规则集接口返回 HTTP 403。真实 PR 路线需要在支持规则集的演练库登记专用 GitHub App | `T25/provider-backed-work-routes` pending |
@@ -777,7 +777,7 @@ v1.0三轮subagent与独立Codex会话的原始意见、v1.1 Obsidian增补及�
 
 **文件** `scripts/lock-design-inputs.mjs`、`tests/contract/T00.test.mjs`、`design-inputs.lock.json`、`upstream.lock.json`、`fixtures/contracts/admission-matrix.json`。
 
-**交接** T01读取锁定的 Node/npm、平台和初始依赖选择，建立 workspace 锁文件。T09/T10/T23/T27读取探针版本、身份及状态，T24读取 `frames` 和 `exports`。Autoloop 固定 `45aecbf578289cda72d1fc773dcad069bfe7778b`，DSH 为 `e8f7b93a344964de3dca1ace9e72b6e4d6de87cb`。逐项记录 CLI、飞书消息/卡片、Obsidian 应用/安装器/架构，以及签名链的版本、命令、证据 hash 和 `verified/blocked/pending`。启用离机备份时追加目标探针证据。应用路径相关能力留给各任务以真实路径验收。
+**交接** T01读取锁定的 Node/npm、平台和初始依赖选择，建立 workspace 锁文件。T09/T10/T23/T27读取探针版本、身份及状态，T24读取 `frames` 和 `exports`。Autoloop 固定 `45aecbf578289cda72d1fc773dcad069bfe7778b`，DSH 为 `e8f7b93a344964de3dca1ace9e72b6e4d6de87cb`。逐项记录 CLI、飞书消息/卡片、Obsidian 应用/安装器/架构，以及签名链的版本、命令、证据 hash 和 `verified/blocked/pending`。应用路径相关能力留给各任务以真实路径验收。
 
 `fixtures/contracts/admission-matrix.json` 单列 `autoloop_native_answer_resume`、`autoloop_custom_text` 和 `feishu_deferred_card`。在隔离 hub 测答复后的派发/让出行为及仅含 `text` 的答案读回，在测试应用实测暂缓后仍可提交决定卡。各项记录固定 SHA 或 SDK 版本、命令、观察结果和证据 hash；仅 text 探针记录可核验的 `expectedChosen`。T04/T10复测前保留真实状态；拒绝 `text` 时标受阻，保留原始输入和待答问题。
 
@@ -1622,7 +1622,7 @@ export function mayRevert(owned: { operationId: string; epoch: number }, current
 
 ### T22 RecoverySet、一致备份与隔离恢复
 
-**文件** `packages/host/src/recovery/backup.ts`、`packages/host/src/recovery/withdrawals.ts`、`packages/host/src/recovery/restore.ts`、`packages/host/src/recovery/owner-import.ts`、`deploy/runtime/local-admission.ts`、`packages/storage/migrations/0023_recovery.sql`、`deploy/recovery-set.schema.json`、`tests/recovery/T22.test.ts`、`tests/recovery/T22-local-admission.test.ts`。
+**文件** `packages/host/src/recovery/backup.ts`、`packages/host/src/recovery/withdrawals.ts`、`packages/host/src/recovery/restore.ts`、`packages/host/src/recovery/owner-import.ts`、`deploy/runtime/local-admission.ts`、`packages/storage/migrations/0023_recovery.sql`、`deploy/recovery-set.schema.json`、`tests/recovery/T22.test.ts`、`tests/recovery/T22-local-admission.test.ts`、`tests/recovery/T22-single-host-acceptance.test.ts`。
 
 **交接** `captureRecoverySet(scope: RecoveryScope): Promise<RecoverySet>` 签出本地完整性清单（`local_only`）。`restoreRecoverySet(setId: string, mode: 'drill' | 'activate'): Promise<RecoveryRestoreReceipt>` 分阶段读回，默认 `drill`。`createLocalWriterAdmissionController(database, enrollments)` 负责单机首次启动、重启与运行期恢复门禁校验。`reconcilePr`、`recoverAnswer`、来源补采、Vault 编辑、通知回执与统计重建复用已有端口。当前单机版本不实现跨机远程 `RecoveryWitness`、双机 CAS 写者竞选或离机互备副本。
 
@@ -1650,7 +1650,7 @@ export function canActivateRecovery(evidence: {
 }
 ~~~
 
-- [ ] 用已核验的本地 RecoverySet 在当前已登记主机重跑 T22 本机隔离恢复与激活验收。预期演练模式零外写且不覆盖较新原稿，本机旧写者未停或本地撤回链未完时保持关闭；逐项核对原事实、待确认远端效果及飞书重新授权。提交 `feat: capture consistent recovery sets and gate restoration`。
+- [x] 用已核验的本地 RecoverySet 在当前已登记主机重跑 T22 本机隔离恢复与激活验收。预期演练模式零外写且不覆盖较新原稿，本机旧写者未停或本地撤回链未完时保持关闭；逐项核对原事实、待确认远端效果及飞书重新授权。提交 `feat: capture consistent recovery sets and gate restoration`。
 
 ### T27 Obsidian Desktop 与 Vault 初次部署
 
