@@ -3932,17 +3932,21 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     const evidenceRoot = join(dir, 'release-evidence');
     await mkdir(join(evidenceRoot, 'tasks'), { recursive: true });
     const { releaseEvidencePlan } = createRequire(import.meta.url)('../../scripts/release-evidence-plan.mjs') as {
-      releaseEvidencePlan: Record<string, { scenarios: { id: string; command: string }[] }>;
+      releaseEvidencePlan: Record<string, { scenarios: { id: string; command?: string }[] }>;
     };
+    const reviewedPlan = Object.fromEntries(Object.entries(releaseEvidencePlan).map(([task, { scenarios }]) => [
+      task,
+      { scenarios: scenarios.map(({ id, command }) => ({ id, command: command ?? 'fixture target acceptance command' })) },
+    ]));
     const commit = arm64.expected.source.commit;
     const version = arm64.expected.version;
     const tag = `v${version}`;
     const versions = { code: commit, node: process.version };
     const manifest = join(evidenceRoot, 'manifest.json');
-    const expectedTasks = Object.keys(releaseEvidencePlan);
+    const expectedTasks = Object.keys(reviewedPlan);
     const testimony = Buffer.from('synthetic promotion test');
     await writeFile(join(evidenceRoot, 'testimony.log'), testimony);
-    for (const [task, { scenarios }] of Object.entries(releaseEvidencePlan)) {
+    for (const [task, { scenarios }] of Object.entries(reviewedPlan)) {
       await writeFile(join(evidenceRoot, 'tasks', task + '.json'), JSON.stringify({
         task,
         scenarios: scenarios.map(scenario => ({ ...scenario, versions, status: 'passed', exitCode: 0,
@@ -3950,7 +3954,14 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
       }));
     }
 
-    const script = join(root, 'scripts/publish-signed-darwin-assets.mjs');
+    const scripts = join(dir, 'scripts');
+    await mkdir(scripts);
+    await symlink(join(root, 'deploy'), join(dir, 'deploy'));
+    for (const file of ['publish-signed-darwin-assets.mjs', 'verify-signed-darwin-assets.mjs', 'check-release-evidence.mjs']) {
+      await cp(join(root, 'scripts', file), join(scripts, file));
+    }
+    await writeFile(join(scripts, 'release-evidence-plan.mjs'), `export const releaseEvidencePlan = ${JSON.stringify(reviewedPlan)};\n`);
+    const script = join(scripts, 'publish-signed-darwin-assets.mjs');
     const { promoteDarwinRelease } = await import(script) as {
       promoteDarwinRelease(options: { repo: string; pinFile: string; artifactRoot: string },
         github: (args: string[], output?: string) => string | Promise<string>): Promise<{ status: string; commit: string; tag: string }>;
