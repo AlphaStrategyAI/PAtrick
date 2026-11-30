@@ -1,10 +1,8 @@
 // Declaration of the release evidence to collect for the plan in
 // docs/plans/PAtrick技术实现计划.md §8.3 and §8.4.
 //
-// Every scenario names the command that produces the observation. A scenario is
-// `passed` only when its command exits zero. A scenario whose prerequisite is
-// missing is `blocked` or `pending` instead of `passed`: the prerequisite is
-// machine-checked, so the classification cannot drift away from reality.
+// A scenario is `passed` only when its evidence command exits zero and its
+// prerequisites are met. Scenarios without an evidence command are `blocked`.
 
 /** Product and technical design clauses from §8.4, with the tasks that cover them. */
 export const productCoverage = [
@@ -187,8 +185,14 @@ export const releaseEvidencePlan = {
     scenarios: [
       {
         id: 'recovery-set-and-restore',
-        command: vitest('tests/recovery/T22.test.ts tests/recovery/T22-local-admission.test.ts tests/recovery/T22-single-host-acceptance.test.ts'),
+        command: vitest('tests/recovery/T22.test.ts tests/recovery/T22-library.test.ts tests/recovery/T22-local-admission.test.ts tests/recovery/T22-single-host-acceptance.test.ts'),
         kind: 'recovery',
+      },
+      {
+        id: 'installed-recovery-activation',
+        kind: 'recovery',
+        blockedReason: '缺少已安装实例的本机恢复回执与核验命令。回执须关联登记目标机、安装实例、sourceCommit、packageSha256、manifestSha256 及恢复集摘要，'
+          + '并记录持续写者围栏、当前撤回水位、较新原稿保全、零外写、飞书待重授权、启用的数据代次及重启后的 Service UID 和准入读回。',
       },
     ],
   },
@@ -206,10 +210,9 @@ export const releaseEvidencePlan = {
       },
       {
         id: 'empty-host-install-and-upgrade',
-        command: vitest('tests/admission/T23-install-preview.test.ts'),
         kind: 'admission',
-        blockedBy: { type: 'path-absent', path: '/Applications/PAtrick.app' },
-        blockedReason: '空机安装、重启与升级只对真实安装目录有证据；本机没有已安装的 PAtrick.app，候选包的 installable 仍为 false。',
+        blockedReason: '缺少完整的实机验收回执与核验命令。回执须绑定登记目标机、macOS 架构、安装实例、sourceCommit、packageSha256 和 manifestSha256。'
+          + '需提供签名包空机安装与重复读回、整机重启前后的 boot ID 与三服务及所有者会话读回、前序版本与正式数据升级回执、新写入及卸载数据保全的证据摘要。',
       },
     ],
   },
@@ -252,10 +255,9 @@ export const releaseEvidencePlan = {
       { id: 'obsidian-install-rehearsal', command: vitest('tests/admission/T27.test.ts'), kind: 'admission' },
       {
         id: 'production-service-identity-round-trip',
-        command: vitest('tests/admission/T27-rehearsal.test.ts'),
         kind: 'admission',
-        blockedBy: { type: 'path-absent', path: '/Library/Application Support/PAtrick' },
-        blockedReason: '生产服务身份下的 Vault 往返、原生重启与离线后台回写需要已安装的服务身份；本机没有该安装目录。',
+        blockedReason: '缺少完整的常驻 Service 实机回执与核验命令。回执须绑定登记目标机、macOS 架构、安装实例和代次、sourceCommit、packageSha256、manifestSha256、Vault 范围、桌面 UID 和登记的 Service UID。'
+          + '需提供 Obsidian 保存、归档字节及候选和投影的读回、编辑器退出后的常驻 Service 补采、整机重启后的 boot ID 和新服务进程及卸载保留的证据摘要。',
       },
     ],
   },

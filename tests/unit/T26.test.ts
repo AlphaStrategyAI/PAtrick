@@ -19,7 +19,7 @@ const critical = {
 describe('T26 release evidence coverage', () => {
   const checker = fileURLToPath(new URL('../../scripts/check-release-evidence.mjs', import.meta.url));
   const { releaseEvidencePlan } = createRequire(import.meta.url)('../../scripts/release-evidence-plan.mjs') as {
-    releaseEvidencePlan: Record<string, { scenarios: { id: string; command: string }[] }>;
+    releaseEvidencePlan: Record<string, { scenarios: { id: string; command?: string }[] }>;
   };
   const commit = 'a'.repeat(40);
   const versions = { code: commit, node: process.version };
@@ -38,7 +38,7 @@ describe('T26 release evidence coverage', () => {
           const evidence = `${task}/${id}\n`;
           const evidenceFile = `${task}-${id}.log`;
           writeFileSync(join(directory, evidenceFile), evidence);
-          return { id, command, status: 'passed', exitCode: 0, versions, evidenceFile,
+          return { id, command: command ?? 'fixture evidence command', status: 'passed', exitCode: 0, versions, evidenceFile,
             evidenceSha256: createHash('sha256').update(evidence).digest('hex') };
         }),
       ]));
@@ -54,10 +54,13 @@ describe('T26 release evidence coverage', () => {
     }
   }
 
-  it('accepts complete evidence for the specified candidate commit', () => {
-    const { release } = coverage();
-    expect(release.status, release.stderr).toBe(0);
-    expect(release.stdout).toContain(`commit ${commit}`);
+  it('rejects a promotion report claiming target acceptance without validators', () => {
+    const { inventory, release } = coverage();
+    expect(inventory.status, inventory.stderr).toBe(0);
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain('T22/installed-recovery-activation: target acceptance validator unavailable');
+    expect(release.stderr).toContain('T23/empty-host-install-and-upgrade: target acceptance validator unavailable');
+    expect(release.stderr).toContain('T27/production-service-identity-round-trip: target acceptance validator unavailable');
   });
 
   it('detects omitted tasks and omitted or duplicated planned scenarios', () => {
@@ -81,6 +84,50 @@ describe('T26 release evidence coverage', () => {
     expect(release.stderr).toContain('T23/empty-host-install-and-upgrade: blocked');
     expect(release.stderr).toContain('T25/provider-backed-work-routes: pending');
     expect(release.stderr).toContain('T26/pilot-and-release-policy: candidate commit mismatch');
+  });
+
+  it('blocks target acceptance even when stale install paths exist and fixture commands succeed', () => {
+    const temporary = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-t26-collection-'));
+    try {
+      for (const directory of ['scripts', 'tests', 'fixtures', 'packages/storage/migrations']) {
+        mkdirSync(join(temporary, directory), { recursive: true });
+      }
+      for (const file of ['scripts/collect-release-evidence.mjs', 'scripts/release-evidence-plan.mjs']) {
+        copyFileSync(new URL(`../../${file}`, import.meta.url), join(temporary, file));
+      }
+      for (const file of ['design-inputs.lock.json', 'upstream.lock.json', 'package-lock.json',
+        'packages/storage/migrations/manifest.json']) {
+        writeFileSync(join(temporary, file), '[]');
+      }
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import childProcess from 'node:child_process';
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+
+        const existsSync = fs.existsSync;
+        const installPaths = ['/Applications/PAtrick.app', '/Library/Application Support/PAtrick'];
+        fs.existsSync = path => installPaths.includes(path) || existsSync(path);
+        childProcess.spawnSync = () => ({ status: 0, stdout: 'fixture command succeeded', stderr: '' });
+        syncBuiltinESMExports();
+        process.argv = ['node', 'collector', 'local', '--only', 'T22,T23,T27'];
+        await import('./scripts/collect-release-evidence.mjs');
+      `], { cwd: temporary, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      const targetScenarios = [
+        ['T22', 'installed-recovery-activation'],
+        ['T23', 'empty-host-install-and-upgrade'],
+        ['T27', 'production-service-identity-round-trip'],
+      ];
+      const collected = targetScenarios.map(([task, id]) => {
+        const { scenarios } = JSON.parse(readFileSync(join(temporary, 'release-evidence', 'local', 'tasks', `${task}.json`), 'utf8'));
+        return scenarios.find((scenario: { id: string }) => scenario.id === id);
+      });
+      expect(collected).toMatchObject(targetScenarios.map(([, id]) => ({
+        id, status: 'blocked', exitCode: -1, blockedReason: expect.stringContaining('packageSha256'),
+      })));
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
+    }
   });
 
   it('keeps release evidence within the reviewed artifact tree', () => {

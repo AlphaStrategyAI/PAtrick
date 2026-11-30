@@ -65,6 +65,7 @@ for (const taskId of manifest.tasks) {
   const report = await readJson(`tasks/${taskId}.json`, `task ${taskId}`);
   if (report.task !== taskId) fail(`task file ${taskId} has task=${report.task}`);
   if (!Array.isArray(report.scenarios)) fail(`task ${taskId} is missing scenarios`);
+  const planned = releaseEvidencePlan[taskId]?.scenarios ?? [];
   for (const scenario of report.scenarios) {
     const label = `${taskId}/${scenario?.id ?? '<missing-id>'}`;
     if (!scenario || typeof scenario !== 'object') fail(`invalid scenario in ${taskId}`);
@@ -83,6 +84,9 @@ for (const taskId of manifest.tasks) {
       if (seen.has(scenario.id)) fail(`duplicate scenario ${label}`);
       seen.add(scenario.id);
       if (scenario.status !== 'passed') incomplete.push(`${label}: ${scenario.status}`);
+      else if (planned.some(entry => entry.id === scenario.id && !entry.command)) {
+        incomplete.push(`${label}: target acceptance validator unavailable`);
+      }
       if (scenario.versions.code !== commit) incomplete.push(`${label}: candidate commit mismatch`);
     }
     if (scenario.status === 'passed') {
@@ -98,7 +102,7 @@ for (const taskId of manifest.tasks) {
     checked += 1;
   }
   if (strict) {
-    for (const { id } of releaseEvidencePlan[taskId]?.scenarios ?? []) {
+    for (const { id } of planned) {
       if (!seen.has(id)) incomplete.push(`missing release scenario ${taskId}/${id}`);
     }
   }

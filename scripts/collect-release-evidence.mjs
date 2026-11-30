@@ -1,14 +1,11 @@
 // Collects the release evidence required by docs/plans/PAtrick技术实现计划.md §8.3.
 //
-// Every scenario runs its command for real. The exit code, the captured output and
-// the SHA-256 of that output are recorded, so a scenario can only be `passed` when
-// its command actually succeeded. A scenario whose real capability is missing is
-// `blocked` or `pending` instead, and the missing prerequisite is machine-checked
-// rather than asserted, so the classification cannot drift away from reality.
+// Collection captures the exit code, output, and output SHA-256 of each executed
+// evidence command. A scenario without a validator is recorded as `blocked`.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, platform, release, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,8 +42,6 @@ function git(...args) {
 function evaluatePrecondition(precondition) {
   if (!precondition) return false;
   switch (precondition.type) {
-    case 'path-absent':
-      return !existsSync(precondition.path);
     case 'env-absent':
       return !process.env[precondition.name];
     case 'json-status': {
@@ -144,11 +139,14 @@ for (const task of tasks) {
   const scenarios = [];
   for (const scenario of entry.scenarios) {
     process.stdout.write(`${task}/${scenario.id} … `);
-    const blocked = evaluatePrecondition(scenario.blockedBy);
+    const missingCommand = !scenario.command;
+    const blocked = missingCommand || evaluatePrecondition(scenario.blockedBy);
     const pending = !blocked && evaluatePrecondition(scenario.pendingBy);
-    const skip = pending && scenario.skipWhenPending;
+    const skip = missingCommand || (pending && scenario.skipWhenPending);
+    const blockedReason = scenario.blockedReason ?? 'prerequisite missing';
+    const pendingReason = scenario.pendingReason ?? 'observation not supplied';
     const run = skip
-      ? { exitCode: -1, output: scenario.pendingReason ?? 'observation not supplied', durationMs: 0 }
+      ? { exitCode: -1, output: blocked ? blockedReason : pendingReason, durationMs: 0 }
       : runCommand(scenario.command);
     const failed = !skip && run.exitCode !== 0;
     const status = failed ? 'failed' : blocked ? 'blocked' : pending ? 'pending' : 'passed';
@@ -161,7 +159,7 @@ for (const task of tasks) {
 
     const record = {
       id: scenario.id,
-      command: scenario.command,
+      command: scenario.command || 'unavailable',
       kind: scenario.kind,
       exitCode: run.exitCode,
       status,
@@ -171,8 +169,8 @@ for (const task of tasks) {
       durationMs: run.durationMs,
     };
     if (scenario.note) record.note = scenario.note;
-    if (status === 'blocked') record.blockedReason = scenario.blockedReason ?? 'prerequisite missing';
-    if (status === 'pending') record.pendingReason = scenario.pendingReason ?? 'observation not supplied';
+    if (status === 'blocked') record.blockedReason = blockedReason;
+    if (status === 'pending') record.pendingReason = pendingReason;
     scenarios.push(record);
     process.stdout.write(`${status} (exit ${run.exitCode})\n`);
   }
