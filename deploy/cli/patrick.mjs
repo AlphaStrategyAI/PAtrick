@@ -655,7 +655,7 @@ export function createPatrickCli(host, checkLiveStorage, firstInstall, previewUp
         return projectRecovery(request, context, operation, validate, result);
       } catch (error) {
         const message = Object.getOwnPropertyDescriptor(error ?? {}, 'message')?.value;
-        let code = message === 'RECOVERY_OFF_HOST_UNCONFIRMED' || errorCodes.has(message) ? message : 'RECOVERY_OPERATION_FAILED';
+        let code = errorCodes.has(message) ? message : 'RECOVERY_OPERATION_FAILED';
         try { validate(); } catch { code = 'HOST_IDENTITY_MISMATCH'; }
         return response(request, 'blocked', code, 'Inspect the signed backup records through the trusted host controller.', context);
       }

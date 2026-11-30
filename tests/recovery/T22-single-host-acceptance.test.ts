@@ -11,6 +11,7 @@ import {
   createRecoveryOperations,
   createRecoveryRestorer,
   createRecoveryWithdrawalJournal,
+  readLocalWithdrawalJournal,
   readRecoveryDatabase,
   verifyRecoverySet,
 } from '../../packages/host/src/recovery/index.js';
@@ -343,6 +344,9 @@ test('single-machine real-host recovery set backup, isolated drill, blocked gate
     expect(blockedWriterNotStopped.data_domains.personal.writerEpoch).toBeNull();
     expect(blockedWriterNotStopped.data_domains.personal.activationId).toBeNull();
 
+    const stoppedWriter = { async verifyStopped(domain: string) {
+      return { stopped: true, withdrawals: readLocalWithdrawalJournal(service, domain) };
+    } };
     const incompleteSet = await createRecoveryBackup({
       root: recoveryRoot, databases: { service, hub }, freeze, authority,
     }).captureRecoverySet({
@@ -354,7 +358,7 @@ test('single-machine real-host recovery set backup, isolated drill, blocked gate
     expect(incompleteSet.manifest.completeness.gaps).toContain('withdrawal_chain_incomplete:personal');
     const blockedIncompleteWithdrawal = await createRecoveryRestorer({
       recoveryRoot, isolationRoot: activateIsolationRoot, authority, versionLocks,
-      localWriter: { async verifyStopped() { return { stopped: true }; } },
+      localWriter: stoppedWriter,
       activation: { async enableDomain() { return { epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }; } },
     }).restoreRecoverySet('set-incomplete-withdrawal', 'activate');
     expect(blockedIncompleteWithdrawal.external_writes).toBe(0);
@@ -364,7 +368,7 @@ test('single-machine real-host recovery set backup, isolated drill, blocked gate
 
     const blockedUncertainEffect = await createRecoveryRestorer({
       recoveryRoot, isolationRoot: activateIsolationRoot, authority, versionLocks,
-      localWriter: { async verifyStopped() { return { stopped: true }; } },
+      localWriter: stoppedWriter,
       replay: {
         externalAccess: 'read_only',
         async reconcileHub() { return { confirmed: true }; },
@@ -385,7 +389,7 @@ test('single-machine real-host recovery set backup, isolated drill, blocked gate
     const activated = await createRecoveryRestorer({
       recoveryRoot, isolationRoot: activateIsolationRoot, authority, versionLocks,
       survivors: [{ domain: 'personal', root: vaultDir }],
-      localWriter: { async verifyStopped() { return { stopped: true }; } },
+      localWriter: stoppedWriter,
       replay: {
         externalAccess: 'read_only',
         async reconcileHub(ctx) { expect(ctx.externalAccess).toBe('read_only'); reconciled.push('hub'); return { confirmed: true }; },

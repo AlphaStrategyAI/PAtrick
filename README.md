@@ -124,6 +124,8 @@ npm run typecheck
 npm run test:unit
 ```
 
+PAtrick runs on one registered Mac with local RecoverySet backups and isolated same-host recovery. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
+
 The service runtime is built separately. Running it against real data requires a trusted host controller, registered service identity, approved data scope, and the required provider configuration. The repository has macOS arm64 and x64 build materials. The source candidate remains non-installable, and target-host installation and signed release acceptance are pending. [Runtime build](docs/operations/runtime-build-report.md) · [Release evidence](docs/operations/release-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
 
 ## Repository map
@@ -142,11 +144,10 @@ The service runtime is built separately. Running it against real data requires a
 
 ## This version does not
 
-- Single-machine deployment only for now. Running PAtrick across two machines, two-machine mutual backup, cross-host failover, remote witness arbitration, and cross-device Vault sync are outside this version. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
 - Delivery ends at a verified proposal PR. Merging it, deploying the work product, and L3 multi-step delegation are outside this version. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
 - Re-pairing and rotating the credential of an existing Feishu connection both go through an authorized change: the new secret is staged by the secure credential endpoint, and the change drains the active connection and clears the old binding before it applies.
 - The native Feishu round trip still needs transport provisioning and live acceptance. Real GitHub delivery also needs live acceptance. Codex CLI, Grok Build, and DSH pass the admission probe inside the isolated executor guest: a live turn completed for each of them and the model called the Harness bundle, which read the admitted evidence through the restricted RPC. The three backends still need acceptance under their intended host identities. The local browser and service fixtures exercise their documented contracts.
-- The Obsidian rehearsal covered a synthetic Vault under the current desktop account. A separate production service identity, native reboot, cross-device sync, and upgrade and uninstall preservation are still pending acceptance.
+- The Obsidian rehearsal covered a synthetic Vault under the current desktop account. Collection by the installed service after Obsidian exits and after a Mac reboot, and data preservation during upgrade and uninstall, are still pending acceptance.
 - Pilot quality and maintenance timing require observed, authorized work. Local tests and design examples cover implementation cases. [Pilot maintenance and release criteria](docs/operations/维护手册.md)
 
 ## License

@@ -248,7 +248,7 @@ test('verification-only CLI projects only backup fields from an authenticated ex
   });
 });
 
-test('off-host evidence refusal is public only for verification-only readback', async () => {
+test('legacy off-host refusal follows the local recovery error policy', async () => {
   const f = fixture();
   const refuse = async () => { throw new Error('RECOVERY_OFF_HOST_UNCONFIRMED'); };
   const liveCli = createPatrickCli({
@@ -258,7 +258,7 @@ test('off-host evidence refusal is public only for verification-only readback', 
   const coldCli = createPatrickCli({
     ...cold, runtime: { createRecoveryBackupReader: () => ({ read: refuse }) },
   });
-  expect(await coldCli.run(backupReadCommand)).toMatchObject({ status: 'blocked', code: 'RECOVERY_OFF_HOST_UNCONFIRMED' });
+  expect(await coldCli.run(backupReadCommand)).toMatchObject({ status: 'blocked', code: 'RECOVERY_OPERATION_FAILED' });
   expect(await liveCli.run(backupReadCommand)).toMatchObject({ status: 'blocked', code: 'RECOVERY_OPERATION_FAILED' });
 });
 

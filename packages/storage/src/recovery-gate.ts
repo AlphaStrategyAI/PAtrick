@@ -24,7 +24,7 @@ function matches(row: GateRow, admission: RecoveryRuntimeAdmission): boolean {
 }
 
 /** Only the trusted runtime activation controller receives this connection-bound capability.
- * Call admit after independent witness, fencing, epoch installation and credential-scope readback.
+ * Call admit after local writer fencing, epoch installation and credential-scope readback.
  * Persisted SQL never installs admission, including when a copied database already says open.
  */
 export function createRecoveryRuntimeGate(db: SqliteDatabase) {

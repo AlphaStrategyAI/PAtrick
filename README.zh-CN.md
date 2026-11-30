@@ -124,6 +124,8 @@ npm run typecheck
 npm run test:unit
 ```
 
+PAtrick 当前只支持在一台已登记的 Mac 上运行，使用本地 RecoverySet 备份和同机隔离恢复。 [技术设计 v2.1](docs/designs/PAtrick技术设计-v2.md)
+
 服务运行时单独构建。接入真实资料需要可信主机控制器、已登记的服务身份、获准的数据范围和所需渠道配置。仓库有 macOS arm64 与 x64 构建材料。源码候选尚不可安装，目标主机安装与签名发布仍待验收。 [运行时构建](docs/operations/runtime-build-report.md) · [发布包记录](docs/operations/release-report.md) · [恢复与升级](docs/operations/恢复与升级.md)
 
 ## 仓库结构
@@ -142,11 +144,10 @@ npm run test:unit
 
 ## 本版不做
 
-- 当前版本仅支持单机运行。暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份、跨机主备切换、独立远程见证仲裁与跨设备 Vault 同步。 [技术设计 v2.1](docs/designs/PAtrick技术设计-v2.md)
 - 交付止于经核验的方案 PR。本版不负责合并、部署业务成果或执行 L3 多步骤委托。 [技术设计 v2.1](docs/designs/PAtrick技术设计-v2.md)
 - 已有飞书连接的重新配对与凭据轮换都走独立授权变更：新密钥由安全凭据入口暂存，变更会先排空仍在工作的连接、清掉旧绑定，再生效。
 - 飞书原生往返仍需配置传输通道并完成真实验收，GitHub 交付同样仍需实测验收。Codex CLI、Grok Build 与 DSH 已在隔离的 executor 来宾内通过准入探针：三者的实时回合都完成，模型调用了 Harness bundle 并经受限 RPC 读回获准证据。三个后端在各自的目标宿主身份下运行仍需实测验收。本地浏览器和服务夹具覆盖各自的实现合同。
-- Obsidian 演练在当前桌面账户下使用合成资料库。独立生产服务身份、主机原生重启、跨设备同步及升级和卸载后保全仍待验收。
+- Obsidian 演练在当前桌面账户下使用合成资料库。已安装 Service 在 Obsidian 退出和 Mac 重启后的补采，以及升级和卸载时的数据保全，仍待验收。
 - 试点质量和维护耗时要用获准的实际工作留证。本地测试与设计画面覆盖实现样例。 [试点维护和发布门槛](docs/operations/维护手册.md)
 
 ## 许可证

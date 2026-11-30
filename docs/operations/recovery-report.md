@@ -20,7 +20,7 @@ RecoverySet 使用可信宿主登记的签名端口签出 manifest。恢复验�
 
 `createRecoveryOperations` 的 `reserve/run/read` 绑定稳定操作 ID 和可信目标。备份和隔离演练的结果读回核对签名回执和实际 manifest 摘要。持久 claim 后无可核验终态时，内部结果为 `running_or_uncertain`，CLI 返回 `uncertain`，用同一操作 ID 读回并对账。T03/T17 的 `start_restore` 和 `patrick restore` 均固定为 `drill`。CLI 拒绝 `--mode activate`。
 
-恢复库的 `activate` 需要可信宿主提供实际的 `localWriter.verifyStopped`、只读对账及 `activation.enableDomain` 端口。放行以完整 RecoverySet、本地撤回链且无待保护项、较新原稿保全、未决效果对账和旧写者已停为前提。库先登记关闭的激活代次，再通过端口核验新 epoch 安装、凭据范围和运行时门禁。最终提交前再次确认旧写者已停，并在同一事务内核对两库切面、撤回和门禁。缺证据或切面变化时保持关闭。实际停进程、阻断旧写入口和核对凭据范围由宿主提供。
+恢复库的 `activate` 需要可信宿主提供 `localWriter.verifyStopped`、只读对账及 `activation.enableDomain` 端口。`verifyStopped` 在持有本机写者围栏时读回旧写者状态及原数据代次的 `readLocalWithdrawalJournal`，直到发布准入后才释放围栏。库验证备份的签名撤回链是当前链的前缀，并将后续撤回重放到隔离库，再重建投影。撤回链未确认、存在待保护项或撤回重放失败时保持关闭。库核验较新原稿保全和未决效果后，登记关闭的激活代次，再通过端口核验新 epoch、凭据范围和运行时门禁。最终提交前再核对旧写者停机及当前撤回水位，并在同一事务内核对隔离两库切面、撤回和门禁。
 
 `createLocalWriterAdmissionController` 和 `createLocalRecoveryRuntime` 提供单机连接级准入。受监督的已安装 Service 固定按登记资料域和本机设备身份接入后者；测试配置仍可注入独立准入。正常首次启动可建立缺失门禁，再次启动沿用有效 `open` 门禁及原 epoch。标准或证据撤回在同一事务内写入本地哈希链；落账失败时保留撤回事实并继续关闭该域。闭锁、无效身份或有待保护撤回的域继续关闭。`witness_revision=local:<activationId>` 是激活记录的本机标识。已安装服务的进程 fencing 和数据代次启用需要独立的本机观察回执。
 

@@ -6,8 +6,7 @@ import { test, expect, vi, afterEach } from 'vitest';
 import { openDatabase, createRecoveryRuntimeGate, recoveryWriteAllowed } from '@patrick/storage';
 import { createRecoveryBackup } from '../../packages/host/src/recovery/backup.js';
 import { createRecoveryRestorer, reconcileRecoveredDomain } from '../../packages/host/src/recovery/restore.js';
-import { withdrawalEntryHash } from '../../packages/host/src/recovery/withdrawals.js';
-import { createRecoveryWithdrawalJournal } from '../../packages/host/src/recovery/withdrawals.js';
+import { createRecoveryWithdrawalJournal, readLocalWithdrawalJournal, withdrawalEntryHash } from '../../packages/host/src/recovery/withdrawals.js';
 import { createOwnerRecoveryImporter } from '../../packages/host/src/recovery/owner-import.js';
 import { digest } from '../../packages/host/src/recovery/files.js';
 import type { RecoveryScope, WithdrawalEntry } from '../../packages/host/src/recovery/types.js';
@@ -114,13 +113,16 @@ function fixture() {
     service.close(); hub.close(); rmSync(root, { recursive: true, force: true });
   } };
 }
-function localWriter(stopped = true) {
-  return { async verifyStopped() { return { stopped }; } };
+function localWriter(database: Database.Database, stopped = () => true) {
+  return { async verifyStopped(domain: string) {
+    if (!stopped()) return { stopped: false };
+    return { stopped: true, withdrawals: readLocalWithdrawalJournal(database, domain) };
+  } };
 }
 function restoreOptions(local: ReturnType<typeof fixture>, stopped = true) {
   return {
     recoveryRoot: join(local.root, 'sets'), isolationRoot: join(local.root, 'isolated'), authority, versionLocks,
-    localWriter: localWriter(stopped),
+    localWriter: localWriter(local.service, () => stopped),
     replay: {
       externalAccess: 'read_only' as const,
       async reconcileHub() { return { confirmed: true }; },
@@ -376,6 +378,73 @@ test('C1: protected withdrawal during runtime enabling cannot reopen stale admis
   } finally { runtime?.close(); local.close(); }
 });
 
+test('activation replays a newer protected withdrawal from the stopped local writer before rebuilding', async () => {
+  const local = fixture();
+  try {
+    const later = entry(2, local.initial.hash, 'later-withdrawal');
+    local.service.prepare(`INSERT INTO knowledge_records
+      VALUES (?,?,'owner','personal',1,'available','example','example','1.0',?,?)`)
+      .run(later.event.targetId, later.event.targetId, stamp, stamp);
+    await capture(local);
+    addEvent(local.service, later);
+    await createRecoveryWithdrawalJournal({ database: local.service }).protectPending('personal', later.writerEpoch);
+    const options = restoreOptions(local);
+    const receipt = await createRecoveryRestorer({
+      ...options,
+      replay: { ...options.replay, async rebuildProjections({ service }) {
+        expect(service.prepare('SELECT status FROM knowledge_records WHERE knowledge_id=?').get(later.event.targetId))
+          .toEqual({ status: 'withdrawn' });
+        return { confirmed: true };
+      } },
+      activation: { async enableDomain() { return { epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }; } },
+    }).restoreRecoverySet('set-review', 'activate');
+    expect(receipt.data_domains.personal.status).toBe('open');
+    expect(receipt.external_writes).toBe(0);
+    const restored = new Database(join(receipt.directory, 'databases/service.sqlite'), { readonly: true });
+    try {
+      expect(restored.prepare('SELECT entry_hash FROM recovery_withdrawal_log WHERE data_domain=? AND sequence=2').get('personal'))
+        .toEqual({ entry_hash: later.hash });
+    } finally { restored.close(); }
+  } finally { local.close(); }
+});
+
+test('a stopped local writer without a complete withdrawal journal cannot activate', async () => {
+  const local = fixture();
+  try {
+    await capture(local);
+    addEvent(local.service, entry(2, local.initial.hash, 'pending-withdrawal'));
+    const enableDomain = vi.fn(async () => ({ epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }));
+    const receipt = await createRecoveryRestorer({
+      ...restoreOptions(local),
+      activation: { enableDomain },
+    }).restoreRecoverySet('set-review', 'activate');
+    expect(receipt.data_domains.personal).toMatchObject({ status: 'blocked', reasons: ['local_withdrawals_unconfirmed'] });
+    expect(enableDomain).not.toHaveBeenCalled();
+  } finally { local.close(); }
+});
+
+test('a withdrawal added to the local writer during runtime installation revokes candidate admission', async () => {
+  const local = fixture();
+  try {
+    await capture(local);
+    const revokeDomain = vi.fn(async () => {});
+    const receipt = await createRecoveryRestorer({
+      ...restoreOptions(local),
+      activation: {
+        async enableDomain() {
+          const later = entry(2, local.initial.hash, 'late-local-withdrawal');
+          addEvent(local.service, later);
+          await createRecoveryWithdrawalJournal({ database: local.service }).protectPending('personal', later.writerEpoch);
+          return { epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true };
+        },
+        revokeDomain,
+      },
+    }).restoreRecoverySet('set-review', 'activate');
+    expect(receipt.data_domains.personal).toMatchObject({ status: 'blocked', reasons: ['local_withdrawal_head_changed'] });
+    expect(revokeDomain).toHaveBeenCalledOnce();
+  } finally { local.close(); }
+});
+
 test('C2: unrelated same-domain root leaves the registered Vault missing', async () => {
   const local = fixture();
   try {
@@ -496,7 +565,7 @@ test('C1: a local writer that restarts during enabling blocks publication', asyn
     await capture(local);
     const receipt = await createRecoveryRestorer({
       ...restoreOptions(local),
-      localWriter: { async verifyStopped() { checks += 1; return { stopped: checks < 2 }; } },
+      localWriter: localWriter(local.service, () => ++checks < 2),
       activation: {
         async enableDomain() { return { epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }; },
         async revokeDomain() { revoked += 1; },
@@ -646,11 +715,7 @@ test.each(['checkpoint', 'writer restart'] as const)(
       };
       const receipt = await createRecoveryRestorer({
         ...restoreOptions(local),
-        localWriter: { async verifyStopped() {
-          checks += 1;
-          if (boundary === 'writer restart' && checks > 1) return { stopped: false };
-          return { stopped: true };
-        } },
+        localWriter: localWriter(local.service, () => ++checks === 1 || boundary !== 'writer restart'),
         replay: { ...restoreOptions(local).replay, async rebuildProjections(context) {
           restoredDirectory = context.directory;
           return { confirmed: true };

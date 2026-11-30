@@ -7,9 +7,9 @@ import { readPinnedAutoloopRecoveryDatabase, verifyRecoverySet } from './backup.
 import { autoloopCardIndexSql, readPinnedAutoloopSchema } from './autoloop-schema.js';
 import { assertName, canonical, containedPath, digest, durableCopy, durableJson, durableWrite, fileHash, walkFiles } from './files.js';
 import { localRecoveryCut, tableInventory, type RecoveryLocalCut } from './cut.js';
-import { verifyWithdrawalChain } from './withdrawals.js';
+import { readLocalWithdrawalJournal, replayLocalWithdrawalTail, sameWithdrawalHead, verifyWithdrawalChain, type LocalWithdrawalJournal } from './withdrawals.js';
 import { assertVaultRoot, bindVaultRoot, readVaultFile, restoredVaultRoot, withVaultRoot, type BoundVaultRoot } from './vaults.js';
-import type { RecoveryDatabaseReader, RecoveryDatabases, RecoveryManifestAuthority, RecoveryReceipt, RecoveryRestoreReceipt, RecoveryVault, WithdrawalEntry } from './types.js';
+import type { RecoveryDatabaseReader, RecoveryDatabases, RecoveryManifestAuthority, RecoveryReceipt, RecoveryRestoreReceipt, RecoveryVault, WithdrawalHead } from './types.js';
 
 export type RecoveryReplayContext = RecoveryDatabases & { domain: string; directory: string; externalAccess: 'read_only' };
 export type RecoveryReadback = { confirmed: boolean };
@@ -25,7 +25,7 @@ export type RecoveryReplayPorts = {
   reconcileNotification?(intentId: string, context: RecoveryReplayContext): Promise<RecoveryReadback>;
 };
 export type RecoveryLocalWriter = {
-  verifyStopped(domain: string): Promise<{ stopped: boolean }>;
+  verifyStopped(domain: string): Promise<{ stopped: boolean; withdrawals?: LocalWithdrawalJournal }>;
 };
 export type RecoveryRestoreOptions = {
   recoveryRoot: string; isolationRoot: string; authority: RecoveryManifestAuthority; versionLocks: Record<string, string>;
@@ -108,7 +108,7 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
       service.pragma('journal_mode=WAL');
       hub.pragma('foreign_keys=ON');
       hub.pragma('journal_mode=WAL');
-      const candidates: Array<{ domain: string; winner: LocalActivation; cut: RecoveryLocalCut; reason: string }> = [];
+      const candidates: Array<{ domain: string; winner: LocalActivation; cut: RecoveryLocalCut; withdrawals: WithdrawalHead; reason: string }> = [];
       try {
         requireRecoverySchema(service);
         quarantineRestoredAuthority(service, now().toISOString(), receipt.receiptId, directory);
@@ -122,6 +122,7 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
           const reasons = result.reasons;
           let stopped = false;
           let complete = false;
+          let withdrawals = domain.withdrawal;
           let replayed = false;
           let replayCut: RecoveryLocalCut | undefined;
           let expectedGate = '';
@@ -130,12 +131,23 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
               complete = localWithdrawalsComplete(service, domain.domain, domain.withdrawal);
             } catch { complete = false; }
             if (!complete) reasons.push('withdrawals_incomplete');
-            stopped = false;
             if (mode === 'activate') {
-              try {
-                stopped = (await options.localWriter?.verifyStopped(domain.domain))?.stopped === true;
-              } catch { stopped = false; }
-              if (!stopped) reasons.push('local_writer_not_stopped');
+              const readback = await readStoppedWriterJournal(options.localWriter, domain.domain);
+              stopped = 'journal' in readback;
+              if ('reason' in readback) reasons.push(readback.reason);
+              else if (complete) {
+                const checkedAt = now().toISOString();
+                try {
+                  withImmediateTransaction(service, () => {
+                    replayLocalWithdrawalTail(service, domain.domain, domain.withdrawal, readback.journal);
+                    persistDomain(service, domain.domain, domain.writerEpoch, 'blocked', null, null, receipt.receiptId, 'recovery_in_progress', checkedAt);
+                  });
+                  withdrawals = readback.journal.head;
+                } catch {
+                  complete = false;
+                  reasons.push('local_withdrawal_replay_blocked');
+                }
+              }
             }
             return reasons;
           });
@@ -176,17 +188,14 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
               domain: domain.domain, writerEpoch: randomUUID(), activationId, revision: `local:${activationId}`,
             };
             const businessCurrent = () => canonical(localRecoveryCut({ service, hub }, domain.domain)) === canonical(replayCut)
-              && localWithdrawalsComplete(service, domain.domain, domain.withdrawal);
+              && localWithdrawalsComplete(service, domain.domain, withdrawals);
             const gateCurrent = () => canonical(service.prepare('SELECT * FROM recovery_domain_gates WHERE data_domain=?').get(domain.domain)) === expectedGate;
             const cutCurrent = () => businessCurrent() && gateCurrent();
             result.activationId = activationId;
             result.writerEpoch = winner.writerEpoch;
             await checkpoint(service, receipt, directory, now);
-            let rejected: string | undefined;
-            try {
-              if ((await options.localWriter.verifyStopped(domain.domain))?.stopped !== true) rejected = 'local_writer_not_stopped';
-              else if (!cutCurrent()) rejected = 'activation_cut_changed';
-            } catch { rejected = 'local_writer_not_stopped'; }
+            const rejected = await checkStoppedWriterJournal(options.localWriter, domain.domain, withdrawals)
+              ?? (cutCurrent() ? undefined : 'activation_cut_changed');
             if (rejected || !canActivateRecovery({
               manifestValid: true, withdrawalsComplete: complete, localWriterStopped: rejected === undefined,
               newerDraftsProtected: true, effectsReconciled: replayed,
@@ -217,7 +226,7 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
                   domain: domain.domain, writerEpoch: winner.writerEpoch, activationId, witnessRevision: winner.revision, directory,
                 });
                 if (enabled.epochInstalled && enabled.credentialsScoped && enabled.runtimeGateVerified && businessCurrent()) {
-                  candidates.push({ domain: domain.domain, winner, cut: replayCut, reason: pendingReason });
+                  candidates.push({ domain: domain.domain, winner, cut: replayCut, withdrawals, reason: pendingReason });
                 } else {
                   result.activationId = null;
                   result.writerEpoch = null;
@@ -237,17 +246,14 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
         receipt.finishedAt = now().toISOString();
         receipt.elapsedMs = Math.max(0, performance.now() - startedMs);
         await checkpoint(service, receipt, directory, now);
-        const stillStopped = await Promise.all(candidates.map(async (candidate) => {
-          try { return (await options.localWriter?.verifyStopped(candidate.domain))?.stopped === true; }
-          catch { return false; }
-        }));
-        const published = stillStopped.every(Boolean) && withImmediateTransaction(service, () => {
+        const writerChecks = await Promise.all(candidates.map(candidate =>
+          checkStoppedWriterJournal(options.localWriter, candidate.domain, candidate.withdrawals)));
+        const published = writerChecks.every(reason => reason === undefined) && withImmediateTransaction(service, () => {
           const valid = candidates.every((candidate) => {
             const row = service.prepare('SELECT * FROM recovery_domain_gates WHERE data_domain=?').get(candidate.domain) as Record<string, unknown> | undefined;
             const evidence = service.prepare(`SELECT row_json FROM recovery_quarantined_records
               WHERE receipt_id=? AND table_name='recovery_activation_cut' AND record_id=?`).get(receipt.receiptId, candidate.domain) as { row_json: string } | undefined;
-            const domain = set.manifest.domains.find((entry) => entry.domain === candidate.domain)!;
-            return localWithdrawalsComplete(service, candidate.domain, domain.withdrawal)
+            return localWithdrawalsComplete(service, candidate.domain, candidate.withdrawals)
               && canonical(localRecoveryCut({ service, hub }, candidate.domain)) === canonical(candidate.cut)
               && row?.status === 'blocked' && row.reason === candidate.reason && row.activation_id === candidate.winner.activationId
               && row.writer_epoch === candidate.winner.writerEpoch && row.witness_revision === candidate.winner.revision
@@ -266,8 +272,8 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
           return true;
         });
         if (!published) {
-          for (const candidate of candidates) {
-            receipt.data_domains[candidate.domain].reasons.push('activation_cut_changed');
+          for (const [index, candidate] of candidates.entries()) {
+            receipt.data_domains[candidate.domain].reasons.push(writerChecks[index] ?? 'activation_cut_changed');
             await revokeCandidate(options, service, receipt, candidate.domain, candidate.winner, receipt.finishedAt);
           }
           receipt.finishedAt = now().toISOString();
@@ -292,22 +298,30 @@ export function createRecoveryRestorer(options: RecoveryRestoreOptions) {
 
 type LocalActivation = { domain: string; writerEpoch: string; activationId: string; revision: string };
 
-function localWithdrawalsComplete(db: SqliteDatabase, domain: string, expected: { seq: number; hash: string }): boolean {
-  const rows = db.prepare(`SELECT sequence,writer_epoch,previous_hash,entry_hash,event_json,protection
-    FROM recovery_withdrawal_log WHERE data_domain=? ORDER BY sequence`).all(domain) as Array<{
-    sequence: number; writer_epoch: string; previous_hash: string; entry_hash: string; event_json: string; protection: string;
-  }>;
-  if (rows.some((row) => row.protection !== 'protected')) return false;
-  const entries: WithdrawalEntry[] = rows.map((row) => ({
-    domain, seq: row.sequence, writerEpoch: row.writer_epoch, previousHash: row.previous_hash,
-    hash: row.entry_hash, event: JSON.parse(row.event_json) as WithdrawalEntry['event'],
-  }));
-  const events = db.prepare('SELECT * FROM withdrawal_events WHERE data_domain=?').all(domain) as Array<Record<string, unknown>>;
-  const pending = db.prepare('SELECT event_id FROM recovery_withdrawal_pending WHERE data_domain=? LIMIT 1').get(domain);
-  return !pending && verifyWithdrawalChain(domain, entries, expected) && entries.length === events.length
-    && events.every((event) => entries.some((entry) => entry.event.eventId === event.event_id
-      && entry.event.epoch === event.epoch && entry.event.targetKind === event.target_kind && entry.event.targetId === event.target_id
-      && entry.event.targetVersion === event.target_version && entry.event.reason === event.reason && entry.event.createdAt === event.created_at));
+type StoppedWriterJournal = { journal: LocalWithdrawalJournal } | { reason: 'local_writer_not_stopped' | 'local_withdrawals_unconfirmed' };
+
+async function readStoppedWriterJournal(writer: RecoveryLocalWriter | undefined, domain: string): Promise<StoppedWriterJournal> {
+  let readback: Awaited<ReturnType<RecoveryLocalWriter['verifyStopped']>> | undefined;
+  try { readback = await writer?.verifyStopped(domain); } catch { /* Readback remains unconfirmed. */ }
+  if (readback?.stopped !== true) return { reason: 'local_writer_not_stopped' };
+  try {
+    const journal = structuredClone(readback.withdrawals);
+    if (journal && verifyWithdrawalChain(domain, journal.entries, journal.head)) return { journal };
+  } catch {
+    return { reason: 'local_withdrawals_unconfirmed' };
+  }
+  return { reason: 'local_withdrawals_unconfirmed' };
+}
+
+async function checkStoppedWriterJournal(writer: RecoveryLocalWriter | undefined, domain: string, expected: WithdrawalHead) {
+  const readback = await readStoppedWriterJournal(writer, domain);
+  if ('reason' in readback) return readback.reason;
+  if (!sameWithdrawalHead(readback.journal.head, expected)) return 'local_withdrawal_head_changed';
+}
+
+function localWithdrawalsComplete(db: SqliteDatabase, domain: string, expected: WithdrawalHead): boolean {
+  const journal = readLocalWithdrawalJournal(db, domain);
+  return Boolean(journal && sameWithdrawalHead(journal.head, expected));
 }
 
 async function revokeCandidate(

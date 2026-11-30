@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import { openDatabase } from '@patrick/storage';
 import { localRecoveryCut } from '../../packages/host/src/recovery/cut.js';
 import { createRecoveryOperations } from '../../packages/host/src/recovery/operations.js';
+import { readLocalWithdrawalJournal } from '../../packages/host/src/recovery/withdrawals.js';
 
 const stamp = '2026-11-17T06:00:00.000Z';
 const hash = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -19,6 +20,12 @@ const authority = {
   verify: async (bytes: Uint8Array, signature: string, keyId: string) =>
     keyId === 'fixture-recovery-signing-key' && verify(null, bytes, keys.publicKey, Buffer.from(signature, 'base64')),
 };
+function stoppedWriter(database: Database.Database) {
+  return { async verifyStopped(domain: string) {
+    return { stopped: true, withdrawals: readLocalWithdrawalJournal(database, domain) };
+  } };
+}
+
 function canonicalFixture(value: unknown): string {
   if (!value || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalFixture).join(',')}]`;
@@ -255,7 +262,7 @@ test.each(['ready', 'uninitialized', 'ahead of service'] as const)(
     const enableDomain = vi.fn(async () => ({ epochInstalled: true, credentialsScoped: true, runtimeGateVerified: true }));
     const receipt = await createRecoveryRestorer({
       recoveryRoot, isolationRoot: join(fx.root, 'drills'), authority, versionLocks, readDatabase,
-      localWriter: { async verifyStopped() { return { stopped: true }; } },
+      localWriter: stoppedWriter(fx.service),
       replay: {
         externalAccess: 'read_only',
         async reconcileHub(context) {
@@ -439,7 +446,7 @@ test('verified native restore opens only after the local writer is stopped and r
         },
       },
       now: () => wallClock,
-      localWriter: { async verifyStopped() { return { stopped: true }; } },
+      localWriter: stoppedWriter(fx.service),
       replay: {
         externalAccess: 'read_only',
         async reconcileHub(context) { expect(context.externalAccess).toBe('read_only'); observed.push('hub'); return { confirmed: true }; },
@@ -530,7 +537,7 @@ test('an ingest-time withdrawal invalidates earlier activation evidence and rema
     let activations = 0;
     const receipt = await createRecoveryRestorer({
       recoveryRoot: join(fx.root, 'sets'), isolationRoot: join(fx.root, 'drills'), authority, versionLocks,
-      localWriter: { async verifyStopped() { return { stopped: true }; } },
+      localWriter: stoppedWriter(fx.service),
       replay: {
         externalAccess: 'read_only', async reconcileHub() { return { confirmed: true }; },
         async recoverPendingIngest(context) {
