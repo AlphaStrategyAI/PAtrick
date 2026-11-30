@@ -6,7 +6,8 @@ import {
   type RuntimeProvisioning,
 } from './composition.js';
 
-export { applyHostRegistry, createFirstInstallCli, hostRegistryRoot, planHostRegistry, readHostRegistry } from './composition.js';
+export { applyHostRegistry, createFirstInstallCli, hostRegistryRoot, planHostRegistry, readHostRegistry, runInstalledRecovery,
+  type InstalledRecoveryEnrollment } from './composition.js';
 export { createDarwinUninstallEnrollment, uninstallPlanSha256, type UninstallEnrollment } from '../host/uninstall.js';
 
 export function createInstalledCli(provisioning: RuntimeProvisioning) {

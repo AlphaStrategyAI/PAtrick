@@ -17,6 +17,7 @@ import { loadAutoloopKernel, replayAutoloopProjection } from './autoloop-kernel.
 import { isLifecycleRecordName } from './lifecycle-journal.js';
 import type { createMaintenanceCutReader, MaintenanceCutReadbackRegistration, VerifiedCutMaterial } from './maintenance-readback.js';
 import { containedPath, fileHash } from '../../packages/host/src/recovery/files.js';
+import type { RecoveryRestoreReceipt } from '../../packages/host/src/recovery/types.js';
 
 type Lease = RuntimeLease;
 
@@ -61,6 +62,11 @@ export type GenerationOrder = {
 };
 export type SignedGenerationOrder = { order: GenerationOrder; signature: string };
 export type GenerationRecordSigner = { signRecord(bytes: Uint8Array): Promise<string> };
+type RecoverySelectionPlan = Readonly<{ operationId: string; sourceSelectionSha256: string; successorGenerationId: string }>;
+type PrepareRecovery = (source: InstalledGeneration, successor: InstalledGeneration, guard: () => void) => Promise<{
+  receipt: RecoveryRestoreReceipt;
+  verifyBeforeCommit?: () => Promise<() => void>;
+}>;
 type UpgradeSelectionProof = Readonly<{ preparationSha256: string; generationSha256: string }>;
 export type UpgradePreview = Readonly<{
   installationId: string; currentGenerationId: string; currentSelectionSha256: string; currentPackageSha256: string;
@@ -1729,7 +1735,70 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
   function select(envelope: string) {
     return withStoppedWriters(guard => selectReserved(envelope, guard));
   }
-  return { store: Object.freeze({ order, observe, select, useConfirmed }), previewUpgrade, prepareUpgradeRelease, withStoppedWriters };
+  function selectRecovery(plan: RecoverySelectionPlan, checkQuiescence: () => void, prepare: PrepareRecovery) {
+    requireValue(e.serviceRole && e.hubRole && signer && registeredSign);
+    const { operationId, sourceSelectionSha256, successorGenerationId } = plan;
+    hash(sourceSelectionSha256);
+    checkQuiescence();
+    const next = order(operationId, sourceSelectionSha256, successorGenerationId);
+    const selectionSha256 = digest(next);
+    const selected = { status: 'selected' as const, generationId: successorGenerationId, selectionSha256, operationId };
+    let writingSelection = false;
+    return withStoppedWriters(checkWriters => leased(owner, async lease => {
+      function checkLocal() {
+        checkWriters();
+        boundary(lease);
+      }
+      const state = await readState(lease, operationId);
+      checkQuiescence();
+      checkLocal();
+      if (state.pending?.sha256 === selectionSha256) throw uncertain(operationId);
+      if (state.historical) {
+        requireValue(state.historical.sha256 === selectionSha256);
+        await verifyObservation(lease, state, operationId);
+        checkQuiescence();
+        checkLocal();
+        return { ...selected, status: state.current?.sha256 === selectionSha256 ? 'selected' as const : 'superseded' as const };
+      }
+      const { current } = state;
+      requireValue(!state.pending && current?.sha256 === sourceSelectionSha256 &&
+        current.order.serviceRoleSha256 === serviceRoleSha256 && current.order.hubRoleSha256 === hubRoleSha256);
+      const source = current.order.generation;
+      const successor = next.generation;
+      requireValue(source.schema === successor.schema && source.packageSha256 === successor.packageSha256 &&
+        Object.hasOwn(source.roles, serviceDataDirectory) === Object.hasOwn(successor.roles, serviceDataDirectory) &&
+        generationHubDatabase(source.roles) === generationHubDatabase(successor.roles));
+      await readState(lease, operationId, successorGenerationId);
+      const guard = () => {
+        checkQuiescence();
+        checkLocal();
+        physical(source);
+        physical(successor);
+      };
+      const { receipt, verifyBeforeCommit } = await withGeneration(lease, source, async () => {
+        guard();
+        return prepare(structuredClone(source), structuredClone(successor), guard);
+      });
+      guard();
+      if (!verifyBeforeCommit) return { status: 'blocked' as const, receipt };
+      const signature = await Reflect.apply(registeredSign, signer, [bytes(next)]);
+      let checkRestoredFiles: (() => void) | undefined;
+      const checkSelection = () => {
+        guard();
+        checkRestoredFiles?.();
+      };
+      await selectReserved(canonicalize({ order: next, signature }), checkSelection, lease, async () => {
+        checkRestoredFiles = await verifyBeforeCommit();
+      }, checkLocal, () => { writingSelection = true; });
+      checkSelection();
+      return { ...selected, receipt };
+    }, true, enrolled)).catch(error => {
+      if (writingSelection) throw uncertain(operationId);
+      throw error;
+    });
+  }
+  return { store: Object.freeze({ order, observe, select, useConfirmed }), previewUpgrade, prepareUpgradeRelease, withStoppedWriters,
+    selectRecovery };
 }
 
 export function runInstalledUpgradeRelease(registration: UpgradeReleaseEnrollment, action: UpgradeReleaseAction,
@@ -1762,6 +1831,12 @@ export function withConfirmedGeneration<T>(registration: GenerationEnrollment, o
 export function withStoppedGenerationWriters<T>(registration: GenerationEnrollment, use: (guard: () => void) => Promise<T>,
   owner?: ExclusiveRuntimeStaging): Promise<T> {
   return generationStorage(registration, owner).withStoppedWriters(use);
+}
+
+export function runInstalledRecoverySelection(registration: GenerationEnrollment, owner: ExclusiveRuntimeStaging | undefined,
+  signer: GenerationRecordSigner, plan: RecoverySelectionPlan, guard: { validate(): void; checkQuiescence(): void },
+  prepare: PrepareRecovery) {
+  return generationStorage(registration, owner, signer, guard.validate).selectRecovery(plan, guard.checkQuiescence, prepare);
 }
 
 export function createInstalledUpgradePreview(registration: GenerationEnrollment, owner: ExclusiveRuntimeStaging | undefined,

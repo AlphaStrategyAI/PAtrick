@@ -728,13 +728,15 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
 | T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 本机实测不能并用：单独 OpenVPN 时内网通过，单独 Shadowrocket 时外网代理通过，两种同时启动都失败。替代路径定为 `controlled_rotation`。证据是 `docs/operations/evidence/t21-registered-device-2026-11-21.json` | 本次准入通过。`release-evidence/impl-2026-11-19` 里的 T21 行仍是采集当时的 blocked |
-| T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | 隔离测试通过。`T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
+| T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
 | T23 在目标机下载并安装候选包 | `d7f1043` 的双架构托管候选均已下载复核。同一提交的本机 `arm64` 与托管 `x64` 验收包通过联合验签。目标 MacBook Pro 的 `arm64` 系统域初装、重复安装、首代次读回、三服务启动及 launchd 停启通过。停启后核对两代次指针、服务 UID 和登记证书下的回环 HTTPS。单机本地写者准入已替代独立远程见证；所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[签名与系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed，`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采和卸载保留待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
 | T25 真实三执行器与三条工作路线 | 隔离执行器已在来宾内通过准入。T10 已在真实飞书连接上完成竞答与排空。2026-11-26 只读核对了私有演练库，GitHub 分支规则集接口返回 HTTP 403。真实 PR 路线需要在支持规则集的演练库登记专用 GitHub App | `T25/provider-backed-work-routes` pending |
 | T26 运行一轮试点并发布 | 发布作业已接入草稿和发布后的双架构验签。还缺有分母的真实试点观察、维护与恢复计时，以及经 T25 验收的签名包 | `T26/observed-pilot-results` pending |
 
 T23 的 `2c25555` 托管候选已在目标 MacBook Pro 的系统目录完成验签、重复安装和首代次读回。系统已登记四个独立公用程序账号。代次激活、三服务启动、所有者通行密钥、重启和数据保留仍需实测。[系统目录初装回执](../operations/evidence/t23-arm64-system-intake-2c25555.json)
+
+2026-11-30 在目标 Mac 上只读检查系统作业时，Service 和 Hub 均处于等待重新启动状态，最近一次退出码均为 `1`。进一步读取系统实例日志需要管理员授权。
 
 目标 Mac 曾在 `b70d436` 的 Service 握手中遇到打开 `/dev/fd/3` 的权限错误。`d7f1043` 直接接管继承的套接字，实机启动和 launchd 停启通过。`f94efdb` 打包后的 Service 在目标 Mac 的桌面 UID 501 下用合成 Vault 验证了补采、投影和排空。Service UID 402 的常驻补采仍待验收。[T27 签名候选回执](../operations/evidence/t27-arm64-service-candidate-f94efdb.json)
 
@@ -1622,7 +1624,7 @@ export function mayRevert(owned: { operationId: string; epoch: number }, current
 
 ### T22 RecoverySet、一致备份与隔离恢复
 
-**文件** `packages/host/src/recovery/backup.ts`、`packages/host/src/recovery/withdrawals.ts`、`packages/host/src/recovery/restore.ts`、`packages/host/src/recovery/owner-import.ts`、`deploy/runtime/local-admission.ts`、`packages/storage/migrations/0023_recovery.sql`、`deploy/recovery-set.schema.json`、`tests/recovery/T22.test.ts`、`tests/recovery/T22-local-admission.test.ts`、`tests/recovery/T22-single-host-acceptance.test.ts`。
+**文件** `packages/host/src/recovery/backup.ts`、`packages/host/src/recovery/withdrawals.ts`、`packages/host/src/recovery/restore.ts`、`packages/host/src/recovery/owner-import.ts`、`deploy/host/restore.ts`、`deploy/runtime/local-admission.ts`、`deploy/runtime/lifecycle-generation.ts`、`packages/storage/migrations/0023_recovery.sql`、`deploy/recovery-set.schema.json`、`tests/recovery/T22.test.ts`、`tests/recovery/T22-local-admission.test.ts`、`tests/recovery/T22-single-host-acceptance.test.ts`、`tests/recovery/T22-installed-generation.test.ts`。
 
 **交接** `captureRecoverySet(scope: RecoveryScope): Promise<RecoverySet>` 签出本地完整性清单（`local_only`）。`restoreRecoverySet(setId: string, mode: 'drill' | 'activate'): Promise<RecoveryRestoreReceipt>` 分阶段读回，默认 `drill`。受监督的 Service 用 `createLocalRecoveryRuntime(enrollments)` 校验首次启动、重启与运行期门禁。`activate` 由持有本机写者围栏的宿主提供实际停机和当前撤回链读回。`reconcilePr`、`recoverAnswer`、来源补采、Vault 编辑、通知回执与统计重建复用已有端口。
 
@@ -1651,6 +1653,7 @@ export function canActivateRecovery(evidence: {
 ~~~
 
 - [x] 在目标 Mac 上用临时 SQLite、Vault 和注入端口重跑 T22。演练零外写，保留较新原稿，核对原事实、不确定效果、飞书重授权和资料域准入。参见[单机夹具验证](../operations/recovery-report.md#2026-11-30-单机夹具验证)。
+- [x] 接通可信宿主 `runInstalledRecovery`。在同一安装租约和写者锁内读回原代次撤回链，核验隔离恢复数据与预先登记的同版本后继代次，复用本机签名选择。临时代次测试覆盖活跃写者、后续撤回、对账失败和签名期间数据变化。
 - [ ] 在已安装实例完成真实写者冻结、停机读回、当前撤回链核验、隔离恢复激活及重启准入。记录已发布的数据代次和服务 UID，核对停机证明、较新撤回及原稿保全、零外写和飞书待重授权。
 
 ### T27 Obsidian Desktop 与 Vault 初次部署

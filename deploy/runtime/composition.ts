@@ -29,6 +29,7 @@ export type {
   LocalRecoveryRuntime, LocalWriterAdmissionController, LocalWriterAdmissionEnrollment, LocalWriterAdmissionOutcome,
 } from './local-admission.js';
 import { runUninstall } from '../host/uninstall.js';
+export { runInstalledRecovery, type InstalledRecoveryEnrollment } from '../host/restore.js';
 import {
   createInstalledUpgradePreview, runInstalledUpgradeRelease as runGenerationUpgradeRelease,
   type GenerationEnrollment, type UpgradePreview, type UpgradeReleaseAction, type UpgradeReleaseEnrollment,
