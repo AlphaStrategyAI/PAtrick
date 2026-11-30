@@ -1,5 +1,5 @@
-import { constants, lstatSync, readFileSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { constants, lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs';
+import { mkdtemp, open, rm } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import Database from 'better-sqlite3';
 import { createRecoveryRuntimeGate, recoveryWriteAllowed, type SqliteDatabase } from '@patrick/storage';
@@ -12,7 +12,8 @@ import { createRecoveryRestorer, type RecoveryRestoreOptions } from '../../packa
 import { readLocalWithdrawalJournal, sameWithdrawalHead } from '../../packages/host/src/recovery/withdrawals.js';
 import { bindRegistration } from '../lib/doctor.mjs';
 import { checkRuntimeAcl, type ExclusiveRuntimeStaging } from '../lib/emitted-release.mjs';
-import { generationHubDatabase, generationServiceData, runInstalledRecoverySelection,
+import { readRegularFile } from '../lib/release.mjs';
+import { generationHubDatabase, generationServiceData, legacyHubDatabase, runInstalledRecoverySelection,
   type GenerationEnrollment, type GenerationRecordSigner, type InstalledGeneration } from '../runtime/lifecycle-generation.js';
 import { createLocalRecoveryRuntime } from '../runtime/local-admission.js';
 
@@ -51,6 +52,54 @@ function noSidecars(path: string) {
 function readDatabase<T>(path: string, use: (database: SqliteDatabase) => T): T {
   const database = new Database(path, { readonly: true, fileMustExist: true, timeout: 0 });
   try { return use(database); } finally { database.close(); }
+}
+
+function assertEmptyNativeHub(database: SqliteDatabase) {
+  database.function('card_hash', { deterministic: true }, (_id: unknown, _createdAt: unknown) => {
+    throw new Error('INSTALLED_RECOVERY_ADMISSION_FAILED');
+  });
+  requireRecovery(readPinnedAutoloopRecoveryDatabase(database, 'hub').hubSeq === 0 &&
+    !database.prepare("SELECT 1 FROM projections WHERE collection='cards' LIMIT 1").get());
+  assertDatabaseIntegrity(database);
+}
+
+async function admitNativeHubKeys(originalHub: string, nextHub: string,
+  owner: NonNullable<GenerationEnrollment['hubOwner']>, guard: () => void) {
+  const originalKey = join(dirname(originalHub), 'master.key');
+  const nextKey = join(dirname(nextHub), 'master.key');
+  const paths = [originalKey, nextKey];
+  const present = paths.map(path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
+  if (present.every(value => !value)) {
+    const identity = fileIdentity(privateFile(originalHub));
+    const validate = () => {
+      guard();
+      noSidecars(originalHub);
+      requireRecovery(fileIdentity(privateFile(originalHub)) === identity &&
+        paths.every(path => !lstatSync(path, { throwIfNoEntry: false })));
+    };
+    validate();
+    readDatabase(originalHub, assertEmptyNativeHub);
+    validate();
+    return { secret: undefined, validate };
+  }
+  requireRecovery(present.every(Boolean));
+  const identities = paths.map(path => {
+    const info = privateFile(path);
+    requireRecovery(info.uid === BigInt(owner.uid) && info.gid === BigInt(owner.gid) &&
+      info.size >= 43n && info.size <= 45n);
+    return fileIdentity(info);
+  });
+  checkRuntimeAcl(paths);
+  const validate = () => {
+    guard();
+    requireRecovery(paths.every((path, index) => fileIdentity(privateFile(path)) === identities[index]));
+  };
+  const original = await readRegularFile(originalKey, 45, { root: dirname(originalKey), validate });
+  const next = await readRegularFile(nextKey, 45, { root: dirname(nextKey), validate });
+  const secret = original.toString('utf8').trim();
+  requireRecovery(original.equals(next) && /^[A-Za-z0-9_-]{43}$/.test(secret));
+  validate();
+  return { secret, validate };
 }
 
 function consolidateSnapshot(path: string) {
@@ -142,12 +191,14 @@ export async function runInstalledRecovery(registration: InstalledRecoveryEnroll
       (isolation.mode & 0o7777n) === 0o700n && realpathSync.native(restore.isolationRoot) === restore.isolationRoot &&
       restore.isolationRoot !== dataRoot && !restore.isolationRoot.startsWith(dataRoot + sep));
     checkRuntimeAcl([restore.isolationRoot]);
-    const nativeHub = generationHubDatabase(source.roles) !== 'hub.sqlite';
+    const nativeHub = generationHubDatabase(source.roles) !== legacyHubDatabase;
     const reader = nativeHub ? readPinnedAutoloopRecoveryDatabase : readRecoveryDatabase;
     const set = await verifyRecoverySet(await containedPath(restore.recoveryRoot, setId), restore.authority, restore.versionLocks, reader);
     guard();
     requireRecovery(set.manifest.setId === setId && set.manifestHash === manifestHash &&
       canonical(set.manifest.domains.map(domain => domain.domain).sort()) === canonical(domains));
+    const hubOwner = enrollment.hubOwner ?? { uid: process.geteuid!(), gid: process.getegid!() };
+    const hubKeys = nativeHub ? await admitNativeHubKeys(original.hub, next.hub, hubOwner, guard) : undefined;
 
     const predecessorFiles = stoppedDatabaseFiles(original.service);
     const predecessorFingerprint = canonical(predecessorFiles);
@@ -225,17 +276,10 @@ export async function runInstalledRecovery(registration: InstalledRecoveryEnroll
       expected.push({ ...snapshot, ...await fileHash(snapshot.source) });
     }
     requireRecovery(expected[2].hash === answers.hash && expected[2].bytes === answers.bytes);
-    const originalKey = join(dirname(original.hub), 'master.key');
-    const nextKey = join(dirname(next.hub), 'master.key');
-    if (nativeHub && lstatSync(originalKey, { throwIfNoEntry: false })) {
-      const source = privateFile(originalKey);
-      await writeFile(nextKey, '', { mode: 0o600, flag: 'wx' });
-      await copySnapshot(originalKey, nextKey, Number(source.size), guard);
-    }
+    hubKeys?.validate();
 
     async function verifyBeforeCommit() {
       const pinnedFiles = new Map<string, string>();
-      const expectedAbsent: string[] = [];
       function pin(path: string, info: BigIntStats) {
         const identity = fileIdentity(info);
         requireRecovery(!pinnedFiles.has(path) || pinnedFiles.get(path) === identity);
@@ -289,32 +333,18 @@ export async function runInstalledRecovery(registration: InstalledRecoveryEnroll
         requireRecovery(actual.hash === sha256 && actual.bytes === byte_length);
         guard();
       }
-      const originalKey = join(dirname(original.hub), 'master.key');
-      const nextKey = join(dirname(next.hub), 'master.key');
-      const hubSecret = nativeHub ? readFileSync(originalKey, 'utf8').trim() : undefined;
-      requireRecovery(!nativeHub || /^[A-Za-z0-9_-]{43}$/.test(hubSecret ?? ''));
-      const hasHubFacts = readDatabase(next.hub, database => {
-        assertDatabaseIntegrity(database, hubSecret ? { autoloopCardSecret: hubSecret } : undefined);
-        return nativeHub && Boolean(database.prepare('SELECT 1 FROM facts LIMIT 1').get());
+      hubKeys?.validate();
+      readDatabase(next.hub, database => {
+        if (hubKeys?.secret) assertDatabaseIntegrity(database, { autoloopCardSecret: hubKeys.secret });
+        else if (nativeHub) assertEmptyNativeHub(database);
+        else assertDatabaseIntegrity(database);
       });
-      if (nativeHub) {
-        if (hasHubFacts || lstatSync(originalKey, { throwIfNoEntry: false })) {
-          const originalInfo = privateFile(originalKey);
-          const nextInfo = privateFile(nextKey);
-          requireRecovery(originalInfo.size >= 43n && originalInfo.size <= 45n && originalInfo.uid === nextInfo.uid &&
-            originalInfo.gid === nextInfo.gid);
-          pin(originalKey, originalInfo);
-          pin(nextKey, nextInfo);
-          checkRuntimeAcl([originalKey, nextKey]);
-          requireRecovery(canonical(await fileHash(originalKey)) === canonical(await fileHash(nextKey)));
-        } else expectedAbsent.push(originalKey, nextKey);
-      }
       function checkRestoredFiles() {
         assertPredecessor();
+        hubKeys?.validate();
         for (const [path, identity] of pinnedFiles) {
           requireRecovery(fileIdentity(lstatSync(path, { bigint: true })) === identity && realpathSync.native(path) === path);
         }
-        for (const path of expectedAbsent) requireRecovery(!lstatSync(path, { throwIfNoEntry: false }));
         for (const { destination } of expected) noSidecars(destination);
       }
       checkRestoredFiles();
