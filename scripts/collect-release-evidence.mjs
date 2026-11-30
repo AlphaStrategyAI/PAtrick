@@ -65,13 +65,13 @@ function evaluatePrecondition(precondition) {
   }
 }
 
-function runCommand(command) {
+function runCommand(command, commit) {
   const startedAt = Date.now();
   const result = spawnSync(command, {
     cwd: root,
     shell: '/bin/zsh',
     encoding: 'utf8',
-    env: process.env,
+    env: { ...process.env, PATRICK_EVIDENCE_COMMIT: commit },
     maxBuffer: 64 * 1024 * 1024,
   });
   const durationMs = Date.now() - startedAt;
@@ -170,13 +170,13 @@ for (const task of tasks) {
     const missingCommand = !scenario.command && !hostReceipt;
     const blocked = missingCommand || evaluatePrecondition(scenario.blockedBy);
     const pending = !blocked && evaluatePrecondition(scenario.pendingBy);
-    const skip = missingCommand || (pending && scenario.skipWhenPending);
+    const skip = missingCommand || (blocked && scenario.skipWhenBlocked) || (pending && scenario.skipWhenPending);
     const blockedReason = scenario.blockedReason ?? 'prerequisite missing';
     const pendingReason = scenario.pendingReason ?? 'observation not supplied';
     let run;
     if (skip) run = { exitCode: -1, output: blocked ? blockedReason : pendingReason, durationMs: 0 };
     else if (hostReceipt) run = { exitCode: 0, output: hostReceipt, durationMs: 0 };
-    else run = runCommand(scenario.command);
+    else run = runCommand(scenario.command, versions.code);
     const failed = !skip && run.exitCode !== 0;
     const status = failed ? 'failed' : blocked ? 'blocked' : pending ? 'pending' : 'passed';
     summary.scenarios += 1;

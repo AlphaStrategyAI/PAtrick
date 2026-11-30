@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import { canonicalize } from '../../deploy/lib/release.mjs';
 import { verifyCandidateTree } from '../../scripts/verify-hosted-candidates.mjs';
@@ -191,6 +192,28 @@ it('binds both architecture builds to the hosted run commit', () => {
     .toThrow(/CANDIDATE_BUILD_COMMIT_MISMATCH/);
   const mixed = buildTree(workspace(), { x64Commit: 'c'.repeat(40) });
   expect(() => verifyCandidateTree(mixed, { inspectNative: inspect })).toThrow(/CANDIDATE_BUILD_COMMIT_MISMATCH/);
+});
+
+it('rejects a successful hosted run for a different release commit before downloading', () => {
+  const directory = workspace();
+  const gh = join(directory, 'gh');
+  const view = {
+    conclusion: 'success', headSha: commit,
+    jobs: ['arm64', 'x64'].map(arch => ({ name: `candidate (macos, ${arch})`, conclusion: 'success' })),
+  };
+  writeFileSync(gh, `#!/bin/sh
+if [ "$2" = view ]; then
+  printf '%s\\n' '${JSON.stringify(view)}'
+else
+  exit 1
+fi
+`, { mode: 0o755 });
+  const verifier = new URL('../../scripts/verify-hosted-candidates.mjs', import.meta.url);
+  const result = spawnSync(process.execPath, [fileURLToPath(verifier), '--expected-commit', 'c'.repeat(40)], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, PATRICK_DARWIN_RELEASE_RUN: '42' },
+  });
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain('CANDIDATE_BUILD_COMMIT_MISMATCH');
 });
 
 it('rejects a valid archive whose internal inventory identifies a different build', () => {

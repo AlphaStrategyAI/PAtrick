@@ -179,6 +179,7 @@ describe('T26 release evidence coverage', () => {
         fs.existsSync = path => installPaths.includes(path) || existsSync(path);
         childProcess.spawnSync = bin => ({ status: 0, stdout: bin === 'git' ? '${commit}' : 'fixture command succeeded', stderr: '' });
         syncBuiltinESMExports();
+        delete process.env.PATRICK_DARWIN_RELEASE_RUN;
         process.argv = ['node', 'collector', 'local', '--only', 'T22,T23,T27', ...process.argv.slice(1)];
         await import('./scripts/collect-release-evidence.mjs');
       `, '--', ...args], { cwd: temporary, encoding: 'utf8' });
@@ -206,10 +207,15 @@ describe('T26 release evidence coverage', () => {
     withCollectionFixture((workspace, collect) => {
       const result = collect();
       expect(result.status, result.stderr).toBe(0);
-      const collected = collectedHostReports(join(workspace, 'release-evidence', 'local'));
+      const output = join(workspace, 'release-evidence', 'local');
+      const collected = collectedHostReports(output);
       expect(collected).toMatchObject(installedHostScenarios.map(([, id]) => ({
         id, status: 'blocked', exitCode: -1, blockedReason: expect.stringContaining('packageSha256'),
       })));
+      const installReport = JSON.parse(readFileSync(join(output, 'tasks', 'T23.json'), 'utf8'));
+      expect(installReport.scenarios).toContainEqual(expect.objectContaining({
+        id: 'darwin-hosted-dual-architecture-candidates', status: 'blocked', exitCode: -1,
+      }));
     });
   });
 

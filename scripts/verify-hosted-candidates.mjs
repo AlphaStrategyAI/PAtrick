@@ -9,6 +9,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { canonicalize, RELEASE_LIMITS } from '../deploy/lib/release.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
@@ -227,15 +228,24 @@ function runSummary(runId) {
 }
 
 function main() {
-  const args = process.argv.slice(2);
-  const runId = process.env.PATRICK_DARWIN_RELEASE_RUN?.trim() || args.find(arg => arg !== '--require-controller');
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: { 'expected-commit': { type: 'string' }, 'require-controller': { type: 'boolean' } },
+  });
+  const expectedCommit = values['expected-commit'];
+  if (positionals.length > 1 || (expectedCommit !== undefined && !/^[a-f0-9]{40}$/.test(expectedCommit))) {
+    fail('CANDIDATE_ARGUMENT_INVALID');
+  }
+  const runId = process.env.PATRICK_DARWIN_RELEASE_RUN?.trim() || positionals[0];
   if (!runId) fail('CANDIDATE_RUN_UNSPECIFIED');
+  if (!/^[1-9][0-9]*$/.test(runId)) fail('CANDIDATE_ARGUMENT_INVALID');
   const view = runSummary(runId);
+  if (expectedCommit !== undefined && view.headSha !== expectedCommit) fail('CANDIDATE_BUILD_COMMIT_MISMATCH');
   const tree = downloadRun(runId);
   try {
     const entries = verifyCandidateTree(tree, {
       expectedCommit: view.headSha,
-      requireController: args.includes('--require-controller'),
+      requireController: values['require-controller'],
     });
     const receipt = {
       format: 'patrick-hosted-candidates-v1',
