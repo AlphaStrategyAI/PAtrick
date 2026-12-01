@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync,
-  readSync, realpathSync, unlinkSync, writeFileSync,
+  readSync, realpathSync, unlinkSync, writeFileSync, type BigIntStats,
 } from 'node:fs';
 import { isAbsolute, join, parse, resolve } from 'node:path';
 import { canonical, digest } from '../../packages/host/src/recovery/files.ts';
 import type { RecoveryJournalRoot } from '../../packages/host/src/recovery/operations.js';
 import type { RecoveryManifestAuthority } from '../../packages/host/src/recovery/types.js';
 import { bindRegistration, projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
+import { bindInstalledVolume, matchesInstalledNode, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
+import type { GenerationNode } from './lifecycle-generation.js';
 
 const commands = ['init', 'install', 'start', 'stop', 'upgrade', 'uninstall'] as const;
 type Command = typeof commands[number];
@@ -21,6 +23,21 @@ type Binding = {
 };
 export type LifecycleEvidenceSubject = { binding: Binding; claimSha256: string };
 export type LifecycleReceipt = { evidenceId: string; claimSha256: string; evidenceSha256: string };
+export type LifecycleVolumeRegistration = Readonly<{
+  installationRoot: string;
+  installationNode: GenerationNode;
+  historyNode: GenerationNode;
+  registration: InstalledVolumeEnrollment;
+}>;
+export function installedLifecycleVolume(installation: {
+  root: string; rootNode: GenerationNode; stores: { history: GenerationNode }; volume?: InstalledVolumeEnrollment;
+}, historyPath: string): LifecycleVolumeRegistration | undefined {
+  if (!installation.volume || historyPath !== join(installation.root, 'history')) return undefined;
+  return {
+    installationRoot: installation.root, installationNode: installation.rootNode,
+    historyNode: installation.stores.history, registration: installation.volume,
+  };
+}
 /** The installed controller selects this registration independently of command input.
  * planSha256 is its digest of the validated, normalized command plan. Its controlled
  * journal ancestry and append-only records must be protected from third-party writers.
@@ -28,6 +45,7 @@ export type LifecycleReceipt = { evidenceId: string; claimSha256: string; eviden
  */
 export type LifecycleRegistration = {
   root: RecoveryJournalRoot; identity: Binding['identity']; plan: Plan;
+  volume?: LifecycleVolumeRegistration;
   authority: Pick<RecoveryManifestAuthority, 'keyId' | 'verify'>;
   evidence: { version: string; observe(subject: LifecycleEvidenceSubject, evidenceId: string): Promise<LifecycleReceipt> };
 };
@@ -73,13 +91,25 @@ function checkedRequest(input: LifecycleRequest) {
     && generation(request.expectedGeneration) && hash(request.planSha256), 'REQUEST');
   return request;
 }
-function checkRoot(root: RecoveryJournalRoot) {
+function checkRoot(root: RecoveryJournalRoot, checkDirectory: (info: BigIntStats) => void) {
   requireState(typeof root.path === 'string' && root.path.length <= 4096 && isAbsolute(root.path)
     && resolve(root.path) === root.path && parse(root.path).root !== root.path
     && realpathSync.native(root.path) === root.path, 'ROOT');
-  const stat = lstatSync(root.path);
-  requireState(stat.isDirectory() && stat.dev === root.device && stat.ino === root.inode
-    && (stat.mode & 0o022) === 0 && (stat.uid === process.geteuid?.() || stat.uid === 0), 'ROOT');
+  checkDirectory(lstatSync(root.path, { bigint: true }));
+}
+export function bindLifecycleHistoryRoot(root: RecoveryJournalRoot, enrollment?: LifecycleVolumeRegistration) {
+  const volume = enrollment && bindInstalledVolume(enrollment.installationRoot, enrollment.installationNode,
+    enrollment.registration, process.geteuid!());
+  const historyNode = enrollment?.historyNode;
+  if (enrollment) requireState(volume && historyNode && root.path === join(enrollment.installationRoot, 'history') &&
+    String(root.device) === historyNode.device && String(root.inode) === historyNode.inode, 'ROOT');
+  function checkDirectory(info: BigIntStats) {
+    requireState(info.isDirectory() && (info.mode & 0o022n) === 0n &&
+      (info.uid === BigInt(process.geteuid!()) || info.uid === 0n) &&
+      (historyNode ? matchesInstalledNode(info, historyNode, volume) :
+        info.dev === BigInt(root.device) && info.ino === BigInt(root.inode)), 'ROOT');
+  }
+  return { volume, checkDirectory, validate: () => checkRoot(root, checkDirectory) };
 }
 function sameFile(left: { dev: number; ino: number }, right: { dev: number; ino: number }) {
   return left.dev === right.dev && left.ino === right.ino;
@@ -119,11 +149,11 @@ function receiptFor(value: LifecycleReceipt, claimSha256: string, evidenceId?: s
 function enrollment(current: () => LifecycleRegistration) {
   const original = current();
   const registered = bindRegistration(() => original);
-  const { identity, plan, authority, evidence } = registered.value;
+  const { identity, plan, authority, evidence, volume: volumeRegistration } = registered.value;
   const root = { ...registered.value.root };
   requireState(exactKeys(root, ['path', 'device', 'inode']) && Number.isSafeInteger(root.device) && Number.isSafeInteger(root.inode)
     && exactKeys(plan, ['command', 'targetId', 'expectedGeneration', 'nextGeneration', 'releaseSha256', 'planSha256']), 'ENROLLMENT');
-  requireState(exactKeys(original, ['root', 'identity', 'plan', 'authority', 'evidence'])
+  requireState(exactKeys(original, ['root', 'identity', 'plan', 'authority', 'evidence', ...(volumeRegistration ? ['volume'] : [])])
     && exactKeys(original.root, ['path', 'device', 'inode'])
     && exactKeys(original.identity, ['installationId', 'accountId', 'scopeId', 'deviceId', 'configRevision', 'domains']), 'ENROLLMENT');
   const verifier = original.authority;
@@ -140,6 +170,7 @@ function enrollment(current: () => LifecycleRegistration) {
     && generation(nextGeneration) && (hash(releaseSha256) || (releaseSha256 === null && command !== 'install' && command !== 'upgrade')), 'ENROLLMENT');
   const keyId = authority.keyId;
   const version = evidence.version;
+  const history = bindLifecycleHistoryRoot(root, volumeRegistration);
   let revoked = false;
   function validate() {
     revoked ||= current() !== original;
@@ -147,7 +178,7 @@ function enrollment(current: () => LifecycleRegistration) {
     registered.validate();
     requireState(original.authority === verifier && verifier.verify === verify && verifier.keyId === keyId
       && original.evidence === evidenceReader && evidenceReader.observe === observe && evidenceReader.version === version, 'ENROLLMENT');
-    checkRoot(root);
+    history.validate();
   }
   function bind(input: LifecycleRequest): Binding {
     const request = checkedRequest(input);
@@ -209,7 +240,7 @@ function enrollment(current: () => LifecycleRegistration) {
     }
     return { status, claim, reservation, terminal, confirm };
   }
-  return { bind, inspect, validate, path, proof, verify: verify.bind(verifier),
+  return { bind, inspect, validate, checkDirectory: history.checkDirectory, path, proof, verify: verify.bind(verifier),
     async read(request: LifecycleRequest) {
       const observed = await inspect(bind(request));
       observed.confirm();
@@ -256,8 +287,7 @@ export function createLifecycleJournal(current: () => LifecycleRegistration, sig
     const temporary = join(binding.root.path, `.lifecycle-${randomUUID()}`);
     const dir = openSync(binding.root.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      const rootStat = fstatSync(dir);
-      requireState(rootStat.dev === binding.root.device && rootStat.ino === binding.root.inode, 'ROOT');
+      journal.checkDirectory(fstatSync(dir, { bigint: true }));
       const fd = openSync(temporary, 'wx', 0o600);
       try {
         writeFileSync(fd, encoded);

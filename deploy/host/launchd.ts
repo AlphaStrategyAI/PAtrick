@@ -5,7 +5,8 @@ import {
 import { isAbsolute, join, parse, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bindRegistration } from '../lib/doctor.mjs';
-import type { LifecycleEvidenceSubject, LifecycleRegistration } from '../runtime/lifecycle-journal.js';
+import { matchesInstalledDevice, type InstalledVolume } from '../lib/installed-volume.mjs';
+import { bindLifecycleHistoryRoot, type LifecycleEvidenceSubject, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 
 export const launchdStopOrder = Object.freeze([
@@ -40,23 +41,24 @@ export function validLaunchJobs(jobs: readonly LaunchJob[]) {
       Number.isSafeInteger(job.inode) && job.inode > 0 && typeof job.sha256 === 'string' && /^[a-f0-9]{64}$/.test(job.sha256));
 }
 
-function owned(info: Stats, binding: FileIdentity) {
-  return info.dev === binding.device && info.ino === binding.inode &&
+function owned(info: Stats, binding: FileIdentity, volume?: InstalledVolume) {
+  const device = volume ? matchesInstalledDevice(BigInt(info.dev), String(binding.device), volume) : info.dev === binding.device;
+  return device && info.ino === binding.inode &&
     (info.uid === process.geteuid?.() || info.uid === 0) && (info.mode & 0o022) === 0;
 }
 
-function checkedDirectory(directory: LaunchDirectory) {
+function checkedDirectory(directory: LaunchDirectory, volume?: InstalledVolume) {
   const { path } = directory;
   requireLaunchd(isAbsolute(path) && resolve(path) === path && parse(path).root !== path && realpathSync.native(path) === path);
   const info = lstatSync(path);
-  requireLaunchd(info.isDirectory() && owned(info, directory));
+  requireLaunchd(info.isDirectory() && owned(info, directory, volume));
 }
 
-export function openLaunchDirectory(directory: LaunchDirectory) {
-  checkedDirectory(directory);
+export function openLaunchDirectory(directory: LaunchDirectory, volume?: InstalledVolume) {
+  checkedDirectory(directory, volume);
   const fd = openSync(directory.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
-    requireLaunchd(owned(fstatSync(fd), directory));
+    requireLaunchd(owned(fstatSync(fd), directory, volume));
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -75,25 +77,25 @@ function readBounded(fd: number, length: number) {
   return bytes.subarray(0, size);
 }
 
-export function checkedLaunchJob(directory: LaunchDirectory, job: LaunchJob) {
-  checkedDirectory(directory);
+export function checkedLaunchJob(directory: LaunchDirectory, job: LaunchJob, volume?: InstalledVolume) {
+  checkedDirectory(directory, volume);
   requireLaunchd(labels.has(job.label));
   const path = join(directory.path, job.label + '.plist');
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    requireLaunchd(info.isFile() && info.nlink === 1 && owned(info, job) &&
+    requireLaunchd(info.isFile() && info.nlink === 1 && owned(info, job, volume) &&
       info.size > 0 && info.size <= maxPlistBytes);
     const bytes = readBounded(fd, info.size);
     const named = lstatSync(path);
     requireLaunchd(bytes.length === info.size && digest(bytes) === job.sha256 &&
-      named.isFile() && owned(named, job) && named.nlink === 1 && named.size === info.size &&
+      named.isFile() && owned(named, job, volume) && named.nlink === 1 && named.size === info.size &&
       named.mtimeMs === info.mtimeMs && named.ctimeMs === info.ctimeMs);
     return path;
   } finally { closeSync(fd); }
 }
 
-export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void, errorCode: string) {
+export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void, errorCode: string, volume?: InstalledVolume) {
   const jobs = new Map(target.jobs.map(job => [job.label, job]));
   function requireJob(condition: unknown): asserts condition {
     if (!condition) throw new Error(errorCode);
@@ -104,7 +106,7 @@ export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void
       target.launchDaemons.path === systemLaunchDaemons);
     const job = jobs.get(label);
     requireJob(job && labels.has(label));
-    const args = action === 'bootstrap' ? ['system', checkedLaunchJob(target.launchDaemons, job)]
+    const args = action === 'bootstrap' ? ['system', checkedLaunchJob(target.launchDaemons, job, volume)]
       : [`system/${label}`];
     const output = spawnSync('/bin/launchctl', [action, ...args], {
       encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: action === 'bootout' ? 65_000 : 15_000, maxBuffer: 64 * 1024,
@@ -189,15 +191,20 @@ type EvidenceCommand = 'start' | 'stop' | 'uninstall';
 const evidenceVersions = { start: 'launchd-start-v1', stop: 'launchd-stop-v1', uninstall: 'uninstall-removal-v1' };
 export const launchdEvidenceId = (command: EvidenceCommand, operationId: string) => `${command}-${digest(operationId)}`;
 
-export function createLaunchdLifecycleEvidence(root: LaunchDirectory, command: EvidenceCommand) {
-  const binding = bindRegistration(() => root);
-  const directory = binding.value;
+export function createLaunchdLifecycleEvidence(root: LaunchDirectory, command: EvidenceCommand, volume?: LifecycleRegistration['volume']) {
+  const registration = { root, volume };
+  const binding = bindRegistration(() => registration);
+  const directory = binding.value.root;
+  const history = bindLifecycleHistoryRoot(directory, binding.value.volume);
   const version = evidenceVersions[command];
   function openDirectory() {
     binding.validate();
-    const fd = openLaunchDirectory(directory);
+    history.validate();
+    const fd = openSync(directory.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
-      requireLaunchd((fstatSync(fd).mode & 0o077) === 0);
+      const info = fstatSync(fd, { bigint: true });
+      history.checkDirectory(info);
+      requireLaunchd((info.mode & 0o077n) === 0n);
       return fd;
     } catch (error) {
       closeSync(fd);
@@ -236,7 +243,7 @@ export function createLaunchdLifecycleEvidence(root: LaunchDirectory, command: E
           const after = lstatSync(path);
           requireLaunchd(expected.equals(bytes) && after.isFile() && after.dev === before.dev &&
             after.ino === before.ino && after.ctimeMs === before.ctimeMs);
-          checkedDirectory(directory);
+          history.validate();
           return { evidenceId: id, claimSha256: subject.claimSha256, evidenceSha256: digest(bytes) };
         } finally { closeSync(fd); }
       } finally { closeSync(dir); }

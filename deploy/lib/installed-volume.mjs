@@ -16,8 +16,12 @@ function requireIdentity(value) {
 
 export function matchesInstalledNode(info, node, volume) {
   return Boolean(node && String(info.ino) === node.inode && String(info.birthtimeNs) === node.birthtimeNs &&
-    (volume === undefined ? String(info.dev) === node.device :
-      admittedVolumes.has(volume) && node.device === volume.enrolledDevice && info.dev === volume.liveDevice));
+    matchesInstalledDevice(info.dev, node.device, volume));
+}
+
+export function matchesInstalledDevice(device, enrolledDevice, volume) {
+  return volume === undefined ? String(device) === enrolledDevice :
+    admittedVolumes.has(volume) && enrolledDevice === volume.enrolledDevice && device === volume.liveDevice;
 }
 
 function verifyController(path, digest, owner) {

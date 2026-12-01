@@ -1,13 +1,16 @@
-import { fork, spawnSync } from 'node:child_process';
+import { execFileSync, fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { buildSync } from 'esbuild';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
-import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync,
+  rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
-import { createLifecycleJournal, createLifecycleJournalReader, type LifecycleEvidenceSubject,
+import { checkedLaunchJob } from '../../deploy/host/launchd.js';
+import { bindLifecycleHistoryRoot, createLifecycleJournal, createLifecycleJournalReader, type LifecycleEvidenceSubject,
   type LifecycleRegistration, type LifecycleRequest } from '../../deploy/runtime/lifecycle-journal.js';
 
 const syncBoundary = vi.hoisted(() => ({ after: undefined as ((fd: number) => void) | undefined }));
@@ -22,10 +25,10 @@ vi.mock('node:fs', async (importOriginal) => {
 const clean: string[] = [];
 afterEach(() => { for (const path of clean.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
-function fixture() {
+function fixture(journalDirectory = 'journal') {
   const base = mkdtempSync(join(realpathSync(tmpdir()), 't23-lifecycle-'));
   clean.push(base);
-  const path = join(base, 'journal');
+  const path = join(base, journalDirectory);
   mkdirSync(path, { mode: 0o700 });
   const stat = statSync(path);
   const keys = generateKeyPairSync('ed25519');
@@ -93,6 +96,50 @@ async function owned(f: ReturnType<typeof fixture>) {
   if (claim.status !== 'claimed') throw new Error('missing fixture claim');
   return { journal, claim };
 }
+
+test.skipIf(process.platform !== 'darwin')('reads and completes the original lifecycle claim after APFS renumbering', async () => {
+  const f = fixture('history');
+  const controllerPath = join(f.base, 'controller');
+  const source = fileURLToPath(new URL('../../deploy/host-controller/main.cc', import.meta.url));
+  execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+    '-O2', source, '-o', controllerPath], { cwd: f.base, timeout: 30_000 });
+  const fd = openSync(f.base, 'r');
+  let apfsUuid;
+  try {
+    apfsUuid = execFileSync(controllerPath, ['read-volume-uuid'], {
+      stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8', timeout: 5000, env: {},
+    }).trim();
+  } finally { closeSync(fd); }
+  const oldDevice = f.registration.root.device + 1;
+  f.registration.root = { ...f.registration.root, device: oldDevice };
+  const pin = (path: string) => {
+    const node = statSync(path, { bigint: true });
+    return { device: String(oldDevice), inode: String(node.ino), birthtimeNs: String(node.birthtimeNs) };
+  };
+  f.registration.volume = {
+    installationRoot: f.base, installationNode: pin(f.base), historyNode: pin(f.registration.root.path),
+    registration: { apfsUuid, controllerPath, controllerSha256: digest(readFileSync(controllerPath)) },
+  };
+  const { journal, claim } = await owned(f);
+  const savedClaim = readFileSync(recordPath(f, 'claim'));
+  expect(JSON.parse(savedClaim.toString()).payload.binding.root).toEqual(f.registration.root);
+  f.recordEvidence(claim.subject, 'receipt');
+  const completed = await journal.markCompleted(claim.token, 'receipt');
+  expect(await f.reader().read(f.request)).toEqual(completed);
+  expect(readFileSync(recordPath(f, 'claim'))).toEqual(savedClaim);
+
+  const label = 'com.patrick.service';
+  const plist = join(f.base, `${label}.plist`);
+  const plistBytes = 'registered plist';
+  writeFileSync(plist, plistBytes, { mode: 0o600 });
+  const directory = { path: f.base, device: oldDevice, inode: statSync(f.base).ino };
+  const job = { label, device: oldDevice, inode: statSync(plist).ino, sha256: digest(plistBytes) };
+  const { volume } = bindLifecycleHistoryRoot(f.registration.root, f.registration.volume);
+  expect(checkedLaunchJob(directory, job, volume)).toBe(plist);
+  renameSync(plist, `${plist}.previous`);
+  writeFileSync(plist, plistBytes, { mode: 0o600 });
+  expect(() => checkedLaunchJob(directory, job, volume)).toThrow('LAUNCHD_ADMISSION_FAILED');
+});
 
 test.each(['installationId', 'accountId', 'scopeId', 'deviceId', 'domains', 'configRevision', 'targetId', 'command',
   'expectedGeneration', 'nextGeneration', 'planSha256', 'releaseSha256', 'evidenceVersion'] as const)(

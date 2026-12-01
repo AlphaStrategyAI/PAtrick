@@ -12,13 +12,14 @@ import { autoloopHubDatabase, autoloopHubDirectory, flatAutoloopHubDatabase, leg
   type GenerationNode, type InstalledGeneration } from './lifecycle-generation.js';
 import { projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
 import { renderDeploymentTemplates, deploymentPaths, type DeploymentRegistration } from '../lib/deployment-templates.mjs';
+import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import {
   createInstalledRootOwner, deriveRuntimeStaging, leased, verifyEmittedRuntimeCandidate, stageVerifiedEmittedRuntime, publishStagedDeployment, withPublishedDeployment,
   type AdmittedDeployment, type ExclusiveRuntimeStaging, type RuntimeLease, type EmittedReleaseExpectation, type EmittedReleaseTrustPolicy,
 } from '../lib/emitted-release.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS, sha256 } from '../lib/release.mjs';
 import { autoloopKernelSha256, loadAutoloopKernel } from './autoloop-kernel.js';
-import { createLifecycleJournal, createLifecycleJournalReader, lifecycleRecordName,
+import { createLifecycleJournal, createLifecycleJournalReader, installedLifecycleVolume, lifecycleRecordName,
   type LifecycleRegistration, type LifecycleRequest, type LifecycleStatus } from './lifecycle-journal.ts';
 
 const stores = ['packages', 'releases', 'data', 'history', 'lima'] as const;
@@ -35,6 +36,7 @@ type RoleOwner = Readonly<{ uid: number; gid: number }>;
 export type InstallPreviewEnrollment = {
   installationId: string; releaseId: string; identity: HostIdentity; hostname: string; uid: number;
   root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode>;
+  volume?: InstalledVolumeEnrollment;
   owner?: ExclusiveRuntimeStaging; ownerLockNode?: GenerationNode;
   node: { path: string; sha256: string }; expected: EmittedReleaseExpectation; policy: EmittedReleaseTrustPolicy;
   targetSchema: number; reserveBytes: Record<Budget, number>;
@@ -46,6 +48,7 @@ export type InstallPreviewEnrollment = {
   session?: { bootstrapPlanSha256: string; ca: string; callerId: string; authEpoch: number; credentialRevision: string;
     readBearer(signal: AbortSignal): Promise<string> };
 };
+type AdmittedInstallEnrollment = InstallPreviewEnrollment & { volumeProof?: InstalledVolume };
 
 export const installBootstrapRequirements = Object.freeze(['schema-bootstrap', 'fixed-origin-tls', 'owner-passkey', 'authenticated-session'] as const);
 const bootstrapRequirements = installBootstrapRequirements;
@@ -71,19 +74,17 @@ function requireFact(value: unknown): asserts value {
 const digest = (value: unknown) => sha256(Buffer.from(canonicalize(value)));
 const id = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(value);
 const stat = (path: string) => lstatSync(path, { bigint: true });
-function physical(path: string, pin: GenerationNode, uid: number) {
+function physical(path: string, pin: GenerationNode, uid: number, volume?: InstalledVolume) {
   const info = stat(path);
   requireFact(path !== '/' && realpathSync.native(path) === path && info.isDirectory() &&
-    info.uid === BigInt(uid) && (info.mode & 0o022n) === 0n && info.dev.toString() === pin.device &&
-    info.ino.toString() === pin.inode && info.birthtimeNs.toString() === pin.birthtimeNs);
+    info.uid === BigInt(uid) && (info.mode & 0o022n) === 0n && matchesInstalledNode(info, pin, volume));
   accessSync(path, constants.R_OK | constants.W_OK | constants.X_OK);
 }
-function syncStore(path: string, pin: GenerationNode, uid: number) {
+function syncStore(path: string, pin: GenerationNode, uid: number, volume?: InstalledVolume) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const info = fstatSync(fd, { bigint: true });
-    requireFact(info.uid === BigInt(uid) && (info.mode & 0o022n) === 0n && String(info.dev) === pin.device &&
-      String(info.ino) === pin.inode && String(info.birthtimeNs) === pin.birthtimeNs);
+    requireFact(info.uid === BigInt(uid) && (info.mode & 0o022n) === 0n && matchesInstalledNode(info, pin, volume));
     fsyncSync(fd);
   } finally { closeSync(fd); }
 }
@@ -95,13 +96,13 @@ function exactDirectory(path: string, expected: readonly string[]) {
     requireFact(!remaining.size);
   } finally { dir.closeSync(); }
 }
-function layout(e: InstallPreviewEnrollment, root: string, empty: boolean, history: readonly string[] = []) {
+function layout(e: AdmittedInstallEnrollment, root: string, empty: boolean, history: readonly string[] = []) {
   requireFact(root === e.root && e.deployment.instanceRoot === root);
-  physical(root, e.rootNode, e.uid);
+  physical(root, e.rootNode, e.uid, e.volumeProof);
   if (empty) exactDirectory(root, stores);
   for (const name of stores) {
     const path = join(root, name);
-    physical(path, e.stores[name], e.uid);
+    physical(path, e.stores[name], e.uid, e.volumeProof);
     if (empty) exactDirectory(path, name === 'packages' ? [e.expected.packageSha256 + '.json'] : name === 'history' ? history : []);
   }
 }
@@ -253,6 +254,8 @@ export function bindInstallPreviewEnrollment(current: Registry) {
   const firstGenerationId = field(original, 'firstGenerationId', true);
   const hubOwner = copy(field(original, 'hubOwner', true));
   const serviceOwner = copy(field(original, 'serviceOwner', true));
+  const volume = copy(field(original, 'volume', true));
+  const volumeProof = bindInstalledVolume(data.root, data.rootNode, volume, data.uid);
   const ownerLockNode = copy(field(original, 'ownerLockNode', true)) as GenerationNode | undefined;
   const suppliedOwner = field(original, 'owner', true) as ExclusiveRuntimeStaging | undefined;
   requireFact((suppliedOwner === undefined) !== (ownerLockNode === undefined));
@@ -260,7 +263,7 @@ export function bindInstallPreviewEnrollment(current: Registry) {
     trackPrototype(suppliedOwner);
     requireFact(typeof field(suppliedOwner, 'withExclusiveReadRoot') === 'function');
   }
-  const owner = suppliedOwner ?? createInstalledRootOwner({ root: data.root, rootNode: data.rootNode, lockNode: ownerLockNode! });
+  const owner = suppliedOwner ?? createInstalledRootOwner({ root: data.root, rootNode: data.rootNode, lockNode: ownerLockNode! }, volumeProof);
   const session = field(original, 'session', true);
   let credential: InstallPreviewEnrollment['session'];
   if (session !== undefined) {
@@ -270,7 +273,7 @@ export function bindInstallPreviewEnrollment(current: Registry) {
     requireFact(typeof readBearer === 'function');
     credential = { ...metadata, readBearer: signal => Reflect.apply(readBearer, session, [signal]) };
   }
-  const value = { ...data, firstGenerationId, hubOwner, serviceOwner, session: credential, owner, ownerLockNode };
+  const value = { ...data, firstGenerationId, hubOwner, serviceOwner, session: credential, owner, ownerLockNode, volume, volumeProof };
   function validate() {
     requireFact(current() === original);
     for (const check of checks) check();
@@ -313,7 +316,7 @@ async function inspectInstall(current: Registry, releaseId: string, phase: 'boot
 }
 
 async function withInstallLease<T>(current: Registry, releaseId: string, reportStage: (stage: Stage) => void,
-  work: (enrollment: InstallPreviewEnrollment, lease: RuntimeLease, guard: () => void) => Promise<T>): Promise<T> {
+  work: (enrollment: AdmittedInstallEnrollment, lease: RuntimeLease, guard: () => void) => Promise<T>): Promise<T> {
   const { value: e, validate } = bindInstallPreviewEnrollment(current);
   requireFact(e && id(e.installationId) && id(releaseId) && releaseId === e.releaseId);
   projectIdentity(e.identity);
@@ -334,7 +337,7 @@ async function withInstallLease<T>(current: Registry, releaseId: string, reportS
   return result;
 }
 
-async function inspectLeasedInstall(e: InstallPreviewEnrollment, lease: RuntimeLease, guard: () => void,
+async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: RuntimeLease, guard: () => void,
   reportStage: (stage: Stage) => void, options: { empty: boolean; history?: readonly string[]; checkAvailable?: boolean;
     publication?: NonNullable<ExclusiveRuntimeStaging['publication']> }) {
   reportStage('LAYOUT');
@@ -468,7 +471,7 @@ Promise<LifecycleStatus | { status: 'approval-required' }> {
 
 async function runInstallOperation<T = never>(current: Registry, releaseId: string, operationId: string,
   action: 'execute' | 'readback' | 'prepare-generation', operation: InstallReleaseEnrollment, validateOperation: () => void,
-  prepare?: (e: InstallPreviewEnrollment, release: AdmittedDeployment, guard: () => void) => Promise<T>):
+  prepare?: (e: AdmittedInstallEnrollment, release: AdmittedDeployment, guard: () => void) => Promise<T>):
 Promise<LifecycleStatus | { status: 'approval-required' } | T> {
   const { planSha256, journalKeyId, approval, signJournal } = operation;
   requireFact(id(operationId) && id(journalKeyId) && operation.releaseId === releaseId &&
@@ -500,8 +503,10 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
         requireFact(checked.local.planSha256 === planSha256);
         return checked;
       }
+      const volume = installedLifecycleVolume(e, history);
       const registration: LifecycleRegistration = {
         root: { path: history, device: Number(e.stores.history.device), inode: Number(e.stores.history.inode) },
+        ...(volume && { volume }),
         identity: { ...projectIdentity(e.identity), installationId: e.installationId },
         plan: { command: 'install', targetId: releaseId, planSha256, expectedGeneration: null,
           nextGeneration: null, releaseSha256: e.expected.packageSha256 },
@@ -517,8 +522,8 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
             if (reconciling) {
               requireFact(!lstatSync(destination, { throwIfNoEntry: false }));
               exactDirectory(releasesRoot, [receipt.packageSha256]);
-              syncStore(releasesRoot, e.stores.releases, e.uid);
-              syncStore(history, e.stores.history, e.uid);
+              syncStore(releasesRoot, e.stores.releases, e.uid, e.volumeProof);
+              syncStore(history, e.stores.history, e.uid, e.volumeProof);
             }
             return { evidenceId, claimSha256: subject.claimSha256,
               evidenceSha256: digest({ subject, packageSha256: receipt.packageSha256, manifestSha256: receipt.manifestSha256,
@@ -611,12 +616,12 @@ function verifyRoleOwners(enrollment: InstallPreviewEnrollment) {
 }
 
 function initialNode(path: string, uid: number, directory: boolean, gid?: number,
-  mode = directory ? 0o700n : 0o600n): GenerationNode {
+  mode = directory ? 0o700n : 0o600n, volume?: InstalledVolume): GenerationNode {
   const info = stat(path);
   requireFact(realpathSync.native(path) === path && info.uid === BigInt(uid) &&
     (gid === undefined || info.gid === BigInt(gid)) && (info.mode & 0o7777n) === mode &&
-    (directory ? info.isDirectory() : info.isFile() && info.nlink === 1n));
-  return { device: String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs) };
+    (directory ? info.isDirectory() : info.isFile() && info.nlink === 1n) && (!volume || info.dev === volume.liveDevice));
+  return { device: volume?.enrolledDevice ?? String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs) };
 }
 
 function configureInitialDatabases(root: string, migrationsDir: string, initializeHub: (database: DatabaseSync) => void) {
@@ -661,7 +666,7 @@ function verifyInitialSchemas(root: string, migrationsDir: string, uid: number) 
 }
 
 async function observeGenerationFiles(root: string, uid: number, existing: boolean, guard: () => void,
-  hubOwner?: RoleOwner, serviceOwner?: RoleOwner) {
+  hubOwner?: RoleOwner, serviceOwner?: RoleOwner, volume?: InstalledVolume) {
   const roles = {} as InstalledGeneration['roles'];
   const databaseSha256: Record<string, string> = {};
   const hubPath = join(root, autoloopHubDirectory);
@@ -676,27 +681,27 @@ async function observeGenerationFiles(root: string, uid: number, existing: boole
   exactDirectory(root, [...(serviceOwner ? [serviceDataDirectory] : firstServiceEntries),
     nested ? autoloopHubDirectory : hubDatabase, ...(existing ? [generationReceiptName] : [])]);
   if (serviceOwner) {
-    roles.service = initialNode(servicePath, serviceOwner.uid, true, serviceOwner.gid);
+    roles.service = initialNode(servicePath, serviceOwner.uid, true, serviceOwner.gid, undefined, volume);
     exactDirectory(servicePath, firstServiceEntries);
-    syncStore(servicePath, roles.service, serviceOwner.uid);
+    syncStore(servicePath, roles.service, serviceOwner.uid, volume);
   }
   if (nested) {
-    roles[autoloopHubDirectory] = initialNode(hubPath, hubOwner?.uid ?? uid, true, hubOwner?.gid);
+    roles[autoloopHubDirectory] = initialNode(hubPath, hubOwner?.uid ?? uid, true, hubOwner?.gid, undefined, volume);
     exactDirectory(hubPath, [flatAutoloopHubDatabase]);
-    syncStore(hubPath, roles[autoloopHubDirectory], hubOwner?.uid ?? uid);
+    syncStore(hubPath, roles[autoloopHubDirectory], hubOwner?.uid ?? uid, volume);
   }
   const databases = ['service.sqlite', 'answers.sqlite', hubDatabase] as const;
   for (const name of databases) {
     const path = join(name === hubDatabase ? root : servicePath, name);
     const owner = name === hubDatabase ? hubOwner : serviceOwner;
-    roles[name] = initialNode(path, owner?.uid ?? uid, false, owner?.gid);
+    roles[name] = initialNode(path, owner?.uid ?? uid, false, owner?.gid, undefined, volume);
     databaseSha256[name] = sha256(await readRegularFile(path, 64 * 1024 * 1024, { root, validate: guard }));
   }
   for (const name of firstDirectories) {
     const path = join(servicePath, name);
-    roles[name] = initialNode(path, serviceOwner?.uid ?? uid, true, serviceOwner?.gid);
+    roles[name] = initialNode(path, serviceOwner?.uid ?? uid, true, serviceOwner?.gid, undefined, volume);
     exactDirectory(path, []);
-    syncStore(path, roles[name], serviceOwner?.uid ?? uid);
+    syncStore(path, roles[name], serviceOwner?.uid ?? uid, volume);
   }
   return { roles, databaseSha256 };
 }
@@ -758,18 +763,18 @@ export async function prepareFirstInstallGeneration(current: Registry, releaseId
         }
         const traversalMode = e.serviceOwner ? 0o711 : e.hubOwner ? 0o710 : 0o700;
         const traversalEnabled = existing && (existing.mode & 0o7777) === traversalMode;
-        const dataRoot = initialNode(stage, e.uid, true, e.hubOwner?.gid, traversalEnabled ? BigInt(traversalMode) : 0o700n);
-        const { roles, databaseSha256 } = await observeGenerationFiles(stage, e.uid, !!existing, guard, e.hubOwner, e.serviceOwner);
+        const dataRoot = initialNode(stage, e.uid, true, e.hubOwner?.gid, traversalEnabled ? BigInt(traversalMode) : 0o700n, e.volumeProof);
+        const { roles, databaseSha256 } = await observeGenerationFiles(stage, e.uid, !!existing, guard, e.hubOwner, e.serviceOwner, e.volumeProof);
         const groups = new Set([e.hubOwner?.gid, e.serviceOwner?.gid].filter(group => group !== undefined));
         const releaseMode = groups.size > 1 ? 0o711n : groups.size === 1 ? 0o710n : 0o700n;
         const releaseGroup = groups.size === 1 ? groups.values().next().value : undefined;
         const generation: InstalledGeneration = { id: generationId, schema: e.targetSchema, packageSha256: release.packageSha256,
-          dataRoot, roles, releaseRoot: initialNode(release.root, e.uid, true, releaseGroup, releaseMode) };
+          dataRoot, roles, releaseRoot: initialNode(release.root, e.uid, true, releaseGroup, releaseMode, e.volumeProof) };
         const body = { format: 'patrick-first-generation-v1', operationId, planSha256: operation.planSha256, generation, databaseSha256 };
         const payload = Buffer.from(canonicalize(body));
         const receipt = join(stage, generationReceiptName);
         if (existing) {
-          initialNode(receipt, e.uid, false);
+          initialNode(receipt, e.uid, false, undefined, undefined, e.volumeProof);
           const retained = await readRegularFile(receipt, 8192, { root: stage, validate: guard });
           const { signature } = JSON.parse(retained.toString());
           requireFact(verifyInstallSignature(journalKey, payload, signature) && retained.equals(Buffer.from(canonicalize({ body, signature }))));
@@ -783,16 +788,16 @@ export async function prepareFirstInstallGeneration(current: Registry, releaseId
             fsyncSync(fd);
           } finally { closeSync(fd); }
         }
-        syncStore(stage, dataRoot, e.uid);
+        syncStore(stage, dataRoot, e.uid, e.volumeProof);
         guard();
         verifyRoleOwners(e);
         if (!existing) renameSync(stage, path);
         if (traversalMode !== 0o700 && !traversalEnabled) {
           chmodSync(path, traversalMode);
-          syncStore(path, dataRoot, e.uid);
+          syncStore(path, dataRoot, e.uid, e.volumeProof);
         }
-        syncStore(data, e.stores.data, e.uid);
-        physical(path, dataRoot, e.uid);
+        syncStore(data, e.stores.data, e.uid, e.volumeProof);
+        physical(path, dataRoot, e.uid, e.volumeProof);
         return generation;
       });
     requireFact('id' in prepared);

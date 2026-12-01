@@ -3,10 +3,11 @@ import { bindRegistration, projectIdentity, sameIdentity, type HostIdentity } fr
 import type { ExclusiveRuntimeStaging } from '../lib/emitted-release.mjs';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 import {
-  createLifecycleJournal, createLifecycleJournalReader, type LifecycleEvidenceSubject,
+  bindLifecycleHistoryRoot, createLifecycleJournal, createLifecycleJournalReader, installedLifecycleVolume, type LifecycleEvidenceSubject,
   type LifecycleRegistration, type LifecycleRequest,
 } from '../runtime/lifecycle-journal.js';
 import { withConfirmedGeneration, withStoppedGenerationWriters, type GenerationEnrollment } from '../runtime/lifecycle-generation.js';
+import { bindInstalledVolume, type InstalledVolume } from '../lib/installed-volume.mjs';
 import {
   checkedLaunchJob, createLaunchdLifecycleEvidence, createSystemLaunchdJobs, launchdEvidenceId, launchdStopOrder,
   openLaunchDirectory, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
@@ -30,8 +31,8 @@ function requireUninstall(condition: unknown): asserts condition {
 
 type UninstallController = NonNullable<UninstallEnrollment['controller']>;
 
-export function createUninstallRemovalEvidence(root: LifecycleRegistration['root']) {
-  const { record, evidence } = createLaunchdLifecycleEvidence(root, 'uninstall');
+export function createUninstallRemovalEvidence(root: LifecycleRegistration['root'], volume?: LifecycleRegistration['volume']) {
+  const { record, evidence } = createLaunchdLifecycleEvidence(root, 'uninstall', volume);
   return { recordRemoved: record, evidence };
 }
 
@@ -39,9 +40,10 @@ export function createDarwinUninstallEnrollment(
   enrollment: Omit<UninstallEnrollment, 'controller' | 'journal'> & { journal: Omit<LifecycleRegistration, 'evidence'> },
   generation: GenerationEnrollment, owner?: ExclusiveRuntimeStaging,
 ): UninstallEnrollment {
-  const removal = createUninstallRemovalEvidence(enrollment.journal.root);
+  const volume = enrollment.journal.volume ?? installedLifecycleVolume(generation, enrollment.journal.root.path);
+  const removal = createUninstallRemovalEvidence(enrollment.journal.root, volume);
   return {
-    ...enrollment, journal: { ...enrollment.journal, evidence: removal.evidence },
+    ...enrollment, journal: { ...enrollment.journal, ...(volume && { volume }), evidence: removal.evidence },
     controller: createDarwinUninstallController(enrollment, generation, owner, removal.recordRemoved),
   };
 }
@@ -61,7 +63,8 @@ export function createDarwinUninstallController(
       'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor'].every(label => registered.has(label)) &&
     validLaunchJobs(enrolled.jobs));
   const selected = launchdStopOrder.filter(label => registered.has(label));
-  const jobs = createSystemLaunchdJobs(enrolled, binding.validate, 'UNINSTALL_ADMISSION_FAILED');
+  const volume = bindInstalledVolume(installed.root, installed.rootNode, installed.volume, process.geteuid!());
+  const jobs = createSystemLaunchdJobs(enrolled, binding.validate, 'UNINSTALL_ADMISSION_FAILED', volume);
   function stopped(label: string) {
     return !jobs.inspect(label)?.loaded;
   }
@@ -103,11 +106,11 @@ export function uninstallPlanSha256(
   }));
 }
 
-function removeJobs(directory: LaunchdTarget['launchDaemons'], jobs: LaunchdTarget['jobs']) {
-  const fd = openLaunchDirectory(directory);
+function removeJobs(directory: LaunchdTarget['launchDaemons'], jobs: LaunchdTarget['jobs'], volume?: InstalledVolume) {
+  const fd = openLaunchDirectory(directory, volume);
   try {
-    for (const job of jobs) checkedLaunchJob(directory, job);
-    for (const job of jobs) unlinkSync(checkedLaunchJob(directory, job));
+    for (const job of jobs) checkedLaunchJob(directory, job, volume);
+    for (const job of jobs) unlinkSync(checkedLaunchJob(directory, job, volume));
     fsyncSync(fd);
   } finally { closeSync(fd); }
 }
@@ -140,15 +143,19 @@ export async function runUninstall(
     }
   }
 
+  const { volume } = bindLifecycleHistoryRoot(journal.root, journal.volume);
+  function checkJobs() {
+    for (const job of jobs) checkedLaunchJob(launchDaemons, job, volume);
+  }
   if (action === 'preview') {
-    for (const job of jobs) checkedLaunchJob(launchDaemons, job);
+    checkJobs();
     return { status: 'preview' as const, labels: jobs.map(job => job.label) };
   }
   if (!controller || !signer) return { status: 'unavailable' as const };
 
   const operations = createLifecycleJournal(current, signer);
   try {
-    for (const job of jobs) checkedLaunchJob(launchDaemons, job);
+    checkJobs();
     await operations.reserve(request);
     validate();
     const claim = await operations.claim(request);
@@ -159,7 +166,7 @@ export async function runUninstall(
     const checkEnrollment = async () => {
       await operations.readOwnedClaim(claim.token);
       validate();
-      for (const job of jobs) checkedLaunchJob(launchDaemons, job);
+      checkJobs();
     };
     try {
       await controller.withStoppedWriters(async guard => {
@@ -172,7 +179,7 @@ export async function runUninstall(
         validate();
         requireUninstall(active);
         guard?.();
-        removeJobs(launchDaemons, jobs);
+        removeJobs(launchDaemons, jobs, volume);
         await controller.recordRemoved(claim.subject, evidenceId);
         validate();
         guard?.();

@@ -1,10 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { bindRegistration, projectIdentity, sameIdentity, type HostIdentity } from '../lib/doctor.mjs';
 import type { ExclusiveRuntimeStaging } from '../lib/emitted-release.mjs';
+import type { InstalledVolume } from '../lib/installed-volume.mjs';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 import { withConfirmedGeneration, withStoppedGenerationWriters, type GenerationEnrollment } from '../runtime/lifecycle-generation.js';
 import {
-  createLifecycleJournal, createLifecycleJournalReader, type LifecycleEvidenceSubject,
+  bindLifecycleHistoryRoot, createLifecycleJournal, createLifecycleJournalReader, installedLifecycleVolume, type LifecycleEvidenceSubject,
   type LifecycleRegistration, type LifecycleRequest, type LifecycleStatus,
 } from '../runtime/lifecycle-journal.js';
 import {
@@ -54,8 +55,8 @@ function requirePlan(target: RoleTarget, command: RoleCommand, { identity, plan 
   return plan.expectedGeneration;
 }
 
-function checkInventory(target: LaunchdTarget) {
-  for (const job of target.jobs) checkedLaunchJob(target.launchDaemons, job);
+function checkInventory(target: LaunchdTarget, volume?: InstalledVolume) {
+  for (const job of target.jobs) checkedLaunchJob(target.launchDaemons, job, volume);
 }
 
 async function waitForReadiness<T>(poll: (signal: AbortSignal) => Promise<T | undefined>): Promise<T> {
@@ -91,8 +92,10 @@ export function createDarwinRoleLifecycleEnrollment(
   requireRoles(installed.serviceRole?.controllerOwned === true && installed.hubRole &&
     target.journal.identity.installationId === installed.installationId &&
     sameIdentity(target.journal.identity, installed.identity));
-  const evidence = createLaunchdLifecycleEvidence(target.journal.root, command);
-  const jobs = createSystemLaunchdJobs(target, binding.validate, 'ROLE_LIFECYCLE_ADMISSION_FAILED');
+  const volumeRegistration = target.journal.volume ?? installedLifecycleVolume(installed, target.journal.root.path);
+  const { volume } = bindLifecycleHistoryRoot(target.journal.root, volumeRegistration);
+  const evidence = createLaunchdLifecycleEvidence(target.journal.root, command, volumeRegistration);
+  const jobs = createSystemLaunchdJobs(target, binding.validate, 'ROLE_LIFECYCLE_ADMISSION_FAILED', volume);
   const enrolledLabels = new Set(target.jobs.map(job => job.label));
   const stopOrder = launchdStopOrder.filter(label => enrolledLabels.has(label));
 
@@ -125,7 +128,7 @@ export function createDarwinRoleLifecycleEnrollment(
         await withStoppedLaunchdJobs(jobs, stopOrder, {
           withCurrent,
           withWriterFences: use => withStoppedGenerationWriters(installed, use, owner),
-          async checkClaim() { await checkClaim(); checkInventory(target); },
+          async checkClaim() { await checkClaim(); checkInventory(target, volume); },
           finish: () => evidence.record(subject, evidenceId),
         }, 'ROLE_LIFECYCLE_ADMISSION_FAILED');
         return;
@@ -134,13 +137,13 @@ export function createDarwinRoleLifecycleEnrollment(
       await withCurrent(async guard => {
         await checkClaim();
         guard();
-        checkInventory(target);
+        checkInventory(target, volume);
         for (const label of order) jobs.inspect(label);
         for (const label of order) {
           await checkClaim();
           guard();
           const observed = jobs.inspect(label);
-          checkedLaunchJob(target.launchDaemons, target.jobs.find(job => job.label === label)!);
+          checkedLaunchJob(target.launchDaemons, target.jobs.find(job => job.label === label)!, volume);
           if (!observed?.loaded) {
             guard();
             jobs.load(label);
@@ -157,14 +160,15 @@ export function createDarwinRoleLifecycleEnrollment(
       await withCurrent(async guard => {
         await checkClaim();
         guard();
-        checkInventory(target);
+        checkInventory(target, volume);
         const current = runningJobs();
         requireRoles(current && canonical(current) === canonical(pids));
         await evidence.record(subject, evidenceId);
       });
     },
   };
-  return { ...registration, journal: { ...registration.journal, evidence: evidence.evidence }, controller };
+  return { ...registration, journal: { ...registration.journal, ...(volumeRegistration && { volume: volumeRegistration }),
+    evidence: evidence.evidence }, controller };
 }
 
 export async function runRoleLifecycle(enrollment: RoleLifecycleEnrollment, identity: HostIdentity,
@@ -185,7 +189,7 @@ export async function runRoleLifecycle(enrollment: RoleLifecycleEnrollment, iden
     try { return await createLifecycleJournal(current, signer).reconcileCompleted(request, evidenceId); }
     catch { return prior; }
   }
-  checkInventory(enrollment);
+  checkInventory(enrollment, bindLifecycleHistoryRoot(journal.root, journal.volume).volume);
   if (action === 'preview') return { status: 'preview' as const, labels: enrollment.jobs.map(job => job.label), generationId: expectedGeneration };
   if (!controller || !signer) return { status: 'unavailable' as const };
 

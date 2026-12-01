@@ -8,3 +8,4 @@ export function bindInstalledVolume(root: string, rootNode: NodePin, enrollment:
   ownerUid: number): InstalledVolume | undefined;
 export function matchesInstalledNode(info: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>,
   node: NodePin, volume?: InstalledVolume): boolean;
+export function matchesInstalledDevice(device: bigint, enrolledDevice: string, volume?: InstalledVolume): boolean;
