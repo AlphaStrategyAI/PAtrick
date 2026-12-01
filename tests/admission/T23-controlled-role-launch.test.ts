@@ -422,10 +422,10 @@ test.skipIf(process.platform !== 'darwin')('the controller binds a renumbered AP
   const controller = join(root, 'controller');
   execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
     '-O2', source, '-o', controller], { cwd: root, timeout: 30_000 });
-  function observe(path: string) {
+  function observe(path: string, command = 'read-volume-uuid') {
     const descriptor = openSync(path, 'r');
     try {
-      return spawnSync(controller, ['read-volume-uuid'], {
+      return spawnSync(controller, [command], {
         env: {}, stdio: ['ignore', 'pipe', 'pipe', descriptor], encoding: 'utf8', timeout: 5000,
       });
     } finally { closeSync(descriptor); }
@@ -435,6 +435,8 @@ test.skipIf(process.platform !== 'darwin')('the controller binds a renumbered AP
   expect(observed.stdout).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\n$/);
   expect(observe('/private/tmp').stdout).toBe(observed.stdout);
   expect(observe(controller)).toMatchObject({ status: 78, stdout: '' });
+  expect(observe(controller, 'read-file-volume-uuid')).toMatchObject({ status: 0, stdout: observed.stdout });
+  expect(observe(root, 'read-file-volume-uuid')).toMatchObject({ status: 78, stdout: '' });
   expect(spawnSync(controller, ['read-volume-uuid', root], { env: {} }).status).toBe(64);
 
   const info = await stat(root, { bigint: true });

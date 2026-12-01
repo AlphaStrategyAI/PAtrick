@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import { access, lstat, open, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pinVaultRoot } from '../../packages/integrations/vault/root-identity.ts';
 
 export const readerDirs = ['知识笔记', '判断案例', '标准修订', '附件'];
 export const draftDirs = ['知识笔记', '标准修订'];
@@ -13,8 +14,7 @@ export function hasServiceIdentity(serviceUid) {
 export async function checkRoot(vault) {
   const root = vault.root_path;
   if (!isAbsolute(root) || resolve(root) !== root || vault.physical_root !== root) throw new Error('VAULT_ROOT_CHANGED');
-  const info = await lstat(root);
-  if (!info.isDirectory() || await realpath(root) !== root || `${info.dev}:${info.ino}` !== vault.root_identity) {
+  if (typeof vault.root_identity !== 'string' || !pinVaultRoot(root, root, vault.root_identity)) {
     throw new Error('VAULT_ROOT_CHANGED');
   }
   const config = join(root, '.obsidian');

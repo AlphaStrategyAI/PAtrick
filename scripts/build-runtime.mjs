@@ -71,6 +71,7 @@ const hostSources = ['deploy/host/launchd.ts', 'deploy/host/registry.ts', 'deplo
 const maintenanceReadbackSource = 'deploy/runtime/maintenance-readback.ts';
 const upgradeResearchSource = 'deploy/runtime/upgrade-research.ts';
 const vaultKitResolver = 'packages/integrations/vault/kit-path.ts';
+const vaultRootIdentity = 'packages/integrations/vault/root-identity.ts';
 const designPath = 'docs/designs/设计资产/v2/';
 const sourceRoots = Object.freeze([
   'package.json',
@@ -276,7 +277,7 @@ async function captureSource(root, commit, profile) {
   const committed = sourceTree(root, commit, templatePaths);
   const allowedAdditions = [...Object.values(entries), ...recipePaths, ...hostSources, maintenanceReadbackSource, 'deploy/lib/deployment-templates.d.mts',
     'deploy/runtime/vault-init-cli.ts', 'deploy/runtime/role-launch.ts', 'deploy/runtime/service-handoff.ts', 'deploy/runtime/local-admission.ts',
-    'deploy/runtime/hub-process.ts', upgradeResearchSource, vaultKitResolver, ...templatePaths];
+    'deploy/runtime/hub-process.ts', upgradeResearchSource, vaultKitResolver, vaultRootIdentity, ...templatePaths];
   const paths = [...new Set([...committed.keys(), ...allowedAdditions])].sort();
   // The reviewed Web source imports SVGs from this single non-ASCII directory.
   // All other source paths and the emitted inventory retain the portable path allowlist.

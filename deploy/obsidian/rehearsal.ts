@@ -8,6 +8,7 @@ import { createStandardsApi } from '../../packages/domain/src/standards.js';
 import { createVaultApi } from '../../packages/integrations/vault/drafts.js';
 import { inspectVault, requireVault, type VaultRecord } from '../../packages/integrations/vault/connection.js';
 import { PROJECTION_BATCH_FILES } from '../../packages/integrations/vault/projector.js';
+import { pinVaultRoot } from '../../packages/integrations/vault/root-identity.js';
 import { createBlobStore } from '../../packages/storage/src/blob-store.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
 import { createVaultKitInstaller } from './install.mjs';
@@ -120,8 +121,10 @@ export function createRehearsal(runtime: Runtime, input: { testUser: string; tes
     const session = await paths(sessionId);
     await ownedDirectory(session.sessionPath, uid);
     const registration = await readRecord<Registration>(join(session.sessionPath, 'session.json'), uid);
-    const root = await ownedDirectory(session.vaultPath, uid);
-    if (registration.uid !== uid || registration.vault?.root_identity !== `${root.dev}:${root.ino}`) {
+    await ownedDirectory(session.vaultPath, uid);
+    const identity = registration.vault?.root_identity;
+    if (registration.uid !== uid || typeof identity !== 'string' ||
+        !pinVaultRoot(session.vaultPath, session.vaultPath, identity)) {
       throw new Error('REHEARSAL_UNSAFE_PATH');
     }
     for (const path of [session.blobPath, session.stagingPath]) await ownedDirectory(path, uid);

@@ -9,10 +9,11 @@
 登记 `patrick init` 时，宿主控制器可在 `withPublishedDeployment` 验证通过后登记 `publishedKit`。登记绑定发布目录身份、控制器 UID、资源根身份和清单摘要。预览、执行与读回检查这个登记及资源摘要，再由 Service 执行 Vault 写入。
 
 - `deploy/obsidian/doctor.mjs` 提供 `inspectObsidian(deviceId)`。默认只检查本机 hostname；如部署使用独立的设备 ID，应由受信本机配置将 ID 与本机绑定，使用 `createObsidianInspector` 绑定 `readMacObsidianState`。探针不打开应用。应用、版本、签名、安装器 SHA-256 锁、LaunchServices 默认 URI 处理器及进程状态是独立事实。
-- `createObsidianDoctor` 复用 T06 的 `loadVault`/`inspectVault`。以明确登记的 service UID、editor UID 和 capture host 调用，核对本地根身份后报告 Reader/DraftWriter/Projector 各自权限、剩余磁盘空间，及通过 `createVaultActivityReader(db)` 取得的最近来源修订和导回指针。`allowed` 是当前身份的文件权限预检；完整往返仍须实测。当前只接受服务与桌面编辑共用同一个已核验的 UNIX UID；独立账户即使声明组或 ACL，也必须先增加双身份查验，不得猜测。
+- `createObsidianDoctor` 复用 T06 的 `loadVault`/`inspectVault`。以明确登记的 service UID、editor UID 和 capture host 调用，核对本地根身份后报告 Reader/DraftWriter/Projector 各自权限、剩余磁盘空间，及通过 `createVaultActivityReader(db)` 取得的最近来源修订和导回指针。`allowed` 表示当前进程身份通过权限预检。使用独立桌面账号时，`doctor` 将桌面访问状态保留为 `unknown`。正式安装需要宿主以该桌面 UID 完成权限验证，再为本次操作登记 `editorAccessSignature`。
 - 向本人展示报告中的作用域：人工区只读，知识/标准草稿只准新建，系统区是生成视图。绑定由部署配置提供受信的 `vaultId`、`deviceId`、本机 Vault alias 和映射版本，并使用 T06 已确认的配置证明。缺少映射、版本不符、应用未准入或 URI 未登记时，`obsidianEditTarget` 仅提供隔离在 Vault 中的相对路径。URI 打开不是保存回执。
 - `createVaultKitInstaller({ deviceId, captureHost, serviceUid, editorUid, loadVault, inspectVault }).installVaultKit(vaultId)` 只接收已登记 Vault ID。设备、作用域或根身份变化时重新审阅。安装只补缺项；模板和索引样例写完并核验后才发布版本化清单。本人旧模板允许与发行 hash 不同，收据保留实际 hash 和 `preserved` 状态。只有 kit 新建并记录 inode、内容 hash 和接通范围的索引样例可被首个投影替换；本人索引，即使与样例内容相同，或本人修改过的样例产生命令冲突，原样保留。
 - 暂存使用系统临时根和 Vault 内保留的隐藏 `.patrick-staging`；两处都不是采集目录。部署期间独占这些管理目录，避免人为或同步器并发搬移。中断后先重跑，不能拿现有 Vault 目录整体覆盖或清除。若已写入种子索引但缺少来源证明，安装返回 `KIT_INDEX_PROOF_REPAIR_REQUIRED` 并保留原件，交由本人核查；不能按样例内容猜测来源。若投影索引已发布但 SQLite 尚无指针，只在当前接通范围、待处理意图、索引文件身份与整个批次字节都匹配时补记原指针。由管理员在确认服务和安装进程都停止后，离线复查并清理对应的废弃暂存文件。
+- 经已登记并校验摘要的宿主控制器新建 APFS Vault 时，使用卷 UUID、inode 和纳秒创建时间。新索引种子与待发布投影用同卷文件的持久身份。重启后出现旧 Vault `degraded` 时，保留其历史记录与原稿，由宿主复核原登记和当前目录。已有 `dev:ino` 证明仍要求原设备号；当前版本缺少跨设备号自动迁移。启用新格式需要配套控制器，证据以登记 Mac 上的正式重启读回为准。
 
 ## 首次安装及设备验收
 
@@ -100,7 +101,7 @@ GUI 保存由 CUA 执行并从原生无障碍树读回，没有伪造人工确�
 
 在获准的 Apple M1 MacBook Pro（macOS 27.2.1，`26B131`）上，使用 `ac7fe49` 的运行时代码与 Node `v26.13.0`，以管理员权限执行 `tests/admission/T27-native-access.test.ts`，通过 1 项。合成 Vault 位于独立临时目录。测试中独立 Service UID 65 使用实际 Vault API 发布索引和批次，并以仅新建方式发布标准草稿。桌面 UID 501 通过 Darwin ACL 读取全部投影文件并就地编辑草稿。投影写入和删除、草稿删除、暂存目录访问与私有 SQLite 库读取均被拒绝。测试日志 SHA-256 为 `10625c99486c1ef211d99afbd035c522cc959833bb19920e010879425845171e`。
 
-本次使用桌面身份的独立进程验证文件权限。正式 `vault-init` 和 kit 安装器仍要求编辑者与 Service 共用 UID。独立 UID 下的正式 kit 安装、Obsidian 保存、补采和卸载保留仍待验收。
+本次使用桌面身份的独立进程验证文件权限。当时的 `vault-init` 和 kit 安装器要求编辑者与 Service 共用 UID。后续版本加入了独立账号审批，正式安装流程仍须在目标 Mac 上验收。
 
 在同一台目标 MacBook Pro 上，将 `PATRICK_T27_SERVICE_USER` 设为系统 `launchd` 登记的 Service 账号，以 UID 402 和桌面 UID 501 重跑权限用例，1 项通过。合成 Vault 中的投影读取、草稿编辑和越权拒绝均通过。正式 kit 安装、桌面应用保存和退出后的后台补采仍待实测。
 

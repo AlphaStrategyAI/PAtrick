@@ -9,3 +9,4 @@ export function bindInstalledVolume(root: string, rootNode: NodePin, enrollment:
 export function matchesInstalledNode(info: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>,
   node: NodePin, volume?: InstalledVolume): boolean;
 export function matchesInstalledDevice(device: bigint, enrolledDevice: string, volume?: InstalledVolume): boolean;
+export function readRegisteredApfsVolumeUuid(descriptor: number, kind: 'file' | 'directory'): string | undefined;

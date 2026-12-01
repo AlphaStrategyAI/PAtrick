@@ -5,6 +5,7 @@ import { extname, relative, resolve, sep } from 'node:path';
 import { appendDomainEvent, withImmediateTransaction, type BlobStore, type SqliteDatabase } from '@patrick/storage';
 import { recordKnowledge } from '../../domain/src/evidence.js';
 import { assertVaultWriteAllowed, requireVault, type VaultRecord } from './connection.js';
+import { pinVaultRoot } from './root-identity.js';
 
 const NOTE_DIRS = new Set(['知识笔记', '判断案例', '标准修订']);
 const ATTACHMENT_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf']);
@@ -42,18 +43,16 @@ export async function readVault(db: SqliteDatabase, blobs: BlobStore, vaultId: s
   registered?.authorize();
   assertVaultWriteAllowed(db, vault);
   if (vault.status !== 'connected') throw new Error('CONFLICT');
-  let root;
+  let root: ReturnType<typeof pinVaultRoot>;
   try {
-    root = await lstat(vault.root_path);
+    root = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
   } catch (error) {
     if (OFFLINE_CODES.has(errorCode(error) ?? '')) return { state: 'offline', collected: 0, attachments: 0 };
     throw error;
   }
+  if (!root) throw new Error('CONFLICT');
   const assertRoot = () => {
-    const current = lstatSync(vault.root_path);
-    if (!current.isDirectory() || current.dev !== root.dev || current.ino !== root.ino ||
-        (registered && `${current.dev}:${current.ino}` !== vault.root_identity) ||
-        realpathSync(vault.root_path) !== vault.physical_root) throw new Error('CONFLICT');
+    if (!root.isCurrent()) throw new Error('CONFLICT');
   };
   if (registered) {
     registered.authorize();
@@ -113,12 +112,11 @@ export async function readVaultEdit(
 ): Promise<void> {
   const vault = requireVault(db, vaultId);
   assertVaultWriteAllowed(db, vault);
+  let pin: ReturnType<typeof pinVaultRoot> = null;
   const authorizeWrite = () => {
     authorize();
     const current = assertVaultWriteAllowed(db, vault);
-    const root = lstatSync(vault.root_path);
-    if (!root.isDirectory() || `${root.dev}:${root.ino}` !== vault.root_identity ||
-        realpathSync(vault.root_path) !== vault.physical_root) throw new Error('CONFLICT');
+    if (!pin?.isCurrent()) throw new Error('CONFLICT');
     return current;
   };
   const parts = relativePath.split('/');
@@ -129,13 +127,10 @@ export async function readVaultEdit(
   const observedSeq = db.prepare('SELECT observed_seq FROM vault_documents WHERE vault_id=? AND relative_path=?');
   const readObservedSeq = () => (observedSeq.get(vaultId, relativePath) as { observed_seq: number } | undefined)?.observed_seq;
   const previousSeq = readObservedSeq();
-  const sameRoot = async () => {
-    const root = await lstat(vault.root_path);
-    return root.isDirectory() && `${root.dev}:${root.ino}` === vault.root_identity &&
-      (await realpath(vault.root_path)).normalize('NFC') === vault.physical_root.normalize('NFC');
-  };
   try {
-    if (vault.status !== 'connected' || !await sameRoot()) throw new Error('CONFLICT');
+    if (vault.status !== 'connected') throw new Error('CONFLICT');
+    pin = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
+    if (!pin) throw new Error('CONFLICT');
     if ((await realpath(path)).normalize('NFC') !== path.normalize('NFC')) throw new Error('CONFLICT');
     authorizeWrite();
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -147,7 +142,7 @@ export async function readVaultEdit(
       const after = await file.stat();
       const live = await lstat(path);
       if (bytesRead !== before.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
-        live.dev !== after.dev || live.ino !== after.ino || live.mtimeMs !== after.mtimeMs || !await sameRoot() ||
+        live.dev !== after.dev || live.ino !== after.ino || live.mtimeMs !== after.mtimeMs || !pin.isCurrent() ||
         (await realpath(path)).normalize('NFC') !== path.normalize('NFC')) throw new Error('CONFLICT');
       authorizeWrite();
       const hash = await blobs.putBlob(bytes);

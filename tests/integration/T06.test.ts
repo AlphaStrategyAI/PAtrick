@@ -579,6 +579,7 @@ test('one physical root has one collector', async () => {
 test('offline rescan keeps documents and a later manuscript is a new revision', async () => {
   const fx = temporaryDatabase();
   const root = join(fx.dir, 'vault');
+  const offlineRoot = join(fx.dir, 'offline-vault');
   mkdirSync(join(root, '知识笔记'), { recursive: true });
   try {
     const api = apiFor(fx);
@@ -590,11 +591,11 @@ test('offline rescan keeps documents and a later manuscript is a new revision', 
       document_id: string;
       observed_seq: number;
     };
-    rmSync(root, { recursive: true });
+    renameSync(root, offlineRoot);
     const offline = await api.readVault(vaultId);
     expect(offline.state).toBe('offline');
     expect(fx.db.prepare(`SELECT tombstone FROM vault_documents WHERE document_id = ?`).get(first.document_id)).toEqual({ tombstone: 0 });
-    mkdirSync(join(root, '知识笔记'), { recursive: true });
+    renameSync(offlineRoot, root);
     writeFileSync(file, note('k-live', '较新原稿'), 'utf8');
     const online = await api.readVault(vaultId);
     expect(online.state).toBe('ready');
@@ -607,6 +608,31 @@ test('offline rescan keeps documents and a later manuscript is a new revision', 
     expect(second.observed_seq).toBe(first.observed_seq + 1);
     expect(second.content_hash).toBe(sha256(Buffer.from(note('k-live', '较新原稿'), 'utf8')));
     expect(fx.db.prepare(`SELECT COUNT(*) AS n FROM vault_revisions WHERE document_id = ?`).get(first.document_id)).toEqual({ n: 2 });
+  } finally {
+    fx.close();
+  }
+});
+
+test('a new directory at the registered Vault path cannot publish a manuscript revision', async () => {
+  const fx = temporaryDatabase();
+  const root = join(fx.dir, 'vault');
+  const notes = join(root, '知识笔记');
+  const file = join(notes, '原文.md');
+  mkdirSync(notes, { recursive: true });
+  try {
+    const api = apiFor(fx);
+    const vaultId = await connect(api, root);
+    writeFileSync(file, note('k-live', '本人原稿'), 'utf8');
+    await api.readVault(vaultId);
+    const revisions = fx.db.prepare('SELECT revision_id, content_hash FROM vault_revisions WHERE vault_id = ?');
+    const registered = revisions.all(vaultId);
+    expect(registered).toHaveLength(1);
+
+    renameSync(root, join(fx.dir, 'original-vault'));
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(file, note('k-live', '替换目录中的原稿'), 'utf8');
+    await expect(api.readVault(vaultId)).rejects.toThrow('CONFLICT');
+    expect(revisions.all(vaultId)).toEqual(registered);
   } finally {
     fx.close();
   }

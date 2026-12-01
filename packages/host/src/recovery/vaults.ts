@@ -2,6 +2,7 @@ import { constants, lstatSync, realpathSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SqliteDatabase } from '@patrick/storage';
+import { pinVaultRoot } from '../../../integrations/vault/root-identity.js';
 import { canonical, containedPath, digest } from './files.js';
 import type { RecoveryDatabaseQuery, RecoveryScope, RecoveryVault } from './types.js';
 
@@ -10,23 +11,26 @@ type VaultRow = {
   physical_root: string; root_path: string; root_identity: string; scope_hash: string;
 };
 
-export type BoundVaultRoot = Readonly<{ root: string; canonicalRoot: string; rootIdentity: string }>;
+export type BoundVaultRoot = Readonly<{
+  root: string; canonicalRoot: string; pin: NonNullable<ReturnType<typeof pinVaultRoot>>;
+}>;
 
 export function bindVaultRoot(root: string, vault: Pick<RecoveryVault, 'canonicalRoot' | 'rootIdentity'>): BoundVaultRoot {
   if (!vault.canonicalRoot) throw new Error('RECOVERY_VAULT_PHYSICAL_IDENTITY_MISMATCH');
-  const binding = Object.freeze({ root, canonicalRoot: vault.canonicalRoot, rootIdentity: vault.rootIdentity });
-  assertVaultRoot(binding);
-  return binding;
+  try {
+    const pin = pinVaultRoot(root, vault.canonicalRoot, vault.rootIdentity);
+    if (!pin || !pin.matches(lstatSync(vault.canonicalRoot, { bigint: true }))) throw new Error('root replaced');
+    return Object.freeze({ root, canonicalRoot: vault.canonicalRoot, pin });
+  } catch {
+    throw new Error('RECOVERY_VAULT_PHYSICAL_IDENTITY_MISMATCH');
+  }
 }
 
 /** Reobserve the physical directory, not just its submitted path or Vault ID. */
 export function assertVaultRoot(binding: BoundVaultRoot): void {
   try {
-    if (realpathSync(binding.root) !== binding.canonicalRoot) throw new Error('root moved');
-    for (const path of [binding.root, binding.canonicalRoot]) {
-      const info = lstatSync(path);
-      if (!info.isDirectory() || `${info.dev}:${info.ino}` !== binding.rootIdentity) throw new Error('root replaced');
-    }
+    const { pin } = binding;
+    if (!pin.isCurrent() || !pin.matches(lstatSync(binding.canonicalRoot, { bigint: true }))) throw new Error('root replaced');
   } catch {
     throw new Error('RECOVERY_VAULT_PHYSICAL_IDENTITY_MISMATCH');
   }

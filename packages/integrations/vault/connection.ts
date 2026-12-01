@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { access, realpath, stat } from 'node:fs/promises';
-import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
+import { accessSync, constants } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { canonicalPayload, vaultConnectionSchema, type Json } from '@patrick/contracts';
 import { appendDomainEvent, assertRecoveryWriteAllowed, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
+import { pinVaultRoot } from './root-identity.js';
 
 export type VaultConnection = {
   status: 'not_connected' | 'checking' | 'needs_install' | 'needs_permission' | 'awaiting_confirmation' | 'connected' | 'degraded';
@@ -49,9 +50,8 @@ export async function connectVault(db: SqliteDatabase, input: {
 }): Promise<void> {
   assertRecoveryWriteAllowed(db, input.domain);
   const physicalRoot = await realpath(input.root);
-  const info = await stat(physicalRoot);
-  if (!info.isDirectory()) throw new Error('UNPROCESSABLE');
-  const identity = `${info.dev}:${info.ino}`;
+  const root = pinVaultRoot(physicalRoot, physicalRoot);
+  if (!root) throw new Error('UNPROCESSABLE');
   const scopeHash = createHash('sha256').update(canonicalPayload({
     domain: input.domain,
     paths: ['知识笔记', '判断案例', '标准修订', '附件', '模板', '系统视图'],
@@ -59,6 +59,7 @@ export async function connectVault(db: SqliteDatabase, input: {
   const sourceId = `src_${input.vaultId}`;
   withImmediateTransaction(db, () => {
     assertRecoveryWriteAllowed(db, input.domain);
+    if (!root.isCurrent()) throw new Error('UNPROCESSABLE');
     if (sourceRootTaken(db, physicalRoot) || vaultRootTaken(db, physicalRoot)) throw new Error('VAULT_ROOT_TAKEN');
     db.prepare(`INSERT INTO vaults (
       vault_id, source_id, account_id, data_domain, capture_host, root_path, isolation_root, root_identity,
@@ -71,7 +72,7 @@ export async function connectVault(db: SqliteDatabase, input: {
       input.captureHost,
       physicalRoot,
       join(dirname(input.root), 'isolation'),
-      identity,
+      root.identity,
       physicalRoot,
       scopeHash,
       input.now,
@@ -102,19 +103,21 @@ export class VaultConfirmationBlocked extends Error {
   }
 }
 
-export async function probeVaultConfirmation(vault: VaultRecord): Promise<boolean> {
-  if (vault.status !== 'awaiting_confirmation') return false;
+async function pinVaultConfirmation(vault: VaultRecord) {
+  if (vault.status !== 'awaiting_confirmation' || vault.root_path !== vault.physical_root) return null;
   try {
-    const absolute = await realpath(vault.root_path);
-    if (absolute !== vault.root_path || absolute !== vault.physical_root) return false;
-    const info = await stat(absolute);
-    if (!info.isDirectory() || `${info.dev}:${info.ino}` !== vault.root_identity) return false;
-    await access(absolute, constants.R_OK | constants.W_OK);
-    return true;
+    const root = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
+    if (!root) return null;
+    await access(vault.root_path, constants.R_OK | constants.W_OK);
+    return root.isCurrent() ? root : null;
   } catch (error) {
-    if (knownRootFailure(error)) return false;
+    if (knownRootFailure(error)) return null;
     throw error;
   }
+}
+
+export async function probeVaultConfirmation(vault: VaultRecord): Promise<boolean> {
+  return Boolean(await pinVaultConfirmation(vault));
 }
 
 export async function confirmVault(
@@ -126,18 +129,15 @@ export async function confirmVault(
   const mapping = db.prepare('SELECT mapping_revision FROM vault_clients WHERE device_id=? AND vault_id=?');
   const currentMapping = mapping.get(deviceId, vaultId) as { mapping_revision: number } | undefined;
   if (!currentMapping || vault.status !== 'awaiting_confirmation') throw new VaultConfirmationBlocked('binding_changed');
-  if (!await probeVaultConfirmation(vault)) throw new VaultConfirmationBlocked('root_unavailable');
+  const root = await pinVaultConfirmation(vault);
+  if (!root) throw new VaultConfirmationBlocked('root_unavailable');
   withImmediateTransaction(db, () => {
     const stamped = options?.beforeWrite() ?? now;
     const current = mapping.get(deviceId, vaultId) as { mapping_revision: number } | undefined;
     if (current?.mapping_revision !== currentMapping.mapping_revision) throw new VaultConfirmationBlocked('binding_changed');
-    // The asynchronous observation may be obsolete. Recheck the canonical on-disk identity and permissions immediately before CAS.
     try {
-      const absolute = realpathSync(vault.root_path);
-      const info = lstatSync(vault.root_path);
-      if (absolute !== vault.root_path || absolute !== vault.physical_root || !info.isDirectory() ||
-          `${info.dev}:${info.ino}` !== vault.root_identity) throw new VaultConfirmationBlocked('root_unavailable');
-      accessSync(absolute, constants.R_OK | constants.W_OK);
+      accessSync(vault.root_path, constants.R_OK | constants.W_OK);
+      if (!root.isCurrent()) throw new VaultConfirmationBlocked('root_unavailable');
     } catch (error) {
       if (knownRootFailure(error)) throw new VaultConfirmationBlocked('root_unavailable');
       throw error;
@@ -164,14 +164,21 @@ export async function confirmVault(
 }
 
 function knownRootFailure(error: unknown): boolean {
-  return ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(errorCode(error) ?? '');
+  return ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(errorCode(error) ?? '') ||
+    (error instanceof Error && error.message === 'INSTALLED_VOLUME_IDENTITY_INVALID');
 }
 
 export async function inspectVault(db: SqliteDatabase, deviceId: string, vaultId: string): Promise<VaultConnection> {
   const vault = requireVault(db, vaultId);
-  const live = await statDirectory(vault.root_path);
-  const identity = live ? `${live.dev}:${live.ino}` : null;
-  const same = identity === vault.root_identity;
+  let live = false;
+  let same = false;
+  try {
+    live = (await stat(vault.root_path)).isDirectory();
+    same = live && vault.root_path === vault.physical_root &&
+      Boolean(pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity));
+  } catch (error) {
+    if (!knownRootFailure(error)) throw error;
+  }
   let status = vault.status;
   let collection: VaultConnection['collection_status'] = 'unknown';
   if (!live) {
@@ -243,16 +250,6 @@ function isPathPrefix(parent: string, child: string): boolean {
   return child.startsWith(prefix);
 }
 
-async function statDirectory(path: string): Promise<{ dev: number; ino: number } | undefined> {
-  try {
-    const info = await stat(path);
-    if (!info.isDirectory()) return undefined;
-    return { dev: info.dev, ino: info.ino };
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return undefined;
-    throw error;
-  }
-}
 
 function errorCode(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'code' in error) return String((error as { code: unknown }).code);

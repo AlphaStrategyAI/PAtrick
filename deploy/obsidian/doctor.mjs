@@ -107,7 +107,8 @@ export function createObsidianDoctor(options) {
       } catch (error) {
         if (['EACCES', 'EPERM'].includes(error.code)) {
           Object.assign(permissions, { reader: 'denied', draftWriter: 'denied', projector: 'denied' });
-        } else if (!['VAULT_ROOT_CHANGED', 'VAULT_UNSAFE_PATH', 'VAULT_NESTED', 'ENOENT'].includes(error.message) && error.code !== 'ENOENT') {
+        } else if (!['VAULT_ROOT_CHANGED', 'VAULT_UNSAFE_PATH', 'VAULT_NESTED', 'ENOENT',
+          'INSTALLED_VOLUME_IDENTITY_INVALID'].includes(error.message) && error.code !== 'ENOENT') {
           throw error;
         }
       }

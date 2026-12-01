@@ -13,6 +13,7 @@ import { resolveVaultKit } from './kit-path.js';
 import { readVault, readVaultEdit, type VaultReadResult } from './reader.js';
 import { projectPendingAdoption, publishAdoptionProjection, retryAdoptionProjection } from './adoption-projection.js';
 import { projectVault, type ProjectionRequest, type ProjectionResult } from './projector.js';
+import { pinVaultRoot } from './root-identity.js';
 import { editKey, obsidianFileUri } from './uri.js';
 
 export type EditIntentRequest = z.infer<typeof editIntentRequestSchema>;
@@ -250,7 +251,8 @@ async function createEdit(
   });
   if (!plan.writes || !plan.bytes) return receipt(db, editId);
   options.beforeDraftWrite?.(editId);
-  const outcome = await placeDraft(vault, plan.relativePath, plan.bytes, () => assertVaultWriteAllowed(db, vault));
+  const outcome = await placeDraft(vault.root_path, plan.relativePath, plan.bytes, bindDraftDirectories(vault),
+    () => assertVaultWriteAllowed(db, vault));
   if (outcome === 'created') options.afterDraftWrite?.(editId);
   const observed = now();
   withImmediateTransaction(db, () => {
@@ -292,18 +294,21 @@ async function reopen(db: SqliteDatabase, vault: VaultRecord, intent: IntentRow,
   if (!intent.relative_path || intent.operation === 'edit_original' || current.file.state !== 'preparing') return current;
   assertVaultWriteAllowed(db, vault);
   const destination = resolveInside(vault.root_path, intent.relative_path);
-  let observed = await readDraftProof(vault, destination);
+  const assertDirectories = bindDraftDirectories(vault);
+  let observed = await readDraftProof(destination, assertDirectories);
   if (!observed) {
     const draft = db.prepare('SELECT write_state FROM draft_intents WHERE edit_id = ?').get(intent.edit_id) as { write_state: string } | undefined;
     if (draft && draft.write_state !== 'pending') return current;
     const bytes = plannedBytes(intent);
     if (!bytes) return current;
-    const outcome = await placeDraft(vault, intent.relative_path, bytes, () => assertVaultWriteAllowed(db, vault));
+    const outcome = await placeDraft(vault.root_path, intent.relative_path, bytes, assertDirectories,
+      () => assertVaultWriteAllowed(db, vault));
     if (outcome === 'created') {
       const proof = sha256(bytes);
       const stamped = now();
       withImmediateTransaction(db, () => {
         assertVaultWriteAllowed(db, vault);
+        assertDirectories(dirname(destination));
         insertReceipt(db, {
           editId: intent.edit_id,
           revision: current.receipt_revision + 1,
@@ -325,14 +330,14 @@ async function reopen(db: SqliteDatabase, vault: VaultRecord, intent: IntentRow,
       });
       return receipt(db, intent.edit_id);
     }
-    observed = await readDraftProof(vault, destination);
+    observed = await readDraftProof(destination, assertDirectories);
     if (!observed) return current;
   }
   const { hash, sample } = observed;
   const stamped = now();
   withImmediateTransaction(db, () => {
     assertVaultWriteAllowed(db, vault);
-    assertDraftDirectories(vault, dirname(destination));
+    assertDirectories(dirname(destination));
     const live = lstatSync(destination, { throwIfNoEntry: false });
     if (!live || !sameDraftFile(sample, live)) throw new Error('CONFLICT');
     insertReceipt(db, {
@@ -570,13 +575,14 @@ function receipt(db: SqliteDatabase, editId: string): EditReceipt {
   };
 }
 
-async function placeDraft(vault: VaultRecord, relativePath: string, bytes: Buffer, authorize: () => void): Promise<'created' | 'exists'> {
-  const destination = resolveInside(vault.root_path, relativePath);
-  const stageDirectory = join(vault.root_path, '.patrick-staging');
+async function placeDraft(root: string, relativePath: string, bytes: Buffer,
+  assertDirectories: (...directories: string[]) => void, authorize: () => void): Promise<'created' | 'exists'> {
+  const destination = resolveInside(root, relativePath);
+  const stageDirectory = join(root, '.patrick-staging');
   const publishStageDirectory = join(dirname(destination), '.patrick-staging');
   const assertPlacement = () => {
     authorize();
-    assertDraftDirectories(vault, publishStageDirectory, stageDirectory);
+    assertDirectories(publishStageDirectory, stageDirectory);
   };
   assertPlacement();
   await mkdir(stageDirectory, { recursive: true });
@@ -592,26 +598,28 @@ async function placeDraft(vault: VaultRecord, relativePath: string, bytes: Buffe
     }
     return await publishCreateOnly(staged, destination, assertPlacement);
   } finally {
-    assertDraftDirectories(vault, stageDirectory);
+    assertDirectories(stageDirectory);
     await rm(staged, { force: true });
   }
 }
 
-function assertDraftDirectories(vault: VaultRecord, ...directories: string[]): void {
+function bindDraftDirectories(vault: VaultRecord) {
   const root = vault.root_path;
-  const rootInfo = lstatSync(root, { throwIfNoEntry: false });
-  if (!rootInfo?.isDirectory() || `${rootInfo.dev}:${rootInfo.ino}` !== vault.root_identity ||
-      realpathSync(root).normalize('NFC') !== vault.physical_root.normalize('NFC')) throw new Error('CONFLICT');
-  for (const directory of directories) {
-    let path = root;
-    for (const part of relative(root, directory).split(sep)) {
-      if (!part) continue;
-      path = join(path, part);
-      const info = lstatSync(path, { throwIfNoEntry: false });
-      if (!info) break;
-      if (!info.isDirectory() || realpathSync(path).normalize('NFC') !== path.normalize('NFC')) throw new Error('CONFLICT');
+  const pin = lstatSync(root, { throwIfNoEntry: false }) && pinVaultRoot(root, vault.physical_root, vault.root_identity);
+  if (!pin) throw new Error('CONFLICT');
+  return (...directories: string[]) => {
+    if (!lstatSync(root, { throwIfNoEntry: false }) || !pin.isCurrent()) throw new Error('CONFLICT');
+    for (const directory of directories) {
+      let path = root;
+      for (const part of relative(root, directory).split(sep)) {
+        if (!part) continue;
+        path = join(path, part);
+        const info = lstatSync(path, { throwIfNoEntry: false });
+        if (!info) break;
+        if (!info.isDirectory() || realpathSync(path).normalize('NFC') !== path.normalize('NFC')) throw new Error('CONFLICT');
+      }
     }
-  }
+  };
 }
 
 function resolveInside(root: string, relativePath: string): string {
@@ -667,8 +675,9 @@ function sha256(bytes: Uint8Array | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function readDraftProof(vault: VaultRecord, path: string): Promise<{ hash: string; sample: Stats } | undefined> {
-  assertDraftDirectories(vault, dirname(path));
+async function readDraftProof(path: string, assertDirectories: (...directories: string[]) => void)
+  : Promise<{ hash: string; sample: Stats } | undefined> {
+  assertDirectories(dirname(path));
   const named = lstatSync(path, { throwIfNoEntry: false });
   if (!named) return;
   if (!named.isFile() || named.size > MAX_DRAFT_READ_BYTES) throw new Error('CONFLICT');

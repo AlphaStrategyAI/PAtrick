@@ -727,7 +727,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
-| T21 已登记设备的双启动顺序与企业 DNS | 2026-11-21 在 Mac mini 实测需 `controlled_rotation`。2026-12-01 复核发现该回执含当时的跨机探针登记，且设备及客户端版本与当前 MacBook Pro 不同。[网络实测记录](../operations/network-report.md#2026-11-21-本机登记设备) | `T21/registered-device-vpn-admission` blocked，等待本次登记主机的两种启动顺序、DNS 与重连读回 |
+| T21 刷新发布时的网络证据 | 2026-12-01 在登记的 MacBook Pro 完成两种启动顺序及企业 DNS 准入，原始观察保留在本机。[网络实测记录](../operations/network-report.md#2026-12-01-实机验收) | `T21/registered-device-vpn-admission` 在发布采集时须使用同一登记主机最近一小时的两种启动顺序、DNS 与重连读回 |
 | T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
 | T23 在目标机下载并安装候选包 | `30f90f28` 的两种托管架构已下载复核，每种复验 489 个文件、SQLite 原生扩展和宿主控制器。演练签名包通过联合验签及三项错配拒绝。目标 MacBook Pro 仍安装历史 `d7f1043`，该版曾通过系统域初装及 launchd 停启，当前 Service 和 Hub 反复退出。所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json) [历史系统验收回执](../operations/evidence/t23-arm64-system-intake-d7f1043.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`30f90f28`），`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采和卸载保留待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
@@ -1682,6 +1682,7 @@ export async function installMissingTemplate(stagedPath, destination) {
 }
 ~~~
 
+- 经登记控制器的新 APFS Vault 使用卷 UUID、inode 和纳秒创建时间。确认、采集、新稿、索引和恢复读回核对同一物理根。已有 `dev:ino` 仍按原记录检查。对新身份格式执行 `npm exec -- vitest run tests/admission/T27-apfs-identity.test.ts`，并在正式验收复查整机重启后的原稿采集与导回。
 - [ ] 重跑 T27，在写入暂存文件后、发布目标名前中止安装，预期无半成品；重启只发布完整模板，已有本人文件逐字节保留。完成打开、保存、入库、候选和导回，再退出 Obsidian 核对后台。记录本机路径及权限异常和卸载保留结果。提交 `feat: install and verify Obsidian Vault editing on macOS`。
 
 ### T23 总安装器和升级
@@ -1916,6 +1917,9 @@ Accepted scope: 每笔会写入的事务用 BEGIN IMMEDIATE。只读快照保持
 History: 原 State pending、Actual answer unanswered、Accepted scope none。D2 选择 A 后被本段取代。
 
 ### R2: 见证盘丢失后能否恢复
+
+此节记录单机范围调整前的评审。2026-11-27 的范围决议取代此节的跨机见证与人工核定入口，当前验收按 §6.4 和 T22 的同机恢复步骤执行。
+
 Finding: 2, CRITICAL, confidence 8/10, docs/plans/PAtrick技术实现计划.md:520, Codex outside review, confirmed by eng review
 Plan baseline: §6.4 写“可找回日志或逐项重新核定资料”。T22 的 canActivateRecovery 只在见证闭合、撤回完整、旧写者已隔离时开放。没有核定任务、授权或测试。
 Runtime evidence: 没有恢复代码。T22 测试只覆盖有序交接和关闭。

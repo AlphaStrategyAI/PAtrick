@@ -112,7 +112,7 @@ export function createVaultKitInstaller(options) {
       const priorIntent = await readRegular(seedIntentPath, true);
       const priorProof = await readRegular(seedProofPath, true);
       if (priorIntent) {
-        const seed = await readIndexFile(seedTarget);
+        const seed = await readIndexFile(seedTarget, vault.root_identity);
         if (!priorProof && (priorIntent.toString('utf8') !== seedIntent || seed) ||
             priorProof && seed?.sha256 === seedSha256 && priorProof.toString('utf8') !== indexSeedProof(vault, seed)) {
           throw new Error('KIT_INDEX_PROOF_REPAIR_REQUIRED');
@@ -181,7 +181,7 @@ export function createVaultKitInstaller(options) {
           const sha256 = digest(readback);
           if ((result === 'created' || item.path === manifestPath) && sha256 !== item.sha256) throw new Error('KIT_TARGET_HASH_MISMATCH');
           if (item.path === INDEX_PATH && result === 'created') {
-            const identity = await readIndexFile(destination);
+            const identity = await readIndexFile(destination, vault.root_identity);
             if (!identity || identity.sha256 !== item.sha256) throw new Error('KIT_TARGET_HASH_MISMATCH');
             const proof = indexSeedProof(vault, identity);
             const proofStage = join(temporary, 'index-seed.stage');

@@ -7,6 +7,7 @@ import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 import type { RecoveryJournalRoot } from '../../packages/host/src/recovery/operations.js';
 import type { VaultConnection, VaultRecord } from '../../packages/integrations/vault/connection.js';
 import { INDEX_PATH, indexSeedMatches, readIndexFile, SEED_PROOF_PATH } from '../../packages/integrations/vault/index-proof.js';
+import { pinVaultRoot } from '../../packages/integrations/vault/root-identity.js';
 import { bindHostRegistration, bindRegistration, projectIdentity, sameIdentity, type HostIdentity, type RegisteredHost } from '../lib/doctor.mjs';
 import { leased, type ExclusiveRuntimeStaging } from '../lib/emitted-release.mjs';
 import { canonicalize, readRegularFile } from '../lib/release.mjs';
@@ -23,7 +24,7 @@ const evidenceVersion = 'vault-kit-files-v1';
 const evidenceId = 'installed-vault-kit';
 type Root = RecoveryJournalRoot;
 type Signer = Parameters<typeof createLifecycleJournal>[1];
-type Lease = { root: string; guard(): void };
+type Lease = { root: string; vaultRoot: NonNullable<ReturnType<typeof pinVaultRoot>>; guard(): void };
 type PublishedKit = Readonly<{ release: Root; controllerUid: number }>;
 export type VaultInitEnrollment = {
   installationId: string; operationId: string; identity: HostIdentity; captureHost: string; serviceUid: number; editorUid: number;
@@ -200,7 +201,7 @@ function enrollment(current: () => VaultInitEnrollment, owner: ExclusiveRuntimeS
     for (const parent of ancestors) check(dir(parent));
     for (const root of ownedRoots) rootMatches(root);
     const s = stat(vault.root_path);
-    check(s?.isDirectory() && physical(vault.root_path) && s.uid === BigInt(e.serviceUid) && (s.mode & 0o022n) === 0n && vault.root_identity === s.dev + ':' + s.ino);
+    check(s?.isDirectory() && s.uid === BigInt(e.serviceUid) && (s.mode & 0o022n) === 0n && lease.vaultRoot.isCurrent());
   }
   async function underOwner<T>(work: (lease: Lease) => Promise<T>, extra?: () => void) {
     const admission = () => { binding.validate(); ownerLease.validate(); extra?.(); };
@@ -211,7 +212,9 @@ function enrollment(current: () => VaultInitEnrollment, owner: ExclusiveRuntimeS
         guardPublished = capturePublishedKit(published, e.assets);
         guardPublished(true);
       }
-      const lease = { root: serviceLease.root, guard() { serviceLease.guard(); guardPublished?.(); } };
+      const vaultRoot = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
+      check(vaultRoot);
+      const lease = { root: serviceLease.root, vaultRoot, guard() { serviceLease.guard(); guardPublished?.(); } };
       guard(lease); const answer = await work(lease); guard(lease); return answer;
     }, true, admission);
     admission();
@@ -295,7 +298,7 @@ function enrollment(current: () => VaultInitEnrollment, owner: ExclusiveRuntimeS
     } else if (baseline.files[intentPath]) {
       // T27 requires attestation when an intent and an index already coexist.
       check(baseline.files[SEED_PROOF_PATH]);
-      const index = await readIndexFile(join(vault.root_path, INDEX_PATH));
+      const index = await readIndexFile(join(vault.root_path, INDEX_PATH), vault.root_identity);
       check(index);
       const seed = k.files.find(file => file.path === INDEX_PATH)!;
       if (index.sha256 === seed.sha256) check(await indexSeedMatches(vault.root_path, vault, index));
@@ -325,7 +328,7 @@ function enrollment(current: () => VaultInitEnrollment, owner: ExclusiveRuntimeS
         configRevision: vault.config_revision, scopeHash: vault.scope_hash, sha256: seed.sha256 }) + '\n';
       if (complete || actual.files[intentPath] || actual.files[INDEX_PATH]) check(actual.files[intentPath]?.sha256 === digest(intent));
       if (complete || actual.files[SEED_PROOF_PATH]) {
-        const index = await readIndexFile(join(vault.root_path, INDEX_PATH));
+        const index = await readIndexFile(join(vault.root_path, INDEX_PATH), vault.root_identity);
         check(index && await indexSeedMatches(vault.root_path, vault, index));
       }
     }
@@ -473,7 +476,7 @@ export function createVaultInitController(current: () => VaultInitEnrollment, ow
           await installer.install();
           await v.inspect();
           const fd = openSync(e.vault.root_path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-          try { const s = fstatSync(fd); check(e.vault.root_identity === s.dev + ':' + s.ino); fsyncSync(fd); } finally { closeSync(fd); }
+          try { check(lease.vaultRoot.matches(fstatSync(fd, { bigint: true }))); fsyncSync(fd); } finally { closeSync(fd); }
           v.guard();
           return await journal.markCompleted(claim.token, evidenceId);
         }, checkLiveRegistration);

@@ -11,6 +11,7 @@ import { INDEX_PATH, indexSeedMatches, readIndexFile } from './index-proof.js';
 import {
   type IndexSnapshot, loadPublicationProof, projectionIntentId, publicationScope, sameIndex, sha256, writePublicationProof,
 } from './projection-publication.js';
+import { pinVaultRoot } from './root-identity.js';
 
 export const PROJECTION_BATCH_FILES = [
   '知识/当前.md',
@@ -58,10 +59,12 @@ export async function projectVault(
   },
 ): Promise<ProjectionResult> {
   const vault = requireVault(db, input.vaultId);
+  let root: ReturnType<typeof pinVaultRoot> = null;
   const authorize = () => {
     options.authorize?.();
     assertVaultWriteAllowed(db, vault);
     if (vault.status !== 'connected') throw new Error('CONFLICT');
+    if (root && !root.isCurrent()) throw new Error('VAULT_ROOT_CHANGED');
   };
   authorize();
   // All views share the index. Serialize by Vault domain; the SQL row is also shared across processes.
@@ -121,7 +124,9 @@ export async function projectVault(
           WHERE data_domain=? AND view_kind=? AND projection_revision=?`).get(vault.data_domain, input.viewKind, pointer) as
           { intent_id: string } | undefined;
         const precedingBatch = pointer === null ? null : batchName(pointer, previous?.intent_id);
-        if (!manifestComplete(input.files) || !await rootMatches(vault)) return failed();
+        if (!manifestComplete(input.files)) return failed();
+        root = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
+        if (!root) return failed();
         authorize();
         const manifest = projectionManifest(input.files);
         const scope = publicationScope(vault, input, pointer, manifest, index);
@@ -136,7 +141,7 @@ export async function projectVault(
         const destination = join(vault.root_path, INDEX_PATH);
         let live: IndexSnapshot;
         try {
-          live = await readIndexFile(destination);
+          live = await readIndexFile(destination, vault.root_identity);
           authorize();
         } catch (error) {
           if (error instanceof Error && error.message === 'PROJECTION_INDEX_UNSAFE') return failed();
@@ -161,7 +166,7 @@ export async function projectVault(
           const staged = await stageIndex(vault.root_path, batch, index);
           try {
             authorize();
-            const stamped = await readIndexFile(staged);
+            const stamped = await readIndexFile(staged, vault.root_identity);
             authorize();
             if (!stamped || stamped.sha256 !== scope.indexSha256) throw new Error('PROJECTION_INDEX_STAGE_INVALID');
             const proof = writePublicationProof(scope, live, stamped);
@@ -179,7 +184,7 @@ export async function projectVault(
             if (precedingBatch) await preserveBatch(vault.root_path, vault.isolation_root, vault.vault_id, precedingBatch, authorize);
             authorize();
             if (input.adoptionRender) assertBoundRender(db, input);
-            await publishIndex(destination, staged, live, () => {
+            await publishIndex(destination, staged, live, vault.root_identity, () => {
               authorize();
               if (input.adoptionRender) assertBoundRender(db, input);
             });
@@ -188,8 +193,8 @@ export async function projectVault(
           }
         }
         // Files are the publication receipt; a matching intention alone cannot advance the pointer.
-        if (!await exactPublishedBatch(vault.root_path, batch, input.files) || !await rootMatches(vault)) return failed();
-        const publishedIndex = await readIndexFile(destination);
+        if (!await exactPublishedBatch(vault.root_path, batch, input.files) || !root.isCurrent()) return failed();
+        const publishedIndex = await readIndexFile(destination, vault.root_identity);
         const moved = withImmediateTransaction(db, () => {
           authorize();
           const actual = requireVault(db, vault.vault_id);
@@ -514,7 +519,8 @@ async function stageIndex(root: string, batch: string, body: string): Promise<st
   return staging;
 }
 
-async function publishIndex(destination: string, staging: string, replacing: IndexSnapshot, authorize: () => void): Promise<void> {
+async function publishIndex(destination: string, staging: string, replacing: IndexSnapshot, rootIdentity: string,
+  authorize: () => void): Promise<void> {
   await assertPhysicalDirectory(dirname(destination));
   await assertPhysicalDirectory(dirname(staging));
   if (!replacing) {
@@ -522,7 +528,7 @@ async function publishIndex(destination: string, staging: string, replacing: Ind
     authorize();
     await link(staging, destination);
   } else {
-    const current = await readIndexFile(destination);
+    const current = await readIndexFile(destination, rootIdentity);
     if (!sameIndex(current, replacing)) throw new Error('PROJECTION_INDEX_CONFLICT');
     authorize();
     await rename(staging, destination);
@@ -543,17 +549,6 @@ async function syncIndexPublication(destination: string): Promise<void> {
 
 function batchPath(root: string, revision: string): string {
   return join(root, '系统视图', '批次', String(revision));
-}
-
-async function rootMatches(vault: ReturnType<typeof requireVault>): Promise<boolean> {
-  try {
-    const root = await lstat(vault.root_path);
-    return root.isDirectory() && `${root.dev}:${root.ino}` === vault.root_identity &&
-      (await realpath(vault.root_path)).normalize('NFC') === vault.physical_root.normalize('NFC');
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(errorCode(error) ?? '')) return false;
-    throw error;
-  }
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -605,7 +600,7 @@ export function isProjectionIoFailure(error: unknown): boolean {
     'ENOSPC', 'ENOTDIR', 'ENOTEMPTY', 'EPERM', 'EROFS', 'ESTALE', 'EXDEV'].includes(errorCode(error) ?? '') ||
     (error instanceof Error && ['PRESERVE_INCOMPLETE', 'PROJECTION_BATCH_OCCUPIED', 'PROJECTION_INDEX_CONFLICT',
       'PROJECTION_INDEX_STAGE_INVALID', 'PROJECTION_INDEX_UNSAFE', 'PROJECTION_MANIFEST', 'PROJECTION_PATH_UNSAFE',
-      'PROJECTION_READBACK'].includes(error.message));
+      'PROJECTION_READBACK', 'VAULT_ROOT_CHANGED', 'INSTALLED_VOLUME_IDENTITY_INVALID'].includes(error.message));
 }
 
 function manifestComplete(files: Record<string, string>): boolean {

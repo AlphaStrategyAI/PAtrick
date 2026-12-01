@@ -2,25 +2,24 @@ import { createHash } from 'node:crypto';
 import { canonicalPayload, type Json } from '@patrick/contracts';
 import type { SqliteDatabase } from '@patrick/storage';
 import type { VaultRecord } from './connection.js';
-import type { readIndexFile } from './index-proof.js';
+import type { IndexBinding, readIndexFile } from './index-proof.js';
 import type { ProjectionRequest } from './projector.js';
 
 export type IndexSnapshot = Awaited<ReturnType<typeof readIndexFile>>;
-type IndexBinding = Omit<NonNullable<IndexSnapshot>, 'text'>;
 const format = 'patrick.vault-index-publication.v1';
 
 export function sha256(bytes: string | Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-function bindIndex(index: IndexSnapshot): IndexBinding | null {
-  if (!index) return null;
-  const { dev, ino, mtimeMs, sha256 } = index;
-  return { dev, ino, mtimeMs, sha256 };
+function bindIndex(index: NonNullable<IndexSnapshot>): IndexBinding {
+  const { apfsIdentity, dev, ino, mtimeMs, sha256 } = index;
+  return { ...(apfsIdentity ? { apfsIdentity } : { dev, ino }), mtimeMs, sha256 };
 }
 
 export function sameIndex(left: IndexSnapshot, right: IndexBinding | null): boolean {
-  return left && right ? left.dev === right.dev && left.ino === right.ino &&
+  return left && right ? left.apfsIdentity === right.apfsIdentity &&
+    (Boolean(left.apfsIdentity) || (left.dev === right.dev && left.ino === right.ino)) &&
     left.mtimeMs === right.mtimeMs && left.sha256 === right.sha256 : left === null && right === null;
 }
 
@@ -60,8 +59,8 @@ type Publication = { format: typeof format; scope: Scope; precedingIndex: IndexB
 
 export function writePublicationProof(scope: Scope, precedingIndex: IndexSnapshot, stagedIndex: NonNullable<IndexSnapshot>): string {
   const proof: Publication = {
-    format, scope, precedingIndex: bindIndex(precedingIndex),
-    publishedIndex: { dev: stagedIndex.dev, ino: stagedIndex.ino, mtimeMs: stagedIndex.mtimeMs, sha256: stagedIndex.sha256 },
+    format, scope, precedingIndex: precedingIndex && bindIndex(precedingIndex),
+    publishedIndex: bindIndex(stagedIndex),
   };
   return canonicalPayload(proof);
 }

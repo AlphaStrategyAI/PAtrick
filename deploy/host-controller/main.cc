@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <launch.h>
 #include <libproc.h>
+#include <mach-o/dyld.h>
 #include <sys/acl.h>
 #include <sys/attr.h>
 #include <sys/mount.h>
@@ -34,11 +35,12 @@ namespace {
 constexpr int control_fd = 3;
 
 #ifndef PATRICK_SYNTHETIC_REGISTRATION
-int read_volume_uuid() {
+int read_volume_uuid(bool regular_file) {
   struct stat node {};
   struct statfs volume {};
-  if (fstat(control_fd, &node) != 0 || !S_ISDIR(node.st_mode) ||
-      fstatfs(control_fd, &volume) != 0 || strcmp(volume.f_fstypename, "apfs")) return EX_CONFIG;
+  if (fstat(control_fd, &node) != 0 || (regular_file ? !S_ISREG(node.st_mode) : !S_ISDIR(node.st_mode)) ||
+      fstatfs(control_fd, &volume) != 0) return EX_CONFIG;
+  if (strcmp(volume.f_fstypename, "apfs")) return EX_UNAVAILABLE;
   struct attrlist request {};
   request.bitmapcount = ATTR_BIT_MAP_COUNT;
   request.volattr = ATTR_VOL_INFO | ATTR_VOL_UUID;
@@ -51,6 +53,13 @@ int read_volume_uuid() {
   char uuid[37];
   uuid_unparse_lower(attributes.uuid, uuid);
   return printf("%s\n", uuid) == sizeof(uuid) && fflush(stdout) == 0 ? EX_OK : EX_IOERR;
+}
+
+std::string apfs_controller_environment() {
+  char executable[PATH_MAX], canonical[PATH_MAX];
+  std::uint32_t size = sizeof(executable);
+  const bool resolved = _NSGetExecutablePath(executable, &size) == 0 && realpath(executable, canonical);
+  return std::string("PATRICK_APFS_CONTROLLER=") + (resolved ? canonical : "");
 }
 #endif
 
@@ -383,7 +392,8 @@ int launch_supervisor(const Supervisor& config, bool with_worker = false) {
   snprintf(encoding, sizeof(encoding), "__CF_USER_TEXT_ENCODING=0x%X:0x0:0x0", getuid());
   char listener[] = "PATRICK_SUPERVISOR_LISTENER_FD=3";
   char worker_listener[] = "PATRICK_WORKER_LISTENER_FD=4";
-  char* envp[] = {encoding, listener, with_worker ? worker_listener : nullptr, nullptr};
+  auto volume = apfs_controller_environment();
+  char* envp[] = {encoding, listener, volume.data(), with_worker ? worker_listener : nullptr, nullptr};
   execve(node.c_str(), argv, envp);
   return EX_UNAVAILABLE;
 }
@@ -432,7 +442,8 @@ int launch_registered_cli(int argc, char** caller_argv) {
   args.push_back(nullptr);
   char encoding[64];
   snprintf(encoding, sizeof(encoding), "__CF_USER_TEXT_ENCODING=0x%X:0x0:0x0", getuid());
-  char* envp[] = {encoding, nullptr};
+  auto volume = apfs_controller_environment();
+  char* envp[] = {encoding, volume.data(), nullptr};
   execve(node.c_str(), args.data(), envp);
   return EX_UNAVAILABLE;
 }
@@ -486,7 +497,8 @@ int launch_registered_role(const char* role) {
   char encoding[64];
   snprintf(encoding, sizeof(encoding), "__CF_USER_TEXT_ENCODING=0x%X:0x0:0x0", getuid());
   char control[] = "PATRICK_SUPERVISOR_FD=3";
-  char* envp[] = {encoding, controlled ? control : nullptr, nullptr};
+  auto volume = apfs_controller_environment();
+  char* envp[] = {encoding, volume.data(), controlled ? control : nullptr, nullptr};
   execve(node.c_str(), argv, envp);
   return EX_UNAVAILABLE;
 }
@@ -496,7 +508,8 @@ int launch_registered_role(const char* role) {
 
 int main(int argc, char** argv) {
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__x86_64__)) && !defined(PATRICK_SYNTHETIC_REGISTRATION)
-  if (argc == 2 && strcmp(argv[1], "read-volume-uuid") == 0) return read_volume_uuid();
+  if (argc == 2 && strcmp(argv[1], "read-volume-uuid") == 0) return read_volume_uuid(false);
+  if (argc == 2 && strcmp(argv[1], "read-file-volume-uuid") == 0) return read_volume_uuid(true);
 #endif
   const bool cli = argc >= 2 && strcmp(argv[1], "run-cli") == 0;
   if (!cli && (argc != 3 ||

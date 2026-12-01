@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { admitReadRoot, sha256 } from './release.mjs';
 
 const darwinSearchDirectory = 0x40000000 | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -9,6 +9,7 @@ const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const devicePattern = /^\d{1,32}$/;
 const stat = path => lstatSync(path, { bigint: true });
 const admittedVolumes = new WeakSet();
+let registeredController;
 
 function requireIdentity(value) {
   if (!value) throw new Error('INSTALLED_VOLUME_IDENTITY_INVALID');
@@ -61,6 +62,41 @@ function verifyController(path, digest, owner) {
   return validate;
 }
 
+function readApfsVolumeUuid(controllerPath, descriptor, kind = 'directory') {
+  const command = kind === 'file' ? 'read-file-volume-uuid' : 'read-volume-uuid';
+  const output = execFileSync(controllerPath, [command], {
+    encoding: 'utf8', timeout: 5000, maxBuffer: 128, env: {},
+    stdio: ['ignore', 'pipe', 'ignore', descriptor],
+  });
+  const uuid = output.slice(0, -1);
+  requireIdentity(output === `${uuid}\n` && uuidPattern.test(uuid));
+  return uuid;
+}
+
+export function readRegisteredApfsVolumeUuid(descriptor, kind) {
+  const path = process.env.PATRICK_APFS_CONTROLLER;
+  if (process.platform !== 'darwin' || !path || basename(path) !== 'patrick-host-controller') return undefined;
+  const digest = basename(dirname(path));
+  if (!/^[a-f0-9]{64}$/.test(digest)) return undefined;
+  try {
+    if (registeredController?.path !== path) {
+      registeredController = { path, validate: verifyController(path, digest, 0n) };
+    }
+    const { validate } = registeredController;
+    validate();
+    try {
+      return readApfsVolumeUuid(path, descriptor, kind);
+    } catch (error) {
+      if (error.status !== 69) throw error;
+      return undefined;
+    } finally {
+      validate();
+    }
+  } catch (error) {
+    throw new Error('INSTALLED_VOLUME_IDENTITY_INVALID', { cause: error });
+  }
+}
+
 export function bindInstalledVolume(root, rootNode, enrollment, ownerUid) {
   if (enrollment === undefined) return undefined;
   try {
@@ -77,12 +113,9 @@ export function bindInstalledVolume(root, rootNode, enrollment, ownerUid) {
       const validRoot = current => current.isDirectory() && current.uid === owner && (current.mode & 0o022n) === 0n &&
         current.dev === info.dev && String(current.ino) === rootNode.inode && String(current.birthtimeNs) === rootNode.birthtimeNs;
       requireIdentity(validRoot(info) && validRoot(stat(root)));
-      const output = execFileSync(controllerPath, ['read-volume-uuid'], {
-        encoding: 'utf8', timeout: 5000, maxBuffer: 128, env: {},
-        stdio: ['ignore', 'pipe', 'ignore', descriptor],
-      });
+      const volumeUuid = readApfsVolumeUuid(controllerPath, descriptor);
       validateController();
-      requireIdentity(output === `${apfsUuid}\n` && validRoot(stat(root)) && realpathSync.native(root) === root);
+      requireIdentity(volumeUuid === apfsUuid && validRoot(stat(root)) && realpathSync.native(root) === root);
       admittedVolumes.add(volume);
       return volume;
     } finally { closeSync(descriptor); }

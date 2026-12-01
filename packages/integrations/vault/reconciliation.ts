@@ -1,13 +1,13 @@
-import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalPayload, type Json } from '@patrick/contracts';
 import { recoveryWriteAllowed, withImmediateTransaction, type BlobStore, type SqliteDatabase } from '@patrick/storage';
 import { renderCommittedView } from './adoption-projection.js';
 import { assertVaultWriteAllowed, requireVault, type VaultRecord } from './connection.js';
-import { INDEX_PATH, readIndexFile } from './index-proof.js';
+import { INDEX_PATH, readIndexFile, type IndexBinding } from './index-proof.js';
 import { projectionIntentId, sameIndex, sha256 } from './projection-publication.js';
 import { projectVault, projectionManifest, type ProjectionRequest } from './projector.js';
 import { readVault } from './reader.js';
+import { pinVaultRoot } from './root-identity.js';
 
 export type VaultReconciliationScope = Readonly<{ accountId: string; domains: readonly string[]; captureHost: string }>;
 type Render = NonNullable<ProjectionRequest['reconciliationRender']>;
@@ -32,13 +32,13 @@ export async function reconcileConnectedVaults(db: SqliteDatabase, blobs: BlobSt
       signal.throwIfAborted();
       assertVaultWriteAllowed(db, vault);
     };
-    const authorizePublication = () => {
-      authorize();
-      const root = lstatSync(vault.root_path);
-      if (!root.isDirectory() || `${root.dev}:${root.ino}` !== vault.root_identity ||
-          realpathSync(vault.root_path) !== vault.physical_root) throw new Error('VAULT_ROOT_CHANGED');
-    };
     try {
+      const pin = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
+      if (!pin) throw new Error('VAULT_ROOT_CHANGED');
+      const authorizePublication = () => {
+        authorize();
+        if (!pin.isCurrent()) throw new Error('VAULT_ROOT_CHANGED');
+      };
       const replayed = await replayPendingProjection(db, blobs, vault, now, authorizePublication);
       const result = await readVault(db, blobs, vault.vault_id, now, { authorize });
       if (!replayed && result.state === 'ready') await reconcileProjection(db, blobs, vault, now, authorizePublication);
@@ -96,7 +96,7 @@ async function reconcileProjection(db: SqliteDatabase, blobs: BlobStore, vault: 
     current?.projection_revision ?? 0) as Batch[];
   for (const batch of pendingAdoption) {
     const staged = parseBatch(batch).publishedIndex;
-    if (staged && sameIndex(await readIndexFile(join(vault.root_path, INDEX_PATH)), staged)) {
+    if (staged && sameIndex(await readIndexFile(join(vault.root_path, INDEX_PATH), vault.root_identity), staged)) {
       throw new Error('VAULT_ADOPTION_PROJECTION_PENDING');
     }
   }
@@ -143,7 +143,7 @@ async function reconcileProjection(db: SqliteDatabase, blobs: BlobStore, vault: 
 }
 
 function parseBatch(row: Batch): { reconciliationRender?: Render; scope?: { reconciliationRender?: Render }; manifest?: Json;
-  publishedIndex?: Omit<NonNullable<Awaited<ReturnType<typeof readIndexFile>>>, 'text'> } {
+  publishedIndex?: IndexBinding } {
   if (sha256(row.manifest_json) !== row.manifest_hash) throw new Error('VAULT_RENDER_INVALID');
   return JSON.parse(row.manifest_json);
 }

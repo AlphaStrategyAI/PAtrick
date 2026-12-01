@@ -260,6 +260,7 @@ inline int fixture_activation(const char* key, int** descriptors, size_t* count)
       'process.stdout.write(JSON.stringify({',
       '  args: process.argv.slice(2), cwd: process.cwd(), umask: process.umask(), inherited,',
       '  options: process.env.NODE_OPTIONS ?? null, caller: process.env.PATRICK_CALLER ?? null,',
+      '  apfsController: process.env.PATRICK_APFS_CONTROLLER ?? null,',
       '}));',
       'process.exitCode = 5;',
     ].join('\n');
@@ -284,13 +285,14 @@ inline int fixture_activation(const char* key, int** descriptors, size_t* count)
     try {
       const args = ['--unsupported-fixture-option', '', '隔离 Vault #1'];
       const result = spawnSync(controller, ['run-cli', ...args], {
-        cwd: root, env: { NODE_OPTIONS: '--unsupported-fixture-option', PATRICK_CALLER: 'ignored' },
+        cwd: root, env: { NODE_OPTIONS: '--unsupported-fixture-option', PATRICK_CALLER: 'ignored',
+          PATRICK_APFS_CONTROLLER: '/untrusted/controller' },
         stdio: [descriptor, 'pipe', 'pipe', descriptor, 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', descriptor],
         encoding: 'utf8', timeout: 15_000,
       });
       expect(result.status, result.error?.message ?? result.stderr).toBe(5);
       expect(JSON.parse(result.stdout)).toEqual({
-        args, cwd: cliRoot, umask: 0o077, inherited: [], options: null, caller: null,
+        args, cwd: cliRoot, umask: 0o077, inherited: [], options: null, caller: null, apfsController: controller,
       });
     } finally { closeSync(descriptor); }
     expect((await stat(cliRoot)).mode & 0o777).toBe(0o700);
