@@ -1623,7 +1623,7 @@ export function mayRevert(owned: { operationId: string; epoch: number }, current
 ~~~
 
 - [x] 历史 Mac mini 的两种启动顺序均确认需要本机受控轮换。T21 发布采集使用单机验收回执中的登记设备 ID，两种启动顺序分别核对有效期、策略版本、环境摘要与观测项。
-- [ ] 在本次发布登记的 Mac 保存并复查 `git.lifepilot.xyz` 与 `www.google.com`，重跑 T21 的两种启动顺序、目标并发访问、企业 DNS 与重连。登记 `dual_path` 或受控轮换的实测结果，并核对登录、权限及兼容状态。[单机验收入口](../operations/network-report.md#验证与剩余准入)
+- [x] 在登记设备完成两种 VPN 启动顺序的实机验收并通过准入测试。原始观察保存在本机，发布前须按已审核的设备登记和策略重新采集一小时内的结果。[实机验收](../operations/network-report.md#2026-12-01-实机验收)
 
 ### T22 RecoverySet、一致备份与隔离恢复
 
