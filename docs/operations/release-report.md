@@ -336,6 +336,8 @@ Service 通过原生控制器交付的 fd 3 领取选定代次。监督端核对
 
 使用上述演练签名的 `arm64` 包完成隔离恢复和安装版 Vault 后台采集回归，共 24 项通过，覆盖后继代次、较新撤回、Hub 卡片索引、零外写及飞书待重授权。首次将临时根放在 `wheel` 组下，夹具写者文件的组与登记不符，写者围栏按预期拒绝。改用当前账号默认临时目录后通过。目标 Mac 的系统实例仍为 `d7f1043`，Service 和 Hub 均反复以退出码 `1` 退出。正式验收仍需读取系统日志、完成已安装实例的恢复和生命周期验证，并核对正式签名。[回执](evidence/t23-signed-darwin-30f90f28.json)
 
+提交 `bf89e52c` 的生命周期修复通过 Apple Silicon 和 Intel 候选构建。下载后每份归档独立核验 489 个文件及原生控制器。两份包用本机演练密钥签出并通过联合验签。`arm64` 归档的角色与 Vault 回归通过 37 项，使用签名包运行的恢复、代次与 Vault 回归通过 80 项。正式签名和已安装实例的验收仍待完成。[候选构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46575362396)
+
 以独立分发的 Node 26.13.0 执行 `npm run test:admission -- --maxWorkers 2`，645 项通过，108 项条件跳过。同一工具链用签名候选重跑 `test:recovery`，403 项通过。首次准入使用 Homebrew Node，复制后的二进制缺少相对路径下的 `libnode`，导致两项登记测试中止，另有三项高并发用例超时。使用可迁移的 Node 和两并发后，原失败用例均通过。
 
 升级控制器可为精确操作登记 `upgradeCutReadbacks`。`patrick upgrade --readback --release <sha256> --operation <id>` 在 Service 停止后核验未完成的签名升级认领、已签名 RecoverySet、两库和本地应答库。`readContinuousFence` 从独立控制方读回封闭证明，绑定安装实例、源代次和选择摘要、候选摘要、升级计划和认领、备份操作及围栏 epoch。控制方须记录围栏持续状态并使原 epoch 在失效后永久不可用。读回在文件核验前后检查同一认领和围栏证明。`UPGRADE_CUT_VERIFIED` 保留 `uncertain`，候选迁移、切换和启动须取得各自的完成证据。
