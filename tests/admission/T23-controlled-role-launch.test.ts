@@ -472,6 +472,70 @@ test.skipIf(process.platform !== 'darwin' || process.getuid?.() === 0).each([0, 
   },
 );
 
+test.skipIf(process.platform !== 'darwin').for([
+  { role: 'Hub', entry: 'runSupervisedHubRole' },
+  { role: 'Worker', entry: 'runSupervisedWorkerRole' },
+] as const)('the $role uses and closes its inherited socket without reopening it', async ({ role, entry }) => {
+  const bootstrap = await build({
+    stdin: { resolveDir: project, contents: `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { setImmediate } from 'node:timers/promises';
+      import { ${entry} as runRole } from './deploy/runtime/role-launch.js';
+      const openPath = fs.openSync;
+      fs.openSync = (path, ...options) => {
+        if (path === '/dev/fd/3') throw Object.assign(new Error('reopening /dev/fd/3 denied'), { code: 'EACCES' });
+        return openPath(path, ...options);
+      };
+      syncBuiltinESMExports();
+      await runRole(() => console.log('ready'));
+      await setImmediate();
+      try {
+        fs.fstatSync(3);
+        throw new Error('inherited socket still open');
+      } catch (error) {
+        if (error.code !== 'EBADF') throw error;
+      }
+    ` },
+    bundle: true, write: false, format: 'esm', platform: 'node',
+    external: ['./composition.js', './service.js', './worker.js'],
+  });
+  const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap.outputFiles[0].text], {
+    env: { PATRICK_SUPERVISOR_FD: '3' }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  const channel = child.stdio[3] as Socket;
+  channel.on('error', () => channel.destroy());
+  channel.setTimeout(3000, () => channel.destroy());
+  const exited = once(child, 'close');
+  const ready = once(child.stdout!, 'data');
+  let errors = '';
+  let requests = '';
+  child.stderr!.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+  try {
+    if (role === 'Hub') {
+      channel.allowHalfOpen = true;
+      channel.once('end', () => channel.end('STOPPED 1 hub\n'));
+      channel.resume();
+      channel.write('READY 1 hub\n');
+    } else {
+      channel.setEncoding('utf8').on('data', chunk => {
+        requests += chunk;
+        if (requests.endsWith('\n')) channel.write('{"available":true,"type":"consultation-tick-result","version":1}\n');
+      });
+    }
+    const [output] = await Promise.race([ready, exited]);
+    if (Buffer.isBuffer(output)) child.kill('SIGTERM');
+    expect(await exited, errors).toEqual([0, null]);
+    expect(output?.toString()).toBe('ready\n');
+    if (role === 'Worker') {
+      expect(JSON.parse(requests)).toEqual({ type: 'consultation-tick', version: 1 });
+    }
+  } finally {
+    channel.destroy();
+    child.kill();
+  }
+});
+
 test('proves the service listener serves the registered endpoint before admitting a role', async ({ onTestFinished }) => {
   const root = await mkdtemp('/private/tmp/patrick-svc-listener-');
   onTestFinished(() => rm(root, { recursive: true, force: true }));

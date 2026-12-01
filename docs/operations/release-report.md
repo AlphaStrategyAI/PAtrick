@@ -220,13 +220,13 @@ Darwin 候选工作流为每种架构编译生产配置的 `patrick-host-control
 
 控制器以目录搜索权限逐级打开宿主登记路径，检查 root 属主、权限及扩展 ACL，并核对调用进程的真实与有效 UID/GID。宿主登记的父目录可使用 `0711`，角色无需列出其中的内容。通过后以角色登记目录为工作目录执行对应入口，并清理继承的环境和额外文件描述符。角色入口可从自己的登记设置工作目录和专用 `HOME`。
 
-角色目录登记受保护的 `supervisor-required` 文件后，控制器在执行入口前连接同目录的 `supervisor.sock`。它校验套接字的属主和物理节点，并通过 Darwin 内核核对监听端的有效 UID。连接以 fd 3 交给角色入口，环境中的 `PATRICK_SUPERVISOR_FD=3` 由控制器设置。套接字缺失、不可用或身份核验失败时，启动返回 `EX_CONFIG`。
+角色目录登记受保护的 `supervisor-required` 文件后，控制器在执行入口前连接同目录的 `supervisor.sock`。它校验套接字的属主和物理节点，并通过 Darwin 内核核对监听端的有效 UID。连接以 fd 3 交给角色入口，环境中的 `PATRICK_SUPERVISOR_FD=3` 由控制器设置。Service、Hub 和 Worker 直接接管继承的连接并在退出时释放。Darwin 回归用例在打开 `/dev/fd/3` 会返回 `EACCES` 的条件下验证这些入口。套接字缺失、不可用或身份核验失败时，控制器返回 `EX_CONFIG`。
 
 监听端将已接受的连接作为 fd 3 传给 `patrick-host-controller check-role-peer ROLE`。命令核对调用方是登记所有者，再通过 Darwin 内核确认对端的有效 UID/GID 与对应角色的 `account` 一致。本机准入覆盖连接交接、双向身份校验和错误端点。
 
 `patrick-host-controller run-supervisor hub` 由宿主登记所有者执行。它从 `launchd` 的 `HubControl` 条目接收 Unix 流监听器，核对登记路径的套接字属主、Hub GID 和 `0660` 权限，再把 fd 3 交给受保护的 `hub-supervisor/entry.mjs`。原生准入在本机临时用户域启动真实 `launchd` 作业，从登记路径连接并读回测试响应。生产配置的监督入口和独立 UID/GID 仍须在 Mac Pro 验收。
 
-Hub 监督入口 `serveInstalledHubRole` 接受带 `allowHalfOpen` 的本机连接、已登记控制器的路径与摘要，以及代次和 Hub 登记。由监督端验签并启动持有写者锁的 Hub。角色侧 `runSupervisedHubRole` 等待就绪回执，收到停止信号时半关闭连接。监督端在 Hub 退出并释放锁后发回停止回执。角色进程被强杀时，连接断开也会触发同一排空流程。Mac Pro 上仍需登记生产监督进程、独立账号及启动材料。
+Hub 监督入口 `serveInstalledHubRole` 接受带 `allowHalfOpen` 的本机连接、已登记控制器的路径与摘要，以及代次和 Hub 登记。由监督端验签并启动持有写者锁的 Hub。角色侧 `runSupervisedHubRole` 等待就绪回执，收到停止信号时半关闭连接。监督端在 Hub 退出并释放锁后发回停止回执。角色进程被强杀时，连接断开也会触发同一排空流程。登记 Mac 上的已安装角色仍需用获准签名包验证启动与排空。
 
 宿主登记的监督入口可调用已核验发布材料中的 `runInstalledHubSupervisor`。它接管 `launchd` 交付的监听器，一次只维持一个 Hub 会话。监督进程收到 `SIGTERM` 或 `SIGINT` 后停止接收连接并等待 Hub 排空。本机的用户域作业使用签名测试部署包验证内核对端认证、Hub 健康检查、退出及写者锁释放。
 

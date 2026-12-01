@@ -491,9 +491,7 @@ export async function serveInstalledWorkerTicks(socket: Socket, shutdown: AbortS
 
 export async function runSupervisedWorkerRole(onReady?: () => void) {
   if (process.env.PATRICK_SUPERVISOR_FD !== '3' || !fstatSync(3).isSocket()) throw workerProtocolError();
-  const descriptor = openSync('/dev/fd/3', constants.O_RDWR);
-  closeSync(3);
-  const socket = new Socket({ fd: descriptor, readable: true, writable: true });
+  const socket = new Socket({ fd: 3, readable: true, writable: true });
   const channel = serviceFrame(socket);
   const stopping = new AbortController();
   function stop() {
@@ -1256,10 +1254,8 @@ export async function runSupervisedServiceRole(registration: SupervisedServiceRe
 
 export async function runSupervisedHubRole(onReady?: () => void): Promise<void> {
   const failure = new Error('INSTALLED_HUB_SUPERVISOR_PROTOCOL_INVALID');
-  if (process.env.PATRICK_SUPERVISOR_FD !== '3') throw failure;
-  const fd = openSync('/dev/fd/3', constants.O_RDWR);
-  closeSync(3);
-  const socket = new Socket({ fd, readable: true, writable: true, allowHalfOpen: true });
+  if (process.env.PATRICK_SUPERVISOR_FD !== '3' || !fstatSync(3).isSocket()) throw failure;
+  const socket = new Socket({ fd: 3, readable: true, writable: true, allowHalfOpen: true });
   let deadline = setTimeout(() => socket.destroy(failure), 120_000);
   let pending = '';
   let ready = false;
