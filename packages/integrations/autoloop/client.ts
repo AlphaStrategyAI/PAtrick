@@ -68,6 +68,8 @@ export const CONSULTATION_RULE = '咨询';
 export const RESUME_RULE = '阶段恢复';
 export const NOTIFICATION_RULE = '通知维护';
 export const NOTIFICATION_WORKER = 'patrick-notifications';
+export const WEEKLY_MAINTENANCE_RULE = '周维护';
+export const WEEKLY_MAINTENANCE_WORKER = 'patrick-weekly-maintenance';
 export const CONSULTATION_GROUP = 'consultation';
 export const CONSULTATION_WORKER = 'patrick-consultation';
 export const CONSULTATION_PARALLEL = 4;
@@ -99,7 +101,7 @@ export function deriveResumeEvent(
   };
 }
 
-export function hubRules(command: readonly string[], options: { notifications?: boolean } = {}) {
+export function hubRules(command: readonly string[], options: { notifications?: boolean; weeklyMaintenance?: boolean } = {}) {
   return {
     timezone: 'Asia/Shanghai',
     sources: { patrick: { name: 'PAtrick' } },
@@ -121,6 +123,10 @@ export function hubRules(command: readonly string[], options: { notifications?: 
       ...(options.notifications ? { notifications: {
         name: 'Notifications', worker: NOTIFICATION_WORKER, use: 'command', access: 'read' as const,
         // The dedicated service claims this rule. A generic command runner cannot deliver notifications.
+        command: ['node', '-e', 'process.exit(1)'],
+      } } : {}),
+      ...(options.weeklyMaintenance ? { 'weekly-maintenance': {
+        name: 'Weekly maintenance', worker: WEEKLY_MAINTENANCE_WORKER, use: 'command', access: 'read' as const,
         command: ['node', '-e', 'process.exit(1)'],
       } } : {}),
     },
@@ -156,9 +162,27 @@ export function hubRules(command: readonly string[], options: { notifications?: 
         name: NOTIFICATION_RULE, when: { cron: '* * * * *' }, to: 'notifications', cwd: '/tmp',
         prompt: '检查当前通知并核对原投递。', group: NOTIFICATION_WORKER, parallel: 1,
       }] : []),
+      ...(options.weeklyMaintenance ? [{
+        name: WEEKLY_MAINTENANCE_RULE, when: { cron: '0 9 * * 1' }, to: 'weekly-maintenance', cwd: '/tmp',
+        prompt: '汇总登记范围的每周维护记录。', group: WEEKLY_MAINTENANCE_WORKER, parallel: 1,
+      }] : []),
     ],
     elsewhere: [],
   };
+}
+
+export function hubScheduleSlots(job: HubJob): string[] | null {
+  if (job.context.answers.length || job.context.timers?.length || !job.context.events.length) return null;
+  const prefix = job.rule.name + '@';
+  const slots = [];
+  for (const event of job.context.events) {
+    const timestamp = event.id?.startsWith(prefix) ? event.id.slice(prefix.length) : '';
+    if (event.source !== 'schedule' || event.type !== 'schedule.tick' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(timestamp) ||
+        !Number.isFinite(Date.parse(timestamp)) || new Date(timestamp).toISOString() !== timestamp) return null;
+    slots.push(timestamp);
+  }
+  return slots;
 }
 
 export function toHubEventBody(event: PublishableHubEvent): HubWireEvent {
@@ -224,12 +248,12 @@ export async function publishHubEvent(
 
 export type HubKeys = { owner: string; worker: string; source: string };
 
-export async function assertHubIdentity(origin: string, commit: string): Promise<void> {
+export async function assertHubIdentity(origin: string, commit: string, signal?: AbortSignal): Promise<void> {
   let response: Response;
   try {
     response = await fetch(new URL('/healthz', origin), {
       redirect: 'error',
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
     });
     if (!response.ok || !response.body) throw new Error();
   } catch {
@@ -267,6 +291,7 @@ export type HubClient = HubPublisher & {
   result(run: number, token: string, body: {
     outcome: 'done' | 'nothing' | 'failed' | 'cancelled';
     summary?: string;
+    error?: string;
     ask?: unknown[];
     later?: HubLater[];
   }, signal?: AbortSignal): Promise<{ rejected: unknown[] }>;

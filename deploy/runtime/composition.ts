@@ -50,7 +50,7 @@ import { ServiceStartupError, createServiceRuntime, type CreateAppOptions, type 
 import { issueFirstOwnerBootstrapTicket, OWNER_DOMAIN, validateBrowserAuthority } from '../../apps/service/src/auth.js';
 import { createLocalHubPort, validateLocalHubAnswers, validateVerifiedLocalAnswerReceipts } from '@patrick/integrations/autoloop/answers';
 import { createAnswerGate } from '../../packages/domain/src/answer-gate.js';
-import { createHubClient, PINNED_HUB_COMMIT, type HubKeys } from '@patrick/integrations/autoloop/client';
+import { assertHubIdentity, createHubClient, PINNED_HUB_COMMIT, type HubKeys } from '@patrick/integrations/autoloop/client';
 import { readOptionalHubView } from '@patrick/integrations/autoloop/observer';
 import { createRecoveryBackupReader, createRecoveryOperations } from '../../packages/host/src/recovery/operations.js';
 import { assertDatabaseIntegrity, assertRecoveryBackupSource, readPinnedAutoloopRecoveryDatabase,
@@ -111,6 +111,7 @@ export type RuntimeProvisioningInput = Readonly<{
     'workStopSupervisor' | 'httpSourceWorker' | 'githubApi' | 'sourceCredentialStore' | 'sourceWorkDispatch'>>;
   worker?: Readonly<{
     keys: Readonly<HubKeys>;
+    weeklyMaintenanceKey?: string;
     backend?: NonNullable<CreateAppOptions['consultationWorker']>['backend'];
   }>;
 }>;
@@ -195,7 +196,7 @@ function bindUpgradePreview(input: RuntimeProvisioningInput, registration: Runti
   const binding = captureReleaseData({ enrollment, successorSchemas }, { plainRecords: true });
   let invalid = false;
   const { identity, dataRoot } = registration;
-  return createInstalledUpgradePreview(binding.value.enrollment, owner, { dataRoot, databasePath, credentialDirectory },
+  const read = createInstalledUpgradePreview(binding.value.enrollment, owner, { dataRoot, databasePath, credentialDirectory },
     binding.value.successorSchemas, () => {
       try {
         if (invalid || ownCapability(input, 'upgradePreview') !== preview || ownCapability(preview, 'owner') !== owner ||
@@ -207,6 +208,7 @@ function bindUpgradePreview(input: RuntimeProvisioningInput, registration: Runti
         throw error;
       }
     });
+  return Object.freeze({ packageSha256s: Object.freeze(Object.keys(binding.value.successorSchemas)), preview: read });
 }
 
 function validateNestedIdentities(host: HostCapabilities | undefined, identity: HostIdentity): void {
@@ -257,6 +259,7 @@ function validateOperationalHub(registration: RuntimeRegistration, worker: Runti
     throw new Error('OPERATIONAL_HUB_ORIGIN_INVALID');
   }
   const keys = worker && [worker.keys?.owner, worker.keys?.worker, worker.keys?.source];
+  if (worker?.weeklyMaintenanceKey !== undefined) keys?.push(worker.weeklyMaintenanceKey);
   if (!keys || keys.some((key) => !validToken(key, 4096) || /\s/.test(key)) || new Set(keys).size !== keys.length) {
     throw new Error('OPERATIONAL_HUB_ROLE_KEYS_REQUIRED');
   }
@@ -1029,18 +1032,18 @@ export function createSelectedRuntimeProvisioning(input: RuntimeProvisioningInpu
 
 export function createControllerSelectedServiceProvisioning(input: RuntimeProvisioningInput, host: SupervisedServiceRegistration,
   challenge: string, signedSelection: unknown): RuntimeProvisioning {
-  const { paths, releaseRoot } = admitSupervisedServiceSelection(host, challenge, signedSelection);
+  const { paths, releaseRoot, assertCurrent } = admitSupervisedServiceSelection(host, challenge, signedSelection);
   const registration = bindRegistration(() => input.registration).value;
   if (realpathSync.native(dirname(fileURLToPath(import.meta.url))) !== join(releaseRoot, 'runtime') ||
       registration.profile === 'test' || registration.serviceUid !== host.uid ||
       registration.captureHost !== host.captureHost || input.maintenance) {
     throw new Error('INSTALLED_ROLE_CONTROLLER_REQUIRED');
   }
-  return provisionSelectedRuntime(input, registration, paths, true);
+  return provisionSelectedRuntime(input, registration, paths, assertCurrent);
 }
 
 function provisionSelectedRuntime(input: RuntimeProvisioningInput, registration: RuntimeRegistration,
-  paths: SelectedRuntimePaths, controlledService = false): RuntimeProvisioning {
+  paths: SelectedRuntimePaths, assertServiceSelected?: () => void): RuntimeProvisioning {
   const service = { ...input.service };
   const { operationalRecoveryHub } = input;
   if (!sameIdentity(registration.identity, paths.identity) || registration.dataRoot !== paths.dataRoot ||
@@ -1048,11 +1051,12 @@ function provisionSelectedRuntime(input: RuntimeProvisioningInput, registration:
       (operationalRecoveryHub && operationalRecoveryHub.physicalPath !== paths.operationalHubPath)) {
     throw new Error('INSTALLED_ROLE_PROVISIONING_MISMATCH');
   }
-  return provisionRuntime({ ...input, registration, service, operationalRecoveryHub }, paths.localAnswersPath, controlledService);
+  return provisionRuntime({ ...input, registration, service, operationalRecoveryHub }, paths.localAnswersPath, assertServiceSelected);
 }
 
-function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?: string, controlledService = false): RuntimeProvisioning {
+function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?: string, assertServiceSelected?: () => void): RuntimeProvisioning {
   const { registration, hostCapabilities = {}, operationalRecoveryHub, service, worker } = input;
+  const controlledService = assertServiceSelected !== undefined;
   if (!registration) throw new Error('HOST_REGISTRATION_REQUIRED');
   validateIdentity(registration.identity);
   const browserAuthority = validateBrowserAuthority(registration, registration.profile === 'test');
@@ -1161,6 +1165,19 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     openMain: maintenance && ((path: string) => maintenance.openMain('worker', path)),
     recoveryRuntime: maintenance?.roleRuntime('worker') ?? recoveryRuntime,
     assertStartupAllowed: maintenance && (() => maintenance.assertStartupAllowed('worker')) });
+  const upgrades = bindUpgradePreview(input, registrationData, databasePath!, credentialDirectory!);
+  const operationalHub = registrationData.operationalHub;
+  let weeklyMaintenance: CreateAppOptions['weeklyMaintenance'];
+  if (operationalHub && worker?.weeklyMaintenanceKey) {
+    const { claim, heartbeat, result } = createHubClient(operationalHub.origin, { ...worker.keys, worker: worker.weeklyMaintenanceKey });
+    weeklyMaintenance = {
+      hub: { async claim(id, signal) {
+        await assertHubIdentity(operationalHub.origin, operationalHub.commit, signal);
+        return claim(id, signal);
+      }, heartbeat, result },
+      scope: identity, upgrades, assertCurrent: assertServiceSelected,
+    };
+  }
   const serviceOptions: CreateAppOptions = {
     ...storageOptions, browserAuthority, localAnswersPath,
     openMain: maintenance && ((path) => maintenance.openMain('service', path)),
@@ -1168,7 +1185,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     recoveryRuntime: maintenance?.roleRuntime('service') ?? recoveryRuntime,
     assertStartupAllowed: maintenance && (() => maintenance.assertStartupAllowed('service')),
     networkRepair: networkRepair && Object.freeze({ ...networkRepair }), feishuCredentials, feishuTestOutbound,
-    httpSources, httpSourceWorker, settingsHandlers, prDeliveryWorker, productViewHub, notificationMaintenance, workStopSupervisor,
+    httpSources, httpSourceWorker, settingsHandlers, prDeliveryWorker, productViewHub, notificationMaintenance, weeklyMaintenance, workStopSupervisor,
     githubApi, sourceCredentialStore, sourceWorkDispatch,
     vaultReconciliation: Object.freeze({ accountId: identity.accountId, domains: identity.domains,
       captureHost: registrationData.captureHost }),
@@ -1188,7 +1205,6 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
       return bindRecoveryTargets(operations, resources);
     },
   };
-  const upgradePreview = bindUpgradePreview(input, registrationData, databasePath!, credentialDirectory!);
   const result = Object.freeze({ registration: registrationData, host });
   if (maintenance && input.maintenance) {
     requireCut(!provisionedStorage.has(input.maintenance.storage));
@@ -1199,7 +1215,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     storageOptions,
     serviceOptions: Object.freeze(serviceOptions),
     assertCliRecoveryCurrent,
-    upgradePreview,
+    upgradePreview: upgrades?.preview,
     ...(worker && !controlledService ? { worker: Object.freeze({ ...worker, keys: Object.freeze({ ...worker.keys }) }) } : {}),
   }));
   return result;

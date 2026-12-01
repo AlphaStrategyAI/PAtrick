@@ -1812,6 +1812,7 @@ export function automaticCompletion(finalFacts) {
 
 - [x] 将 T22、T23、T27 的单机实测回执和逐项读回接入采集和发布准入。完整复核绑定独立审核的回执摘要，发布前将回执内的包及清单摘要与实际验签结果比对。[回执合同](../operations/release-report.md#登记单机实测回执)
 - [x] 将冻结质量门槛、最近周维护的用时、隔离恢复及升级/回退计时和发布问题处置接入 T26 采集。条件未达到时保留样本和失败原因，实际计时与试点结果另行验收。[试点复核入口](../operations/维护手册.md#发布复核)
+- [x] 接入固定版 Autoloop 每周维护规则和 Service 专用 worker。由 Hub 所有者视图读回登记范围的标准、委托、候选升级、来源、网络与备份摘要，保留未观测项。运行 `npm exec -- vitest run tests/integration/T26-weekly-maintenance.test.ts` 验证固定 Hub 的调度、范围和回执。[周维护流程](../operations/维护手册.md#每周维护)
 - [ ] 重跑 T26并校验真实发布证据清单。预期全部任务有对应证据，P0/P1 已处置，P2 有处理责任和期限；unknown 及样本局限可见。完成每周维护与隔离恢复计时后，从 T23工作流发布 T25已验收的双架构候选包。发布前后的两份包都按[签名资产复验流程](../operations/release-report.md#复验已签名的-darwin-资产)核对摘要和签名。提交 `docs: record pilot evidence and operating procedures`。
 
 ### T28 中英文 README

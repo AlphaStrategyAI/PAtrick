@@ -34,6 +34,7 @@ import { mountWorkControlRoutes } from './routes/work-controls.js';
 import { startWorkStopObserver, type WorkStopSupervisor } from './work-stop.js';
 import { mountPreferenceRoutes } from './routes/preferences.js';
 import { createNotificationMaintenance, type NotificationMaintenanceOptions } from './notification-maintenance.js';
+import { createWeeklyMaintenance, type WeeklyMaintenanceOptions } from './weekly-maintenance.js';
 import { mountNotificationRoutes } from './routes/notifications.js';
 import { mountDiagnosticsRoutes } from './routes/diagnostics.js';
 import { mountSourceRoutes } from './routes/sources.js';
@@ -77,6 +78,7 @@ export type CreateAppOptions = {
   consultationWorker?: ConsultationWorkerOptions & { mode?: 'manual' | 'periodic' };
   productViewHub?: ProductViewHub;
   notificationMaintenance?: NotificationMaintenanceOptions;
+  weeklyMaintenance?: WeeklyMaintenanceOptions;
   networkRepair?: NetworkRepairConfiguration;
   feishuCredentials?: CredentialStore;
   feishuTestOutbound?: FeishuTestOutbound;
@@ -145,6 +147,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     productViewHub: options.productViewHub && { ...options.productViewHub, signal: combined(options.productViewHub.signal) },
     httpSourceWorker: options.httpSourceWorker && { ...options.httpSourceWorker, signal: combined(options.httpSourceWorker.signal) },
     notificationMaintenance: options.notificationMaintenance && { ...options.notificationMaintenance, signal: combined(options.notificationMaintenance.signal) },
+    weeklyMaintenance: options.weeklyMaintenance && { ...options.weeklyMaintenance, signal: combined(options.weeklyMaintenance.signal) },
     workStopSupervisor: options.workStopSupervisor && { ...options.workStopSupervisor, signal: combined(options.workStopSupervisor.signal) },
     sourceWorkDispatch: options.sourceWorkDispatch && { ...options.sourceWorkDispatch, signal: combined(options.sourceWorkDispatch.signal) },
   };
@@ -179,6 +182,9 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
   }
   if (options.notificationMaintenance && (!options.databasePath?.trim() || options.databasePath === ':memory:')) {
     throw new Error('NOTIFICATION_MAINTENANCE_DATABASE_REQUIRED');
+  }
+  if (options.weeklyMaintenance && (!options.databasePath?.trim() || options.databasePath === ':memory:')) {
+    throw new Error('WEEKLY_MAINTENANCE_DATABASE_REQUIRED');
   }
   if (options.feishuTestOutbound && (!options.databasePath?.trim() || options.databasePath === ':memory:')) {
     throw new Error('FEISHU_TEST_DATABASE_REQUIRED');
@@ -372,6 +378,11 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       const worker = createNotificationMaintenance(context().db, now, options.notificationMaintenance);
       workers.push(worker);
       starters.unshift(() => { worker.start(); });
+    }
+    if (options.weeklyMaintenance) {
+      const worker = createWeeklyMaintenance(context().db, now, options.weeklyMaintenance);
+      workers.push(worker);
+      starters.push(worker.start);
     }
     if (options.sourceWorkDispatch) {
       const worker = createSourceWorkDispatch(context().db, now, options.sourceWorkDispatch);

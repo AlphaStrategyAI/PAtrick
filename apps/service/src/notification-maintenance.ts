@@ -1,6 +1,6 @@
 import { createTaskLifetime } from './lifecycle.js';
 import { randomUUID } from 'node:crypto';
-import { type HubClient, type HubJob, NOTIFICATION_RULE, NOTIFICATION_WORKER } from '@patrick/integrations/autoloop/client';
+import { hubScheduleSlots, type HubClient, NOTIFICATION_RULE, NOTIFICATION_WORKER } from '@patrick/integrations/autoloop/client';
 import { recoveryWriteAllowed, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
 import { createNotifications, type NotificationIntent, type NotificationPort } from '../../../packages/domain/src/notifications.js';
 import { notificationObservations, publishPrOwnerBlockerRequirement } from './notification-source.js';
@@ -22,19 +22,6 @@ type Claim = { hub_run: number; schedule_key: string; status: 'running' | 'done'
 const baseLeaseMs = 90_000;
 const notificationLifetime = 48 * 60 * 60_000;
 const pageSize = 8;
-const boundary = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/u;
-
-function scheduleKey(job: HubJob): string | null {
-  if (!Number.isSafeInteger(job.run) || job.run < 1 || job.context.answers.length || job.context.timers?.length || !job.context.events.length) return null;
-  const prefix = NOTIFICATION_RULE + '@';
-  const keys = job.context.events.map(({ source, type, id }) => {
-    const timestamp = id?.startsWith(prefix) ? id.slice(prefix.length) : '';
-    return source === 'schedule' && type === 'schedule.tick' && boundary.test(timestamp) && Number.isFinite(Date.parse(timestamp))
-      && new Date(timestamp).toISOString() === timestamp ? id! : null;
-  });
-  return keys.some((key) => key === null) ? null : keys.sort()[0]!;
-}
-
 export function createNotificationMaintenance(db: SqliteDatabase, now: () => Date, options: NotificationMaintenanceOptions) {
   const lifetime = createTaskLifetime(options.signal);
   options = { ...options, signal: lifetime.signal };
@@ -131,12 +118,12 @@ export function createNotificationMaintenance(db: SqliteDatabase, now: () => Dat
       if (!job || options.signal?.aborted) return;
       if (job.rule.name !== NOTIFICATION_RULE) throw new Error('NOTIFICATION_WORKER_KEY_SCOPE');
       if (!Number.isSafeInteger(job.run) || job.run < 1 || !job.token) throw new Error('NOTIFICATION_JOB_INVALID');
-      const key = scheduleKey(job);
-      if (!key) {
+      const slot = hubScheduleSlots(job)?.sort()[0];
+      if (!slot) {
         await options.hub.result(job.run, job.token, { outcome: 'nothing', summary: 'invalid maintenance envelope' }, bounded(4000));
         return;
       }
-      const claim = acquire(job.run, key);
+      const claim = acquire(job.run, `${NOTIFICATION_RULE}@${slot}`);
       if (claim === 'busy') return;
       if (claim === 'done' || claim === 'cancelled') {
         await options.hub.result(job.run, job.token, { outcome: claim }, bounded(4000));
