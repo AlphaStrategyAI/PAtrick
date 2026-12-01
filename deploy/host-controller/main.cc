@@ -18,16 +18,41 @@
 #include <CommonCrypto/CommonDigest.h>
 #else
 #include <charconv>
+#include <cstdint>
 #include <launch.h>
 #include <libproc.h>
 #include <sys/acl.h>
+#include <sys/attr.h>
+#include <sys/mount.h>
 #include <sys/proc_info.h>
+#include <uuid/uuid.h>
 #include <vector>
 #endif
 
 namespace {
 
 constexpr int control_fd = 3;
+
+#ifndef PATRICK_SYNTHETIC_REGISTRATION
+int read_volume_uuid() {
+  struct stat node {};
+  struct statfs volume {};
+  if (fstat(control_fd, &node) != 0 || !S_ISDIR(node.st_mode) ||
+      fstatfs(control_fd, &volume) != 0 || strcmp(volume.f_fstypename, "apfs")) return EX_CONFIG;
+  struct attrlist request {};
+  request.bitmapcount = ATTR_BIT_MAP_COUNT;
+  request.volattr = ATTR_VOL_INFO | ATTR_VOL_UUID;
+  struct {
+    std::uint32_t length;
+    uuid_t uuid;
+  } attributes {};
+  if (fgetattrlist(control_fd, &request, &attributes, sizeof(attributes), 0) != 0 ||
+      attributes.length != sizeof(attributes) || uuid_is_null(attributes.uuid)) return EX_CONFIG;
+  char uuid[37];
+  uuid_unparse_lower(attributes.uuid, uuid);
+  return printf("%s\n", uuid) == sizeof(uuid) && fflush(stdout) == 0 ? EX_OK : EX_IOERR;
+}
+#endif
 
 // Enumerate the open descriptors themselves. A soft limit need not cover every inherited fd.
 bool confine_descriptors(int last_allowed_fd) {
@@ -470,6 +495,9 @@ int launch_registered_role(const char* role) {
 #endif
 
 int main(int argc, char** argv) {
+#if defined(__APPLE__) && (defined(__arm64__) || defined(__x86_64__)) && !defined(PATRICK_SYNTHETIC_REGISTRATION)
+  if (argc == 2 && strcmp(argv[1], "read-volume-uuid") == 0) return read_volume_uuid();
+#endif
   const bool cli = argc >= 2 && strcmp(argv[1], "run-cli") == 0;
   if (!cli && (argc != 3 ||
       (strcmp(argv[1], "run-role") && strcmp(argv[1], "check-role-peer") && strcmp(argv[1], "run-supervisor")) ||

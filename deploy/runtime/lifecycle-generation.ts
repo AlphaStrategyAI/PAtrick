@@ -13,6 +13,7 @@ import { checkRuntimeAcl, createInstalledRootOwner, deriveRuntimeStaging, leased
   verifyEmittedRuntimeCandidate, withPublishedDeployment } from '../lib/emitted-release.mjs';
 import type { AdmittedDeployment, DarwinTarget, EmittedReleaseExpectation, EmittedReleaseTrustPolicy, ExclusiveRuntimeStaging, RuntimeLease } from '../lib/emitted-release.mjs';
 import { bindRegistration, projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
+import { bindInstalledVolume, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import { loadAutoloopKernel, replayAutoloopProjection } from './autoloop-kernel.js';
 import { isLifecycleRecordName } from './lifecycle-journal.js';
 import type { createMaintenanceCutReader, MaintenanceCutReadbackRegistration, VerifiedCutMaterial } from './maintenance-readback.js';
@@ -48,6 +49,7 @@ export type InstalledGeneration = {
 export type GenerationEnrollment = {
   installationId: string; hostId: string; identity: HostIdentity; target: DarwinTarget;
   root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode>;
+  volume?: InstalledVolumeEnrollment;
   ownerLockNode?: GenerationNode;
   hubOwner?: Readonly<{ uid: number; gid: number }>;
   hubRole?: Readonly<{ rootNode: GenerationNode; lockNode: GenerationNode; writerNode: GenerationNode }>;
@@ -126,12 +128,12 @@ export function generationHubRoleDigest(enrollment: GenerationEnrollment) {
   const owner = enrollment.hubOwner ?? { uid: process.geteuid!(), gid: process.getegid!() };
   return digest({ role: enrollment.hubRole, owner });
 }
-export function createInstalledHubRoleOwner(root: string, role: NonNullable<GenerationEnrollment['hubRole']>) {
+export function createInstalledHubRoleOwner(root: string, role: NonNullable<GenerationEnrollment['hubRole']>, volume?: InstalledVolume) {
   const runtime = join(root, 'runtime');
   const info = stat(runtime);
   requireValue(realpathSync.native(runtime) === runtime && info.isDirectory() &&
     info.uid === BigInt(process.geteuid!()) && (info.mode & 0o022n) === 0n);
-  return createInstalledRootOwner({ root: hubControlRoot(root), rootNode: role.rootNode, lockNode: role.lockNode });
+  return createInstalledRootOwner({ root: hubControlRoot(root), rootNode: role.rootNode, lockNode: role.lockNode }, volume);
 }
 function token(value: unknown): asserts value is string {
   requireValue(typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value));
@@ -167,14 +169,15 @@ function hash(value: unknown): asserts value is string {
 const bytes = (value: unknown) => Buffer.from(canonicalize(value));
 const digest = (value: unknown) => sha256(bytes(value));
 const stat = (path: string) => lstatSync(path, { bigint: true });
-const pin = (info: ReturnType<typeof stat>): GenerationNode => ({
-  device: String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs),
-});
-function checkNode(path: string, expected: GenerationNode, directory: boolean, owner: number = process.geteuid!()) {
+function pin(info: ReturnType<typeof stat>, volume?: InstalledVolume): GenerationNode {
+  requireValue(!volume || info.dev === volume.liveDevice);
+  return { device: volume?.enrolledDevice ?? String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs) };
+}
+function checkNode(path: string, expected: GenerationNode, directory: boolean, owner: number = process.geteuid!(), volume?: InstalledVolume) {
   const info = stat(path);
   requireValue(realpathSync.native(path) === path && (directory ? info.isDirectory() : info.isFile() && info.nlink === 1n) &&
     info.uid === BigInt(owner) && (info.mode & 0o022n) === 0n &&
-    canonicalize(pin(info)) === canonicalize(expected));
+    canonicalize(pin(info, volume)) === canonicalize(expected));
   return info;
 }
 
@@ -212,7 +215,7 @@ function checkControllerWriterPath(root: string, control: string, writer: string
     /^ +\d+: [a-zA-Z0-9:_-]+ (inherited )?deny [a-z_,]+$/.test(line)));
 }
 
-type ServiceWriterEnrollment = Pick<GenerationEnrollment, 'root' | 'rootNode' | 'serviceRole'>;
+type ServiceWriterEnrollment = Pick<GenerationEnrollment, 'root' | 'rootNode' | 'serviceRole' | 'volume'>;
 type ServiceWriterPurpose = 'selection' | 'foreground' | 'other';
 
 export function reserveServiceWriter(enrollment: ServiceWriterEnrollment, purpose: ServiceWriterPurpose) {
@@ -255,15 +258,16 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
     if (process.geteuid!() !== uid) throw new Error('INSTALLED_SERVICE_CROSS_UID_UNSUPPORTED');
     if (purpose === 'foreground' && process.getegid!() !== gid) throw new Error('INSTALLED_SERVICE_REGISTRATION_REQUIRED');
   }
+  const volume = bindInstalledVolume(root, rootNode, binding.value.volume, uid);
   const checkPath = () => {
     binding.validate();
-    checkNode(root, rootNode, true, uid);
+    checkNode(root, rootNode, true, uid, volume);
     const parent = stat(runtime);
     requireValue(realpathSync.native(runtime) === runtime && parent.isDirectory() &&
       parent.uid === BigInt(uid) && (parent.mode & 0o022n) === 0n);
-    const dir = checkNode(control, role.rootNode, true, uid);
+    const dir = checkNode(control, role.rootNode, true, uid, volume);
     requireValue((dir.mode & 0o7777n) === 0o700n);
-    const writer = checkNode(path, role.writerNode, false, uid);
+    const writer = checkNode(path, role.writerNode, false, uid, volume);
     requireValue(writer.gid === BigInt(gid) && (writer.mode & 0o7777n) === 0o600n);
     if (controllerOwned) checkControllerWriterPath(root, control, path);
   };
@@ -313,29 +317,29 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
       fsyncSync(descriptor);
       active = { contents, node: pin(fstatSync(descriptor, { bigint: true })) };
     } finally { closeSync(descriptor); }
-    syncDirectory(control, role!.rootNode);
+    syncDirectory(control, role!.rootNode, volume);
     guard();
     return () => {
       requireValue(active);
       guard();
       unlinkSync(activePath);
       active = undefined;
-      syncDirectory(control, role!.rootNode);
+      syncDirectory(control, role!.rootNode, volume);
       guard();
     };
   }
   return { roleSha256, guard, release() { fence.close(); }, ...(purpose === 'supervisor' ? { authorize } : {}) };
 }
 
-function syncDirectory(path: string, expected: GenerationNode) {
+function syncDirectory(path: string, expected: GenerationNode, volume?: InstalledVolume) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
-    requireValue(canonicalize(pin(fstatSync(fd, { bigint: true }))) === canonicalize(expected));
+    requireValue(canonicalize(pin(fstatSync(fd, { bigint: true }), volume)) === canonicalize(expected));
     fsyncSync(fd);
   } finally { closeSync(fd); }
 }
 
-function recordUpgradePublication(path: string, contents: Buffer, parent: GenerationNode, guard: () => void) {
+function recordUpgradePublication(path: string, contents: Buffer, parent: GenerationNode, guard: () => void, volume?: InstalledVolume) {
   const scratch = path + '.' + randomUUID() + '.tmp';
   const fd = openSync(scratch, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
   try {
@@ -346,7 +350,7 @@ function recordUpgradePublication(path: string, contents: Buffer, parent: Genera
     checkNode(scratch, node, false);
     requireValue(!lstatSync(path, { throwIfNoEntry: false }));
     renameSync(scratch, path);
-    syncDirectory(dirname(path), parent);
+    syncDirectory(dirname(path), parent, volume);
   } finally { closeSync(fd); }
 }
 
@@ -382,7 +386,7 @@ async function copyUpgradeArtifact(source: string, target: string, length: numbe
 }
 
 async function stageUpgradeData(set: VerifiedCutMaterial, path: string, parent: GenerationNode, guard: () => void,
-  confirmCut: () => Promise<void>, onAttempt: () => void) {
+  confirmCut: () => Promise<void>, onAttempt: () => void, volume?: InstalledVolume) {
   const staging = dirname(path);
   const scratch = path + '.partial';
   const { artifacts } = set;
@@ -433,7 +437,7 @@ async function stageUpgradeData(set: VerifiedCutMaterial, path: string, parent: 
     await inspect(path);
     await confirmCut();
     guard();
-    syncDirectory(staging, parent);
+    syncDirectory(staging, parent, volume);
     return true;
   }
   const free = statfsSync(staging, { bigint: true });
@@ -461,7 +465,7 @@ async function stageUpgradeData(set: VerifiedCutMaterial, path: string, parent: 
   checkNode(scratch, rootPin, true);
   requireValue(!lstatSync(path, { throwIfNoEntry: false }));
   renameSync(scratch, path);
-  syncDirectory(staging, parent);
+  syncDirectory(staging, parent, volume);
   checkNode(path, rootPin, true);
   return true;
 }
@@ -546,7 +550,7 @@ async function replayStagedUpgradeCompanions(set: VerifiedCutMaterial, rawData: 
 
 async function runUpgradeContracts(deployment: AdmittedDeployment,
   composition: Readonly<{ bytes: number; sha256: string }>, stagingRoot: string, stagingNode: GenerationNode,
-  guard: () => void): Promise<'hub-replayed' | 'answer-replayed' | 'research-canary-passed'> {
+  guard: () => void, volume?: InstalledVolume): Promise<'hub-replayed' | 'answer-replayed' | 'research-canary-passed'> {
   const entry = await readRegularFile(deployment.entrypoints.composition, composition.bytes, { root: deployment.root, validate: guard });
   requireValue(entry.length === composition.bytes && sha256(entry) === composition.sha256);
   const source = entry.toString('utf8');
@@ -577,7 +581,7 @@ async function runUpgradeContracts(deployment: AdmittedDeployment,
     }));
     return research ? 'research-canary-passed' : 'answer-replayed';
   } finally {
-    requireValue((checkNode(stagingRoot, stagingNode, true).mode & 0o7777n) === 0o700n);
+    requireValue((checkNode(stagingRoot, stagingNode, true, undefined, volume).mode & 0o7777n) === 0o700n);
     checkNode(scratch, scratchNode, true);
     rmSync(scratch, { recursive: true });
   }
@@ -585,10 +589,11 @@ async function runUpgradeContracts(deployment: AdmittedDeployment,
 
 async function migrateStagedService(input: {
   set: VerifiedCutMaterial; rawData: string; path: string; parent: GenerationNode;
+  volume?: InstalledVolume;
   releaseRoot: string; manifestSha256: string; publicationSha256: string; migrate: UpgradeServiceMigrator;
   guard: () => void; confirmCut: () => Promise<void>; onAttempt: () => void;
 }) {
-  const { set, rawData, path, parent, releaseRoot, manifestSha256, publicationSha256, migrate, guard, confirmCut, onAttempt } = input;
+  const { set, rawData, path, parent, volume, releaseRoot, manifestSha256, publicationSha256, migrate, guard, confirmCut, onAttempt } = input;
   const found = set.artifacts.find(file => file.path === 'databases/service.sqlite' && file.kind === 'database');
   if (!found) throw new Error('UPGRADE_SERVICE_SNAPSHOT_MISSING');
   const artifact = found;
@@ -604,18 +609,18 @@ async function migrateStagedService(input: {
   const receiptName = '.patrick-service-migration.json';
   async function observe(root: string, rootPin: GenerationNode, retained: boolean) {
     guard();
-    requireValue((checkNode(root, rootPin, true).mode & 0o7777n) === 0o700n &&
+    requireValue((checkNode(root, rootPin, true, undefined, volume).mode & 0o7777n) === 0o700n &&
       canonicalize(readdirSync(root).sort()) === canonicalize(retained ? [receiptName, 'service.sqlite'] : ['service.sqlite']));
     const database = join(root, 'service.sqlite');
     const receiptFile = join(root, receiptName);
     checkRuntimeAcl(retained ? [root, database, receiptFile] : [root, database]);
-    const databaseNode = pin(stat(database));
-    requireValue((checkNode(database, databaseNode, false).mode & 0o7777n) === 0o600n);
+    const databaseNode = pin(stat(database), volume);
+    requireValue((checkNode(database, databaseNode, false, undefined, volume).mode & 0o7777n) === 0o600n);
     const after = observeServiceMigration(database, guard, before.tables);
     requireValue(canonicalize(after.history) === canonicalize(manifest) && after.factsSha256 === before.factsSha256);
     const output = await fileHash(database);
     guard();
-    checkNode(database, databaseNode, false);
+    checkNode(database, databaseNode, false, undefined, volume);
     return bytes({
       format: 'patrick-upgrade-service-migration-v1', publicationSha256, manifestSha256,
       sourceSha256: artifact.hash, factsSha256: after.factsSha256, rootPin, databaseNode, output,
@@ -627,21 +632,21 @@ async function migrateStagedService(input: {
   requireValue(!partial || !published);
   async function publish(rootPin: GenerationNode) {
     guard();
-    syncDirectory(scratch, rootPin);
+    syncDirectory(scratch, rootPin, volume);
     await confirmCut();
     guard();
-    checkNode(scratch, rootPin, true);
+    checkNode(scratch, rootPin, true, undefined, volume);
     requireValue(!lstatSync(path, { throwIfNoEntry: false }));
     renameSync(scratch, path);
-    syncDirectory(dirname(path), parent);
-    checkNode(path, rootPin, true);
+    syncDirectory(dirname(path), parent, volume);
+    checkNode(path, rootPin, true, undefined, volume);
     return true;
   }
   if (partial || published) {
     const retained = partial ? scratch : path;
     const receiptFile = join(retained, receiptName);
     if (partial && !lstatSync(receiptFile, { throwIfNoEntry: false })) return undefined;
-    const rootPin = pin(stat(retained));
+    const rootPin = pin(stat(retained), volume);
     const observed = await observe(retained, rootPin, true);
     requireValue((checkNode(receiptFile, pin(stat(receiptFile)), false).mode & 0o7777n) === 0o600n);
     requireValue(observed.equals(await readRegularFile(receiptFile, recordLimit, { root: retained, validate: guard })));
@@ -652,17 +657,17 @@ async function migrateStagedService(input: {
     }
     await confirmCut();
     guard();
-    syncDirectory(dirname(path), parent);
+    syncDirectory(dirname(path), parent, volume);
     return observed;
   }
   const free = statfsSync(dirname(path), { bigint: true });
   requireValue(free.bsize > 0n && free.bavail * free.bsize >= BigInt(artifact.bytes));
   onAttempt();
   mkdirSync(scratch, { mode: 0o700 });
-  const rootPin = pin(stat(scratch));
+  const rootPin = pin(stat(scratch), volume);
   checkRuntimeAcl([scratch]);
   const database = join(scratch, 'service.sqlite');
-  const checkScratch = () => { guard(); checkNode(scratch, rootPin, true); };
+  const checkScratch = () => { guard(); checkNode(scratch, rootPin, true, undefined, volume); };
   await copyUpgradeArtifact(source, database, artifact.bytes, checkScratch);
   const copied = await fileHash(database);
   requireValue(copied.hash === artifact.hash && copied.bytes === artifact.bytes);
@@ -689,12 +694,13 @@ type UpgradeRoleOwner = Readonly<{ uid: number; gid: number }>;
 
 async function publishUpgradeGeneration(input: {
   target: string; scratch: string; attempt: string; dataParent: GenerationNode; stagingParent: GenerationNode;
+  volume?: InstalledVolume;
   sourceData: string; sourceServiceUid: number; sourceHub: string; serviceOwner?: UpgradeRoleOwner; hubOwner?: UpgradeRoleOwner;
   generation: Pick<InstalledGeneration, 'id' | 'packageSha256' | 'schema' | 'releaseRoot'>;
   preparationSha256: string; service: string; rawData: string; migration: Buffer; cut: VerifiedCutMaterial;
   guard: () => void; confirmCut: () => Promise<void>; onAttempt: () => void; requirePublished?: boolean;
 }) {
-  const { target, scratch, sourceData, serviceOwner, hubOwner, guard, confirmCut, onAttempt } = input;
+  const { target, scratch, volume, sourceData, serviceOwner, hubOwner, guard, confirmCut, onAttempt } = input;
   const receiptName = '.patrick-upgrade-generation.json';
   const localUid = process.geteuid!();
   const prefix = serviceOwner ? serviceDataDirectory + '/' : '';
@@ -785,8 +791,8 @@ async function publishUpgradeGeneration(input: {
     else expectedEntries.set(parent, [basename(name)]);
   }
   function inspect(path: string, owner: UpgradeRoleOwner | undefined, directory: boolean, mode: number) {
-    const node = pin(stat(path));
-    const info = checkNode(path, node, directory, owner?.uid ?? localUid);
+    const node = pin(stat(path), volume);
+    const info = checkNode(path, node, directory, owner?.uid ?? localUid, volume);
     requireValue((info.mode & 0o7777n) === BigInt(mode) && (!owner || info.gid === BigInt(owner.gid)));
     return node;
   }
@@ -825,7 +831,7 @@ async function publishUpgradeGeneration(input: {
     }
     const generation = { ...input.generation, dataRoot, roles };
     const receipt = bytes({ format: 'patrick-upgrade-generation-v1', preparationSha256: input.preparationSha256, generation, inventory });
-    for (const [path, node] of [...retained].reverse()) syncDirectory(path, node);
+    for (const [path, node] of [...retained].reverse()) syncDirectory(path, node, volume);
     return { receipt, generation };
   }
   async function readback(root: string) {
@@ -847,13 +853,13 @@ async function publishUpgradeGeneration(input: {
   if (lstatSync(input.attempt, { throwIfNoEntry: false })) {
     inspect(input.attempt, undefined, false, 0o600);
     requireValue(attempt.equals(await readRegularFile(input.attempt, recordLimit, { root: dirname(scratch), validate: guard })));
-    syncDirectory(dirname(scratch), input.stagingParent);
+    syncDirectory(dirname(scratch), input.stagingParent, volume);
   } else {
     requireValue(!partial && !installed);
     await confirmCut();
     guard();
     onAttempt();
-    recordUpgradePublication(input.attempt, attempt, input.stagingParent, guard);
+    recordUpgradePublication(input.attempt, attempt, input.stagingParent, guard, volume);
   }
   const completePartial = partial && lstatSync(join(scratch, receiptName), { throwIfNoEntry: false });
   if (!completePartial && !installed) {
@@ -862,7 +868,7 @@ async function publishUpgradeGeneration(input: {
       checkRuntimeAcl([scratch]);
       await confirmCut();
       guard();
-      checkNode(scratch, scratchNode, true);
+      checkNode(scratch, scratchNode, true, undefined, volume);
       onAttempt();
       rmSync(scratch, { recursive: true });
     }
@@ -889,7 +895,7 @@ async function publishUpgradeGeneration(input: {
       }
     }
     const result = await observe(scratch, false);
-    recordUpgradePublication(join(scratch, receiptName), result.receipt, result.generation.dataRoot, guard);
+    recordUpgradePublication(join(scratch, receiptName), result.receipt, result.generation.dataRoot, guard, volume);
   }
   const result = await readback(installed ? target : scratch);
   requireValue(resourceDigest(await captureResources()) === resourceDigest(resources));
@@ -904,17 +910,17 @@ async function publishUpgradeGeneration(input: {
   if (!installed) {
     onAttempt();
     requireValue(!lstatSync(target, { throwIfNoEntry: false }));
-    checkNode(scratch, result.generation.dataRoot, true);
+    checkNode(scratch, result.generation.dataRoot, true, undefined, volume);
     renameSync(scratch, target);
   }
   if (!installed || (installed.mode & 0o7777) === 0o700 && traversal !== 0o700) {
     onAttempt();
     chmodSync(target, traversal);
-    syncDirectory(target, result.generation.dataRoot);
+    syncDirectory(target, result.generation.dataRoot, volume);
   }
-  syncDirectory(dirname(target), input.dataParent);
-  syncDirectory(dirname(scratch), input.stagingParent);
-  checkNode(target, result.generation.dataRoot, true);
+  syncDirectory(dirname(target), input.dataParent, volume);
+  syncDirectory(dirname(scratch), input.stagingParent, volume);
+  checkNode(target, result.generation.dataRoot, true, undefined, volume);
   return { generation: result.generation, generationSha256: sha256(result.receipt) };
 }
 
@@ -950,7 +956,10 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
   const binding = bindRegistration(() => registration);
   const e = binding.value;
   requireValue((suppliedOwner === undefined) !== (e.ownerLockNode === undefined));
-  const owner = suppliedOwner ?? createInstalledRootOwner({ root: e.root, rootNode: e.rootNode, lockNode: e.ownerLockNode! });
+  const volume = bindInstalledVolume(e.root, e.rootNode, e.volume, process.geteuid!());
+  const owner = suppliedOwner ?? createInstalledRootOwner({ root: e.root, rootNode: e.rootNode, lockNode: e.ownerLockNode! }, volume);
+  const checkPinnedNode = (path: string, node: GenerationNode, directory: boolean, uid?: number) =>
+    checkNode(path, node, directory, uid, volume);
   const ownerMethod = captureMethod(owner, 'withExclusiveReadRoot');
   const signerMethod = signer === undefined ? undefined : captureMethod(signer, 'signRecord');
   const registeredSign = signerMethod?.value;
@@ -969,7 +978,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
     requireValue(e.hubRole && canonicalize(Object.keys(e.hubOwner).sort()) === '["gid","uid"]' &&
       [e.hubOwner.uid, e.hubOwner.gid].every(value => Number.isInteger(value) && value > 0 && value <= 0x7fffffff));
   }
-  const hubRoleOwner = e.hubRole && createInstalledHubRoleOwner(e.root, e.hubRole);
+  const hubRoleOwner = e.hubRole && createInstalledHubRoleOwner(e.root, e.hubRole, volume);
   const hubRoleSha256 = generationHubRoleDigest(e);
   const serviceRoleSha256 = serviceRoleDigest(e.serviceRole);
   const serviceOwner = e.serviceRole?.controllerOwned ? e.serviceRole : undefined;
@@ -1035,19 +1044,19 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
     enrolled();
     lease.guard();
     requireValue(lease.root === e.root);
-    checkNode(e.root, e.rootNode, true);
-    for (const name of storeDirectories) checkNode(join(e.root, name), e.stores[name], true);
+    checkPinnedNode(e.root, e.rootNode, true);
+    for (const name of storeDirectories) checkPinnedNode(join(e.root, name), e.stores[name], true);
     requireValue(e.rootNode.device === e.stores.history.device);
   }
   function physical(g: InstalledGeneration) {
-    checkNode(join(e.root, 'releases', g.packageSha256), g.releaseRoot, true);
+    checkPinnedNode(join(e.root, 'releases', g.packageSha256), g.releaseRoot, true);
     const path = join(e.root, 'data', g.id);
-    const dataRoot = checkNode(path, g.dataRoot, true);
+    const dataRoot = checkPinnedNode(path, g.dataRoot, true);
     const servicePath = generationServiceData(path, g.roles);
     const dataOwner = servicePath === path ? undefined : serviceOwner;
     if (dataOwner) {
       requireValue((dataRoot.mode & 0o7777n) === 0o711n);
-      const serviceDirectory = checkNode(servicePath, g.roles.service!, true, dataOwner.uid);
+      const serviceDirectory = checkPinnedNode(servicePath, g.roles.service!, true, dataOwner.uid);
       requireValue(serviceDirectory.gid === BigInt(dataOwner.gid) && (serviceDirectory.mode & 0o7777n) === 0o700n);
     } else requireValue(!lstatSync(join(path, serviceDataDirectory), { throwIfNoEntry: false }));
     const hubName = generationHubDatabase(g.roles);
@@ -1056,17 +1065,17 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       if (entry !== hubEntry) requireValue(!lstatSync(join(path, entry), { throwIfNoEntry: false }));
     }
     if (hubEntry === autoloopHubDirectory) {
-      const hubDirectory = checkNode(join(path, hubEntry), g.roles[hubEntry]!, true, e.hubOwner?.uid);
-      const hubDatabase = checkNode(join(path, hubName), g.roles[hubName]!, false, e.hubOwner?.uid);
+      const hubDirectory = checkPinnedNode(join(path, hubEntry), g.roles[hubEntry]!, true, e.hubOwner?.uid);
+      const hubDatabase = checkPinnedNode(join(path, hubName), g.roles[hubName]!, false, e.hubOwner?.uid);
       requireValue((hubDirectory.mode & 0o7777n) === 0o700n &&
         (e.hubOwner === undefined || (hubDirectory.gid === BigInt(e.hubOwner.gid) &&
           hubDatabase.gid === BigInt(e.hubOwner.gid) && (hubDatabase.mode & 0o7777n) === 0o600n)));
     } else {
-      checkNode(join(path, hubName), g.roles[hubName]!, false);
+      checkPinnedNode(join(path, hubName), g.roles[hubName]!, false);
     }
     for (const name of [...dataFiles, ...dataDirectories]) {
       const directory = name !== 'service.sqlite' && name !== 'answers.sqlite';
-      const node = checkNode(join(servicePath, name), g.roles[name], directory, dataOwner?.uid);
+      const node = checkPinnedNode(join(servicePath, name), g.roles[name], directory, dataOwner?.uid);
       if (dataOwner) {
         requireValue(node.gid === BigInt(dataOwner.gid) && (node.mode & 0o7777n) === (directory ? 0o700n : 0o600n) &&
           !lstatSync(join(path, name), { throwIfNoEntry: false }));
@@ -1142,14 +1151,15 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       boundary(lease);
       const stored = JSON.parse(raw.toString()) as { body: RecordBody; signature: string };
       const record = authenticate(stored.body.authorization);
-      const body: RecordBody = { format: 'patrick-installed-selection-record-v1', authorization: stored.body.authorization, node: pin(info) };
+      const node = pin(info, volume);
+      const body: RecordBody = { format: 'patrick-installed-selection-record-v1', authorization: stored.body.authorization, node };
       requireValue(signatureValid(bytes(body), stored.signature) && raw.equals(bytes({ body, signature: stored.signature })) && id === record.order.operationId &&
         record.order.generation.id !== unusedGeneration && !children.has(record.order.previous) && !usedGenerations.has(record.order.generation.id));
       const completion = completions.get(id);
       if (completion) {
         const link = stat(completion.path);
         requireValue(realpathSync.native(completion.path) === completion.path && link.dev === info.dev && link.ino === info.ino &&
-          signatureValid(completionBytes(record, pin(info)), completion.signature));
+          signatureValid(completionBytes(record, node), completion.signature));
       }
       nodes.set(id, info);
       children.set(record.order.previous, record);
@@ -1210,7 +1220,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         const retained = nodes.get(id)!;
         if (scratch.dev !== retained.dev || scratch.ino !== retained.ino) throw uncertain(id);
       } else if (id === operationId && ownedScratch) {
-        checkNode(scratchPath, ownedScratch, false);
+        checkPinnedNode(scratchPath, ownedScratch, false);
       } else throw uncertain(id);
     }
     boundary(lease);
@@ -1337,7 +1347,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         requireValue(state.historical.sha256 === selectedResult.selectionSha256);
         requireValue(await verifySelectionProof(() => {
           boundary(lease);
-          requireValue((checkNode(stagingRoot, stagingNode, true).mode & 0o7777n) === 0o700n);
+          requireValue((checkPinnedNode(stagingRoot, stagingNode, true).mode & 0o7777n) === 0o700n);
         }));
         await verifyObservation(lease, state, upgradeOperationId);
         return selectedResult;
@@ -1354,7 +1364,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         const guard = () => {
           checkWriters();
           boundary(lease);
-          const info = checkNode(stagingRoot, stagingNode, true);
+          const info = checkPinnedNode(stagingRoot, stagingNode, true);
           requireValue(stagingNode.device === e.stores.releases.device && (info.mode & 0o7777n) === 0o700n);
         };
         const state = await readState(lease, selectionOrder?.operationId);
@@ -1407,7 +1417,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         const result = await withPublishedDeployment(candidate, { staging, releasesRoot, ...access }, async deployment => {
           await confirmCut();
           guard();
-          const releaseNode = pin(stat(published));
+          const releaseNode = pin(stat(published), volume);
           const effectiveReceipt = bytes({
             format: 'patrick-upgrade-publication-v1', claimSha256, planSha256,
             fenceReceiptId: initialCut.fenceReceiptId, releaseNode, receipt,
@@ -1431,8 +1441,8 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
               };
               const publicationSha256 = sha256(effectiveReceipt);
               const prepared = await backup.useVerifiedSet(initialCut, async set => {
-                if (!await stageUpgradeData(set, rawData, stagingNode, guard, confirmCut, onAttempt)) return undefined;
-                const migration = await migrateStagedService({ set, rawData, path: migratedService, parent: stagingNode,
+                if (!await stageUpgradeData(set, rawData, stagingNode, guard, confirmCut, onAttempt, volume)) return undefined;
+                const migration = await migrateStagedService({ set, rawData, path: migratedService, parent: stagingNode, volume,
                   releaseRoot: deployment.root, manifestSha256: manifest.sha256, publicationSha256,
                   migrate: databases.migrateService, guard, confirmCut, onAttempt });
                 if (!migration) return undefined;
@@ -1446,7 +1456,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
                 await confirmCut();
                 const composition = candidate.materials.find(file => file.path === 'runtime/composition.mjs');
                 requireValue(composition);
-                status = await runUpgradeContracts(deployment, composition, stagingRoot, stagingNode, guard);
+                status = await runUpgradeContracts(deployment, composition, stagingRoot, stagingNode, guard, volume);
               }
               await confirmCut();
               guard();
@@ -1475,7 +1485,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
               const preparedPath = canary ? canaryRecord : preparationRecord;
               if (!await verifyRetained(preparedPath, preparation)) {
                 onAttempt();
-                recordUpgradePublication(preparedPath, preparation, stagingNode, guard);
+                recordUpgradePublication(preparedPath, preparation, stagingNode, guard, volume);
               }
               const preparationSha256 = sha256(preparation);
               if (selectedResult) requireValue(canary && preparationSha256 === selectedResult.preparationSha256);
@@ -1487,7 +1497,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
                 const readGeneration = (confirm: () => Promise<void>) => backup.useVerifiedSet(initialCut, cut => publishUpgradeGeneration({
                   target: join(dataParent, nextGeneration), scratch: destination + '.generation.partial',
                   attempt: destination + '.generation-attempt.json',
-                  dataParent: e.stores.data, stagingParent: stagingNode, sourceData, serviceOwner, hubOwner: e.hubOwner,
+                  dataParent: e.stores.data, stagingParent: stagingNode, volume, sourceData, serviceOwner, hubOwner: e.hubOwner,
                   sourceServiceUid: sourceData === predecessorRoot ? process.geteuid!() : serviceOwner!.uid,
                   sourceHub: dirname(join(predecessorRoot, generationHubDatabase(predecessor.roles))),
                   generation: { id: nextGeneration, schema: targetSchema, packageSha256: releaseSha256, releaseRoot: releaseNode },
@@ -1508,17 +1518,17 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
             }
             if (action === 'execute') {
               attempted = true;
-              syncDirectory(stagingRoot, stagingNode);
+              syncDirectory(stagingRoot, stagingNode, volume);
             }
             return { status: 'published' as const, receipt };
           }
           requireValue(!selectionOrder);
           if (action !== 'execute') return { status: 'interrupted' as const };
           attempted = true;
-          syncDirectory(stagingRoot, stagingNode);
-          syncDirectory(releasesRoot, e.stores.releases);
-          checkNode(published, releaseNode, true);
-          recordUpgradePublication(publicationRecord, effectiveReceipt, stagingNode, guard);
+          syncDirectory(stagingRoot, stagingNode, volume);
+          syncDirectory(releasesRoot, e.stores.releases, volume);
+          checkPinnedNode(published, releaseNode, true);
+          recordUpgradePublication(publicationRecord, effectiveReceipt, stagingNode, guard, volume);
           return { status: 'published' as const, receipt };
         });
         await confirmCut();
@@ -1547,10 +1557,10 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
                   guardSelection();
                   requireValue(signatureValid(selectionProof, signature));
                   recordUpgradePublication(selectionRecord, bytes({ proof: JSON.parse(selectionProof.toString()), signature }),
-                    stagingNode, guardSelection);
+                    stagingNode, guardSelection, volume);
                 }
                 guardSelection();
-                syncDirectory(stagingRoot, stagingNode);
+                syncDirectory(stagingRoot, stagingNode, volume);
                 const signature = await Reflect.apply(registeredSign, signer, [bytes(selectionOrder)]);
                 guardSelection();
                 await selectReserved(canonicalize({ order: selectionOrder, signature }), guardSelection, lease, reverify, guard,
@@ -1623,7 +1633,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
           attempted = true;
           const fd = openSync(stage, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
           try {
-            const node = pin(fstatSync(fd, { bigint: true }));
+            const node = pin(fstatSync(fd, { bigint: true }), volume);
             let envelope: Buffer;
             try {
               const body: RecordBody = { format: 'patrick-installed-selection-record-v1', authorization: signed, node };
@@ -1635,14 +1645,14 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
               const confirmed = await readState(lease, id, next.order.generation.id, node);
               checkSelection(lease);
               requireValue(canonicalize(confirmed) === canonicalize(state));
-              checkNode(stage, node, false);
+              checkPinnedNode(stage, node, false);
             } catch (error) {
               if (checkLocal) {
                 checkLocal();
-                const empty = checkNode(stage, node, false);
+                const empty = checkPinnedNode(stage, node, false);
                 requireValue(empty.size === 0n && empty.nlink === 1n);
                 unlinkSync(stage);
-                syncDirectory(e.root, e.rootNode);
+                syncDirectory(e.root, e.rootNode, volume);
                 attempted = false;
               }
               throw error;
@@ -1653,11 +1663,11 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
           } finally { closeSync(fd); }
           checkSelection(lease);
           linkSync(stage, record);
-          syncDirectory(history, e.stores.history);
+          syncDirectory(history, e.stores.history, volume);
           checkSelection(lease);
           // After this point the record forbids a second attempt even on restart.
           renameSync(stage, currentPath);
-          syncDirectory(e.root, e.rootNode);
+          syncDirectory(e.root, e.rootNode, volume);
           // Only a successful owner fsync can issue this signature. Its create-only
           // history name is a third link to the same authenticated inode. A visible
           // signature proves the earlier pointer barrier even if the final history
@@ -1665,17 +1675,17 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
           const visible = await readState(lease, id);
           checkSelection(lease);
           requireValue(visible.current?.sha256 === next.sha256 && visible.pending?.sha256 === next.sha256);
-          const selected = pin(stat(currentPath));
+          const selected = pin(stat(currentPath), volume);
           const payload = completionBytes(next, selected);
           const signature = await Reflect.apply(registeredSign, signer, [payload]);
           checkSelection(lease);
           const confirmed = await readState(lease, id);
           checkSelection(lease);
           requireValue(signatureValid(payload, signature) && canonicalize(confirmed) === canonicalize(visible));
-          requireValue(canonicalize(pin(stat(currentPath))) === canonicalize(selected));
+          requireValue(canonicalize(pin(stat(currentPath), volume)) === canonicalize(selected));
           checkSelection(lease);
           linkSync(currentPath, join(history, id + '.' + Buffer.from(signature, 'base64').toString('hex') + '.durable'));
-          syncDirectory(history, e.stores.history);
+          syncDirectory(history, e.stores.history, volume);
           const observed = await readState(lease, id);
           boundary(lease);
           requireValue(observed.current?.sha256 === next.sha256 && !observed.pending);
@@ -1703,7 +1713,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       const writerNode = e.hubRole!.writerNode;
       function checkWriter() {
         lease.guard();
-        const info = checkNode(path, writerNode, false, e.hubOwner?.uid);
+        const info = checkPinnedNode(path, writerNode, false, e.hubOwner?.uid);
         requireValue((info.mode & 0o7777n) === 0o600n);
       }
       checkWriter();

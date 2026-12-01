@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { afterEach, expect, test, vi } from 'vitest';
 import { openDatabase, recoveryWriteAllowed, createRecoveryRuntimeGate } from '@patrick/storage';
@@ -14,7 +14,7 @@ import { createGenerationReader, createGenerationStore, reserveServiceWriter, wi
 import { loadAutoloopKernel, replayAutoloopProjection } from '../../deploy/runtime/autoloop-kernel.js';
 import { createLocalRecoveryRuntime } from '../../deploy/runtime/local-admission.js';
 import * as installedCli from '../../deploy/runtime/cli.js';
-import { canonicalize } from '../../deploy/lib/release.mjs';
+import { canonicalize, sha256 } from '../../deploy/lib/release.mjs';
 import { autoloopHub } from '../../deploy/lib/deployment-templates.mjs';
 import { publishStagedDeployment, stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate,
   type AdmittedDeployment, type EmittedReleaseExpectation, type EmittedReleaseTrustPolicy, type ExclusiveRuntimeStaging,
@@ -76,8 +76,8 @@ type SignedCandidate = {
   pins: { expected: EmittedReleaseExpectation; policy: EmittedReleaseTrustPolicy };
 };
 
-async function fixture({ retainWal = false, signedCandidate, nativeState }: {
-  retainWal?: boolean; signedCandidate?: SignedCandidate; nativeState?: 'keyed' | 'empty';
+async function fixture({ retainWal = false, signedCandidate, nativeState, newBoot = false }: {
+  retainWal?: boolean; signedCandidate?: SignedCandidate; nativeState?: 'keyed' | 'empty'; newBoot?: boolean;
 } = {}) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'installed-recovery-'));
   temporary.push(root);
@@ -107,9 +107,11 @@ async function fixture({ retainWal = false, signedCandidate, nativeState }: {
     const checked = await verifyEmittedRuntimeCandidate(archive, { staging, ...signedCandidate.pins });
     const staged = await stageVerifiedEmittedRuntime(checked, { staging, destination: join(stagingRoot, 'deployment') });
     await publishStagedDeployment(checked, staged);
+  } else directory(releasePath);
+  if (signedCandidate || newBoot) {
     directory(installation + '.owner');
     ownerLockNode = fenceFile(join(installation + '.owner', 'lease.sqlite'));
-  } else directory(releasePath);
+  }
   const owner = ownerLockNode ? undefined : temporaryOwner;
   const releaseRoot = pin(releasePath);
   const hubKernel = signedCandidate && await loadAutoloopKernel(join(releasePath, autoloopHub.root, autoloopHub.initializer), () => {});
@@ -162,14 +164,36 @@ async function fixture({ retainWal = false, signedCandidate, nativeState }: {
     lockNode: fenceFile(join(hubControl + '.owner', 'lease.sqlite')) };
   const keys = generateKeyPairSync('ed25519');
   const signer = { async signRecord(value: Uint8Array) { return sign(null, value, keys.privateKey).toString('base64'); } };
-  const enrollment = {
+  const enrollment: GenerationEnrollment = {
     installationId: 'installation-1', hostId: 'mac-1', root: installation, rootNode, stores, serviceRole, hubRole,
     ...(ownerLockNode && { ownerLockNode }),
     identity: { accountId: 'owner', scopeId: 'scope', domains: ['personal'], deviceId: 'mac-1', configRevision: '1' },
     publicKey: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(), target,
     releases: [release],
     generations: [currentGeneration, successor],
-  } satisfies GenerationEnrollment;
+  };
+  if (newBoot) {
+    const source = fileURLToPath(new URL('../../deploy/host-controller/main.cc', import.meta.url));
+    const controllerPath = join(root, 'controller');
+    execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+      '-O2', source, '-o', controllerPath], { cwd: root, timeout: 30_000 });
+    const fd = openSync(installation, 'r');
+    try {
+      enrollment.volume = {
+        apfsUuid: execFileSync(controllerPath, ['read-volume-uuid'], {
+          stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8', timeout: 5000, env: {},
+        }).trim(),
+        controllerPath,
+        controllerSha256: sha256(readFileSync(controllerPath)),
+      };
+    } finally { closeSync(fd); }
+    const oldDevice = String(BigInt(rootNode.device) + 1n);
+    for (const node of [rootNode, ownerLockNode!, ...Object.values(stores), ...Object.values(serviceRole).filter(
+      (value): value is GenerationEnrollment['rootNode'] => typeof value === 'object'), ...Object.values(hubRole),
+      ...enrollment.generations.flatMap(generation => [generation.releaseRoot, generation.dataRoot, ...Object.values(generation.roles)])]) {
+      node.device = oldDevice;
+    }
+  }
   const store = createGenerationStore(enrollment, owner, signer);
   const order = store.order('initial', null, currentGeneration.id);
   const selected = await store.select(canonicalize({ order, signature: await signer.signRecord(Buffer.from(canonicalize(order))) }));
@@ -280,6 +304,30 @@ async function fixture({ retainWal = false, signedCandidate, nativeState }: {
     }
   }
 }
+
+test.skipIf(process.platform !== 'darwin')('preserves signed selection history and writer fences after APFS renumbering', async () => {
+  const host = await fixture({ newBoot: true });
+  const history = join(host.enrollment.root, 'history');
+  const retained = readFileSync(join(history, 'initial.json'));
+  const legacy = { ...host.enrollment };
+  delete legacy.volume;
+  expect(() => createGenerationReader(legacy, host.owner)).toThrow('INSTALLED_ROOT_OWNER_INVALID');
+  const before = await createGenerationReader(host.enrollment, host.owner).observe('initial');
+  expect(before.current?.sha256).toBe(host.selectedSha256);
+  expect(before.pending).toBeNull();
+
+  const service = reserveServiceWriter(host.enrollment, 'foreground');
+  try {
+    await expect(installedCli.runInstalledRecovery(host.registration)).rejects.toThrow('INSTALLED_SERVICE_WRITER_BUSY');
+  } finally { service.release(); }
+  await expect(installedCli.runInstalledRecovery(host.registration)).resolves.toMatchObject({
+    status: 'selected', generationId: 'recovered',
+  });
+  const after = await createGenerationReader(host.enrollment, host.owner).observe('initial');
+  expect(after.current?.order.previous).toBe(host.selectedSha256);
+  expect(after.historical?.sha256).toBe(host.selectedSha256);
+  expect(readFileSync(join(history, 'initial.json'))).toEqual(retained);
+});
 
 test.skipIf(process.platform !== 'darwin')('refuses recovery while the selected Service or Hub holds its writer lock', async () => {
   const host = await fixture();

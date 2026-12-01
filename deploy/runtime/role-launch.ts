@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { leased, type ExclusiveRuntimeStaging, type RuntimeLease } from '../lib/emitted-release.mjs';
 import type { AdmittedDeployment } from '../lib/emitted-release.mjs';
 import { bindRegistration, projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
+import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume } from '../lib/installed-volume.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, sha256 } from '../lib/release.mjs';
 import type { RuntimeProvisioningInput } from './composition.js';
 import { startHubProcess, type HubProcess } from './hub-process.js';
@@ -137,7 +138,8 @@ function launchSelectedHubRole(
 
   const roleRoot = hubControlRoot(root);
   const rulesPath = join(roleRoot, 'rules.json');
-  const roleOwner = createInstalledHubRoleOwner(root, hubRole);
+  const volume = bindInstalledVolume(root, generationBinding.value.rootNode, generationBinding.value.volume, process.geteuid!());
+  const roleOwner = createInstalledHubRoleOwner(root, hubRole, volume);
   const roleSha256 = generationHubRoleDigest(generationBinding.value);
   let resolveReady!: (value: StartedHub) => void;
   let rejectReady!: (error: unknown) => void;
@@ -177,9 +179,16 @@ function launchSelectedHubRole(
         validate();
         const rules = await readRegularFile(rulesPath, 128 * 1024, { root: roleRoot, validate });
         if (sha256(rules) !== rulesSha256) throw new Error('INSTALLED_HUB_RULES_INVALID');
-        await startHubProcess({ entry: hub.entry, commit: hub.commit, database, rulesPath, rulesSha256,
-          writerFence: { path: hubWriterFencePath(root), node: hubRole.writerNode },
-          hubHome: join(root, 'data', generation.id, autoloopHubDirectory), uid, gid, host, port, publicUrl },
+        const liveNode = (path: string, node: GenerationNode) => {
+          const info = lstatSync(path, { bigint: true });
+          if (!matchesInstalledNode(info, node, volume)) throw new Error('INSTALLED_HUB_REGISTRATION_REQUIRED');
+          return { ...node, device: String(info.dev) };
+        };
+        const hubHome = join(root, 'data', generation.id, autoloopHubDirectory);
+        const writerPath = hubWriterFencePath(root);
+        await startHubProcess({ entry: hub.entry, commit: hub.commit, database: liveNode(join(hubHome, 'hub.db'), database), rulesPath, rulesSha256,
+          writerFence: { path: writerPath, node: liveNode(writerPath, hubRole.writerNode) },
+          hubHome, uid, gid, host, port, publicUrl },
         validate, child => {
           runtime = child;
           signal?.addEventListener('abort', stopChild, { once: true });
@@ -614,10 +623,10 @@ export function ownerBootstrapControlEndpoint(root: string): string {
   return join(root, 'runtime', 'service-control', 'owner.sock');
 }
 
-function checkPinnedDirectory(path: string, pin: GenerationNode, uid: number, mode?: number) {
+function checkPinnedDirectory(path: string, pin: GenerationNode, uid: number, volume?: InstalledVolume, mode?: number) {
   const info = lstatSync(path, { bigint: true });
   if (!info.isDirectory() || realpathSync.native(path) !== path || info.uid !== BigInt(uid) ||
-      String(info.dev) !== pin.device || String(info.ino) !== pin.inode || String(info.birthtimeNs) !== pin.birthtimeNs ||
+      !matchesInstalledNode(info, pin, volume) ||
       (mode !== undefined && (info.mode & 0o7777n) !== BigInt(mode))) throw ownerControlInvalid();
 }
 
@@ -661,15 +670,15 @@ function validateOwnerControlSocket(endpoint: string, expectedUid: number, pinne
   return { dev: info.dev, ino: info.ino };
 }
 
-function verifyControllerOwnerControlDirectory(enrollment: GenerationEnrollment) {
+function verifyControllerOwnerControlDirectory(enrollment: GenerationEnrollment, volume?: InstalledVolume) {
   const role = enrollment.serviceRole;
   if (!role?.controllerOwned) throw ownerControlInvalid();
-  checkPinnedDirectory(enrollment.root, enrollment.rootNode, 0);
+  checkPinnedDirectory(enrollment.root, enrollment.rootNode, 0, volume);
   const runtime = join(enrollment.root, 'runtime');
   const runtimeInfo = lstatSync(runtime);
   if (!runtimeInfo.isDirectory() || realpathSync.native(runtime) !== runtime ||
       runtimeInfo.uid !== 0 || (runtimeInfo.mode & 0o022) !== 0) throw ownerControlInvalid();
-  checkPinnedDirectory(join(runtime, 'service-control'), role.rootNode, 0, 0o700);
+  checkPinnedDirectory(join(runtime, 'service-control'), role.rootNode, 0, volume, 0o700);
 }
 
 export async function serveInstalledOwnerBootstrapControl(
@@ -1005,6 +1014,8 @@ export async function runSelectedServiceSupervisor(program: SupervisorProgram, e
   }
   const ownerEndpoint = ownerControl?.endpoint;
   if (ownerControl !== undefined && !authority) throw ownerControlInvalid();
+  const volume = ownerEndpoint === undefined ? undefined :
+    bindInstalledVolume(binding.value.root, binding.value.rootNode, binding.value.volume, 0);
   if (ownerEndpoint !== undefined) {
     const expectedDir = join(binding.value.root, 'runtime', 'service-control');
     if (typeof ownerEndpoint !== 'string' || resolve(ownerEndpoint) !== ownerEndpoint ||
@@ -1090,7 +1101,7 @@ export async function runSelectedServiceSupervisor(program: SupervisorProgram, e
         expectedUid: 0,
         verifyDirectory() {
           binding.validate();
-          verifyControllerOwnerControlDirectory(binding.value);
+          verifyControllerOwnerControlDirectory(binding.value, volume);
         },
       },
     ));

@@ -216,6 +216,14 @@ Darwin 候选构建通过 `--autoloop-root` 将固定提交 `45aecbf578289cda72d
 
 Darwin 控制器的 `run-role service`、`run-role hub` 和 `run-role worker` 共用 `/Library/Application Support/PAtrick/controller-v1` 宿主登记。该目录中的 `node` 为登记的 Node 可执行文件。每个角色目录含 `account` 和 `entry.mjs`。`account` 的一行内容为数字 `UID:GID`，末尾带换行。控制器读取已登记角色的 `account`，发现 UID 重复即拒绝启动。`entry.mjs` 由宿主提供，负责注入已登记的运行时能力和发布验签材料。
 
+### 重启后的安装卷核验
+
+2026-12-01 在登记 Mac 上诊断重启后的 Service 故障时，安装根的 Darwin 设备编号已变化，inode 与纳秒创建时间读回匹配。可信宿主可在代次登记和 Service 角色登记中提供同一 `volume`。字段包括已独立复核的 `apfsUuid`、受保护控制器的 `controllerPath` 和 `controllerSha256`。控制器通过 `read-volume-uuid` 从继承的安装根目录描述符读取 APFS UUID。运行时将已登记设备编号关联到当前卷设备编号，每次核验仍检查物理路径、inode、创建时间、属主及权限。旧登记缺少 `volume` 时继续执行原有设备编号检查。
+
+更新已有宿主前，先排空角色，从独立宿主登记或经所有者核验的卷清单确认 APFS UUID。使用获准签名包中的控制器与运行时更新受保护的宿主和角色入口，保留原有设备字段、签名代次历史和写者围栏，复验当前及历史选择后再启动。发布新代次沿用该安装卷登记的设备字段。若卷或节点不匹配，保留现场与当前代次。合成设备编号变化的测试覆盖历史签名读回和本机恢复选择，实际已安装实例的升级与整机重启仍待验收。
+
+### 角色连接
+
 Darwin 候选工作流为每种架构编译生产配置的 `patrick-host-controller`。构建作业运行一次无参数调用检查退出码，将可执行文件、SHA-256 和字节数加入运行时材料工件。验收控制器交付时运行 `node scripts/verify-hosted-candidates.mjs <run-id> --require-controller`，独立核对下载字节、回执和 Mach-O 架构，并输出供宿主登记核对的控制器摘要。原命令继续支持历史构建。宿主在发布验签和登记时使用经可信渠道审核的摘要。
 
 控制器以目录搜索权限逐级打开宿主登记路径，检查 root 属主、权限及扩展 ACL，并核对调用进程的真实与有效 UID/GID。宿主登记的父目录可使用 `0711`，角色无需列出其中的内容。通过后以角色登记目录为工作目录执行对应入口，并清理继承的环境和额外文件描述符。角色入口可从自己的登记设置工作目录和专用 `HOME`。

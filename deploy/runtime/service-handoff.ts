@@ -4,6 +4,7 @@ import type { Socket } from 'node:net';
 import { hostname } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { bindRegistration, projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
+import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import { canonicalize, sha256 } from '../lib/release.mjs';
 import { generationHubDatabase, serviceDataDirectory, type GenerationNode, type InstalledGeneration } from './lifecycle-generation.js';
 import type { SelectedRuntimePaths } from './role-launch.js';
@@ -16,6 +17,7 @@ export type ServiceHandoffAuthority = Readonly<{
 export type SupervisedServiceRegistration = Readonly<{
   root: string;
   rootNode: GenerationNode;
+  volume?: InstalledVolumeEnrollment;
   installationId: string;
   hostId: string;
   identity: HostIdentity;
@@ -235,36 +237,46 @@ export function verifyServiceSelection(frame: unknown, key: ReturnType<typeof se
   return signed;
 }
 
-function checkNode(path: string, pin: GenerationNode, directory: boolean, uid: number, gid?: number, mode?: number) {
+function checkNode(path: string, pin: GenerationNode, directory: boolean, uid: number, volume: InstalledVolume | undefined,
+  gid?: number, mode?: number) {
   const info = lstatSync(path, { bigint: true });
-  if (!pin || realpathSync.native(path) !== path || info.uid !== BigInt(uid) ||
+  if (realpathSync.native(path) !== path || info.uid !== BigInt(uid) ||
       (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n) ||
-      String(info.dev) !== pin.device || String(info.ino) !== pin.inode || String(info.birthtimeNs) !== pin.birthtimeNs ||
+      !matchesInstalledNode(info, pin, volume) ||
       (info.mode & 0o7022n) !== 0n || (gid !== undefined && info.gid !== BigInt(gid)) ||
       (mode !== undefined && (info.mode & 0o7777n) !== BigInt(mode))) throw serviceHandoffError();
 }
 
-export function validateSupervisedServiceAccount(registration: SupervisedServiceRegistration) {
+function admitSupervisedServiceAccount(registration: SupervisedServiceRegistration) {
   const { root, captureHost, uid, gid } = registration;
   if (process.platform !== 'darwin' || !accountId(uid) || !accountId(gid) ||
       process.getuid?.() !== uid || process.geteuid?.() !== uid ||
       process.getgid?.() !== gid || process.getegid?.() !== gid || captureHost !== hostname() ||
       typeof root !== 'string' || root === sep || resolve(root) !== root ||
       !identifier(registration.installationId) || !identifier(registration.hostId)) throw serviceHandoffError();
-  checkNode(root, registration.rootNode, true, 0);
-  for (let ancestor = dirname(root); ; ancestor = dirname(ancestor)) {
-    const info = lstatSync(ancestor);
-    if (!info.isDirectory() || info.uid !== 0 || ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)) {
-      throw serviceHandoffError();
+  const volume = bindInstalledVolume(root, registration.rootNode, registration.volume, 0);
+  function validate() {
+    checkNode(root, registration.rootNode, true, 0, volume);
+    for (let ancestor = dirname(root); ; ancestor = dirname(ancestor)) {
+      const info = lstatSync(ancestor);
+      if (!info.isDirectory() || info.uid !== 0 || ((info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0)) {
+        throw serviceHandoffError();
+      }
+      if (ancestor === sep) break;
     }
-    if (ancestor === sep) break;
   }
+  validate();
+  return { volume, validate };
+}
+
+export function validateSupervisedServiceAccount(registration: SupervisedServiceRegistration) {
+  admitSupervisedServiceAccount(registration);
 }
 
 export function admitSupervisedServiceSelection(registration: SupervisedServiceRegistration, challenge: string, frame: unknown) {
   const binding = bindRegistration(() => registration);
   const fixed = binding.value;
-  validateSupervisedServiceAccount(fixed);
+  const account = admitSupervisedServiceAccount(fixed);
   const signed = verifyServiceSelection(frame, serviceHandoffKey(fixed.publicKey));
   const { selection } = signed;
   const { generation, selectionSha256, session, uid, gid } = selection;
@@ -291,13 +303,13 @@ export function admitSupervisedServiceSelection(registration: SupervisedServiceR
   function assertCurrent() {
     binding.validate();
     selectedPaths.validate();
-    validateSupervisedServiceAccount(fixed);
+    account.validate();
     for (const store of ['data', 'releases']) {
       const path = join(fixed.root, store);
       const info = lstatSync(path);
       if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o7022) !== 0) throw serviceHandoffError();
     }
-    checkNode(releaseRoot, generation.releaseRoot, true, 0);
+    checkNode(releaseRoot, generation.releaseRoot, true, 0, account.volume);
     const runtimeRoot = join(releaseRoot, 'runtime');
     const runtime = lstatSync(runtimeRoot, { bigint: true });
     const mode = runtime.mode & 0o7777n;
@@ -308,11 +320,11 @@ export function admitSupervisedServiceSelection(registration: SupervisedServiceR
       const info = lstatSync(join(runtimeRoot, entry), { bigint: true });
       if (!info.isFile() || info.nlink !== 1n || info.uid !== 0n || (info.mode & 0o7777n) !== 0o644n) throw serviceHandoffError();
     }
-    checkNode(generationRoot, generation.dataRoot, true, 0, undefined, 0o711);
-    checkNode(dataRoot, generation.roles.service!, true, uid, gid, 0o700);
+    checkNode(generationRoot, generation.dataRoot, true, 0, account.volume, undefined, 0o711);
+    checkNode(dataRoot, generation.roles.service!, true, uid, account.volume, gid, 0o700);
     for (const name of ['service.sqlite', 'answers.sqlite', 'credentials', 'blobs', 'projections'] as const) {
       const directory = !name.endsWith('.sqlite');
-      checkNode(join(dataRoot, name), generation.roles[name], directory, uid, gid, directory ? 0o700 : 0o600);
+      checkNode(join(dataRoot, name), generation.roles[name], directory, uid, account.volume, gid, directory ? 0o700 : 0o600);
     }
   }
   assertCurrent();

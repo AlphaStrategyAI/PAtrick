@@ -1,4 +1,5 @@
 import type { DeploymentKey, DeploymentRole, EmittedReleaseProfile } from './deployment-templates.mjs';
+import type { InstalledVolume } from './installed-volume.mjs';
 export type DarwinTarget = Readonly<{ os: 'darwin'; arch: 'arm64' | 'x64' }>;
 export type SchemaInterval = Readonly<{ min: number; max: number }>;
 export type EmittedSourceIdentity = Readonly<{
@@ -41,7 +42,7 @@ export interface ExclusiveRuntimeStaging {
 type InstalledOwnerNode = Readonly<{ device: string; inode: string; birthtimeNs: string }>;
 export function createInstalledRootOwner(registration: Readonly<{
   root: string; rootNode: InstalledOwnerNode; lockNode: InstalledOwnerNode;
-}>): ExclusiveRuntimeStaging;
+}>, volume?: InstalledVolume): ExclusiveRuntimeStaging;
 declare const runtimeLease: unique symbol;
 /** The live value is issued only to a `leased` callback and expires with it. */
 export type RuntimeLease = Readonly<{ root: string; guard(): void; readonly [runtimeLease]: true }>;

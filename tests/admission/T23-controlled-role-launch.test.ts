@@ -13,6 +13,7 @@ import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { applyHostRegistry, planHostRegistry, readHostRegistry } from '../../deploy/host/registry.js';
 import { servicePreflight } from '../../deploy/lib/deployment-templates.mjs';
+import { bindInstalledVolume, matchesInstalledNode } from '../../deploy/lib/installed-volume.mjs';
 import { reserveControllerServiceSession, reserveServiceWriter, type GenerationEnrollment } from '../../deploy/runtime/lifecycle-generation.js';
 import { createRuntimeProvisioning } from '../../deploy/runtime/composition.js';
 import {
@@ -414,6 +415,48 @@ const localClangSha = '1590ac950a3d627817d09ade5cb60b2115f17a72182a3141e010b4bcc
 const localNodeSha = '533bd644c5ae0e0ea3a80e433aad16b817447ccba1e1eea701875eac80cb75d4';
 const source = fileURLToPath(new URL('../../deploy/host-controller/main.cc', import.meta.url));
 const project = fileURLToPath(new URL('../..', import.meta.url));
+
+test.skipIf(process.platform !== 'darwin')('the controller binds a renumbered APFS volume using an inherited directory', async ({ onTestFinished }) => {
+  const root = await mkdtemp('/private/tmp/patrick-volume-probe-');
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const controller = join(root, 'controller');
+  execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+    '-O2', source, '-o', controller], { cwd: root, timeout: 30_000 });
+  function observe(path: string) {
+    const descriptor = openSync(path, 'r');
+    try {
+      return spawnSync(controller, ['read-volume-uuid'], {
+        env: {}, stdio: ['ignore', 'pipe', 'pipe', descriptor], encoding: 'utf8', timeout: 5000,
+      });
+    } finally { closeSync(descriptor); }
+  }
+  const observed = observe(root);
+  expect(observed.status, observed.stderr).toBe(0);
+  expect(observed.stdout).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\n$/);
+  expect(observe('/private/tmp').stdout).toBe(observed.stdout);
+  expect(observe(controller)).toMatchObject({ status: 78, stdout: '' });
+  expect(spawnSync(controller, ['read-volume-uuid', root], { env: {} }).status).toBe(64);
+
+  const info = await stat(root, { bigint: true });
+  const pin = { device: String(info.dev + 1n), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs) };
+  const registration = {
+    apfsUuid: observed.stdout.trim(),
+    controllerPath: controller,
+    controllerSha256: await digest(controller),
+  };
+  const volume = bindInstalledVolume(root, pin, registration, process.geteuid!());
+  expect(matchesInstalledNode(info, pin)).toBe(false);
+  expect(matchesInstalledNode(info, pin, volume)).toBe(true);
+  expect(matchesInstalledNode(info, { ...pin, device: String(info.dev) }, volume)).toBe(false);
+  expect(matchesInstalledNode(info, { ...pin, birthtimeNs: '0' }, volume)).toBe(false);
+  expect(matchesInstalledNode({ ...info, dev: info.dev + 2n }, pin, volume)).toBe(false);
+  expect(() => bindInstalledVolume(root, { ...pin, inode: '0' }, registration, process.geteuid!()))
+    .toThrow('INSTALLED_VOLUME_IDENTITY_INVALID');
+  expect(() => bindInstalledVolume(root, pin, { ...registration, apfsUuid: '00000000-0000-0000-0000-000000000000' }, process.geteuid!()))
+    .toThrow('INSTALLED_VOLUME_IDENTITY_INVALID');
+  expect(() => bindInstalledVolume(root, pin, { ...registration, controllerSha256: '0'.repeat(64) }, process.geteuid!()))
+    .toThrow('INSTALLED_VOLUME_IDENTITY_INVALID');
+});
 
 test.skipIf(process.platform !== 'darwin' || process.getuid?.() === 0).each([0, 10_001])(
   'the Service uses its inherited socket without reopening it after waiting %i ms', async readyDelay => {

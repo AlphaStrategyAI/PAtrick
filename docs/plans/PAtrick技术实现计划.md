@@ -740,7 +740,7 @@ T23 的 `2c25555` 托管候选已在目标 MacBook Pro 的系统目录完成验�
 
 目标 Mac 曾在 `b70d436` 的 Service 握手中遇到打开 `/dev/fd/3` 的权限错误。`d7f1043` 直接接管继承的套接字，实机启动和 launchd 停启通过。`f94efdb` 打包后的 Service 在目标 Mac 的桌面 UID 501 下用合成 Vault 验证了补采、投影和排空。Service UID 402 的常驻补采仍待验收。[T27 签名候选回执](../operations/evidence/t27-arm64-service-candidate-f94efdb.json)
 
-2026-12-01，登记 Mac 的系统日志记录到历史 Hub 入口打开 `/dev/fd/3` 时发生 `EACCES`。Hub 与 Worker 的回归用例复现该错误，并在改为直接接管继承连接后验证就绪、关停与描述符释放。另在 Service 登记中发现安装根的设备编号在整机重启后变化，路径、inode、创建时间及属主读回匹配。系统域启动和重启准入仍待实测。
+2026-12-01，登记 Mac 的系统日志记录到历史 Hub 入口打开 `/dev/fd/3` 时发生 `EACCES`。Hub 与 Worker 的回归用例复现该错误，并在改为直接接管继承连接后验证就绪、关停与描述符释放。Service 故障来自重启后的设备编号变化。运行时支持由可信宿主在登记中绑定 APFS 卷 UUID，继续核对文件身份及写者围栏。模拟设备编号变化的恢复用例验证了原签名记录读回及后继代次选择。受保护的宿主登记更新、系统域启动和整机重启仍待实测。[安装卷核验](../operations/release-report.md#重启后的安装卷核验)
 
 包含 macOS 卸载控制器的 `d0ae0ce` `arm64` 候选已在目标 Mac 上复现构建、签名并验签。隔离测试通过 45 项，覆盖代次切换、已登记服务文件移除、数据保留与中断后的回执补记。签名公钥登记、Service 启动诊断和系统域验收仍待完成。[T23 签名候选回执](../operations/evidence/t23-arm64-uninstall-candidate-d0ae0ce.json)
 

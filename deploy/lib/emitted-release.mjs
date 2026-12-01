@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, realpa
 import { chmod, chown, link, mkdir, open, opendir, rmdir, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { matchesInstalledNode } from './installed-volume.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS as limits, sha256, validatePaths } from './release.mjs';
 
 import { autoloopHub, hasAutoloopHub, checkDeploymentRecord, deploymentPaths, deploymentRole, releaseProfile, nativeProfile, completeProfile, servicePreflight,
@@ -376,7 +377,7 @@ export function inside(root, path) {
   return path;
 }
 
-export function createInstalledRootOwner(registration) {
+export function createInstalledRootOwner(registration, volume) {
   shape(registration, 'root rootNode lockNode', 'installed root owner');
   const { root } = registration;
   const pin = (value) => {
@@ -392,15 +393,13 @@ export function createInstalledRootOwner(registration) {
   const rootTree = ancestry(root, root);
   const lockTree = ancestry(directory, directory);
   const uid = BigInt(process.geteuid());
-  const matches = (info, expected) => String(info.dev) === expected.device && String(info.ino) === expected.inode &&
-    String(info.birthtimeNs) === expected.birthtimeNs;
   function validate() {
     try {
       recheck(rootTree);
       recheck(lockTree);
       const info = stat(lockPath);
-      check(matches(stat(root), rootNode) && (stat(directory).mode & 0o7777n) === 0o700n &&
-        matches(info, lockNode) && info.isFile() && info.nlink === 1n && info.uid === uid &&
+      check(matchesInstalledNode(stat(root), rootNode, volume) && (stat(directory).mode & 0o7777n) === 0o700n &&
+        matchesInstalledNode(info, lockNode, volume) && info.isFile() && info.nlink === 1n && info.uid === uid &&
         (info.mode & 0o7777n) === 0o600n, 'invalid owner nodes');
     } catch (error) {
       throw new Error('INSTALLED_ROOT_OWNER_INVALID', { cause: error });
