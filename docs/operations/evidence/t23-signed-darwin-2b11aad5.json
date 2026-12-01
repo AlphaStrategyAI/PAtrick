@@ -31,6 +31,29 @@
       "passedPresigningScenarios": 4
     }
   },
+  "targetMacFixtures": {
+    "isolatedRecoveryTestsPassed": 21,
+    "isolatedSystemInstallTestsPassed": 1,
+    "registeredServiceUidVaultTestsPassed": 1
+  },
+  "installedHostPreflight": {
+    "currentGeneration": "first-generation",
+    "currentSelectionSha256": "85a5ab7180c34011ce1dd630b44e847ed7e8ae83dcc0cfaa3152121e485f6e34",
+    "currentPackageSha256": "de58e40d26137da2aaaf64b64839ecb1547d388fc23787be6d7178682281559f",
+    "apfsVolumeReadbackMatched": true,
+    "upgradePreview": {
+      "planSha256": "aa3332cc47d3fd0d690ba81993b0a5bbf070bf8519823ace708540e903a20d8b",
+      "currentSchema": 1,
+      "targetSchema": 1,
+      "activationAuthorized": false
+    },
+    "writerFence": {
+      "code": "INSTALLED_SERVICE_DRAIN_REQUIRED",
+      "pendingSessionMatchesSelection": true,
+      "pendingSessionRecordedAt": "2026-11-27T02:57:24.291Z",
+      "bootedAt": "2026-11-30T10:02:43.000Z"
+    }
+  },
   "installedHostAcceptance": "pending",
   "providerPilotAcceptance": "pending",
   "promotion": "pending"

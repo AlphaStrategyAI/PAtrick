@@ -28,6 +28,8 @@ RecoverySet 使用可信宿主登记的签名端口签出 manifest。恢复验�
 
 2026-11-30，`00981308` 的 `arm64` 部署材料两次构建清单一致，解包复验和四项运行场景通过。一次性本机验收密钥签出的包摘要为 `e60e2f43106e5ff553b20e9bd373cf6a773cbcff91d3cb3e481cbc541a464646`，清单摘要为 `11c98111470aa842b14a411333e898559758dda9c7f6420ebfd6925246b0c45b`。T22 代次测试通过 19 项。签名包内的 `runtime/cli.mjs` 在当前用户的临时登记中首次选择恢复代次，再以同一操作 ID 读回。测试用锁定的 Hub 内核重放事实并核对投影和卡片索引，同时核对后续撤回、零外写和飞书重授权状态。停机证明和只读对账仍由测试提供。
 
+2026-12-01，登记的 Mac 使用 `2b11aad5` 的发布签名 `arm64` 包重跑 `T22-installed-generation.test.ts` 和 `T22-single-host-acceptance.test.ts`，通过 21 项。包内 `runInstalledRecovery` 在临时代次重放较新撤回、核验原生 Hub 卡片索引并读回同一签名选择，确认零外写及飞书待重授权。系统实例仍等待旧 Service 会话的排空核验。写者围栏的预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。[签名包与宿主预检](evidence/t23-signed-darwin-2b11aad5.json)
+
 ### 本人核定导入
 
 本地备份不可用时，可信宿主可在本人认证后调用 `createOwnerRecoveryImporter(...).importSurvivors(input)`，逐域核定明确批准的幸存文件。导入使用新 epoch，核对字节及摘要，由 `recovery_import_objects` 保存清单。已完成且身份及不可变请求匹配时可读回原回执。失败保持 `blocked`，成功状态为 `imported`，后续写入仍需新的准入。导入过程不自动重发外部效果。

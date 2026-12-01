@@ -338,7 +338,9 @@ Service 通过原生控制器交付的 fd 3 领取选定代次。监督端核对
 
 同日，提交 `2b11aad5` 的双架构作业通过。下载后分别复核了 489 个载荷文件、SQLite 原生扩展、宿主控制器和四项签名前执行回执。两个候选使用本机新建的专用 Ed25519 发布密钥签出。重新读取留存的两个包后，使用独立读回的公钥联合验签，拒绝错误公钥和互换架构。后续验收须引用回执中的同一对签名包摘要。[双架构签名回执](evidence/t23-signed-darwin-2b11aad5.json)
 
-管理员只读检查确认当前系统作业仍使用 `d7f1043`。Service 记录 `INSTALLED_SERVICE_SUPERVISOR_PROTOCOL_INVALID`，Hub 在重开 `/dev/fd/3` 时返回 `EACCES`。签名候选已包含对 Hub 和 Worker 继承套接字的修复。宿主公钥登记、候选安装、整机重启和生命周期验收仍待完成。
+管理员检查确认当前系统作业仍使用 `d7f1043`。Service 记录 `INSTALLED_SERVICE_SUPERVISOR_PROTOCOL_INVALID`，Hub 在重开 `/dev/fd/3` 时返回 `EACCES`。签名候选已包含对 Hub 和 Worker 继承套接字的修复。使用管理员拥有的临时目录和同一签名 `arm64` 包重跑系统域初装，1 项通过，核对独立 Service 账号、写者围栏和 Worker 回执。
+
+登记实例的 APFS 设备号已变化，inode 和创建时间与原登记相符。使用复核过的原生控制器读取的 APFS 卷 UUID 与系统读数一致，按原签名读回 `first-generation`。将已验签的 `arm64` 包暂存到该实例后，从 schema 1 到 schema 1 的升级预览通过。写者围栏预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。受保护的会话记录与当前选择相符，写入时间为 2026-11-27 02:57:24 UTC，早于 2026-11-30 10:02:43 UTC 的整机启动。原代次继续保留，实际排空、激活与重启验收仍待完成。[宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
 
 提交 `bf89e52c` 的生命周期修复通过 Apple Silicon 和 Intel 候选构建。下载后每份归档独立核验 489 个文件及原生控制器。两份包用本机演练密钥签出并通过联合验签。`arm64` 归档的角色与 Vault 回归通过 37 项，使用签名包运行的恢复、代次与 Vault 回归通过 80 项。正式签名和已安装实例的验收仍待完成。[候选构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46575362396)
 
