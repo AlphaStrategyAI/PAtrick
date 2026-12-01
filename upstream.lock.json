@@ -33,7 +33,7 @@
       "os": "darwin",
       "productVersion": "27.2.1",
       "arch": "arm64",
-      "role": "T00 probe host (development machine; not Mac mini / Mac Pro production targets)"
+      "role": "T00 development probe host"
     },
     "incompatibleCombinations": [
       {
@@ -65,19 +65,11 @@
   "productionPath": {
     "targets": [
       {
-        "id": "mac-mini-primary",
-        "spec": "Mac mini 24GB RAM / 200GB disk (primary service + local Vault)",
+        "id": "registered-mac",
+        "spec": "One registered Mac for PAtrick Service, Autoloop Hub/Worker, Lima, the local Vault, and same-host backup and recovery",
         "status": "pending",
         "command": null,
-        "observation": "Production host not measured in T00; topology locked as deployment target for T27/T25.",
-        "evidenceSha256": null
-      },
-      {
-        "id": "mac-pro-dev-recovery",
-        "spec": "Mac Pro 16GB RAM / 100GB disk (development / isolated recovery)",
-        "status": "pending",
-        "command": null,
-        "observation": "Recovery/dev host not measured in T00; topology locked as deployment target for T27.",
+        "observation": "T00 did not verify the installed host. T22, T23 and T27 require installed-host recovery, lifecycle and Vault readbacks on the registered Mac.",
         "evidenceSha256": null
       }
     ],

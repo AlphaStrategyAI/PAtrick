@@ -466,7 +466,7 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 
 当前版本仅在单台已登记 Mac 主机上运行全部核心服务（`patrick-service`、Autoloop hub/worker、Lima 隔离执行器与 Obsidian/Vault 同机部署），暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份。只有获得公司访问资格的设备才接内网 GitLab。起步模型并发 1，后台服务不依赖浏览器/编辑器常开。
 
-2026-11-26 已确认使用当前 MacBook Pro 作为 T23 安装与升级、T27 Obsidian 与 Vault 的实机验收目标。验收记录设备、原生架构和安装实例。
+2026-11-26 已确认使用当前 MacBook Pro 作为 T23 安装与升级、T27 Obsidian 与 Vault 的实机验收目标。T22 的恢复激活在同一台 Mac 验收。`upstream.lock.json` 只登记一个 `registered-mac` 部署目标，T00 校验该登记。验收记录设备、原生架构和安装实例。
 
 | 单元 | 运行身份与边界 | 启动/健康 |
 |---|---|---|

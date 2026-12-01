@@ -36,6 +36,7 @@ on:
       - 'tests/support/pilot-trace.ts'
       - 'package*.json'
       - 'tsconfig.json'
+      - 'upstream.lock.json'
       - '.github/workflows/release-darwin.yml'
   push:
     branches: ['impl/patrick-plan']
@@ -67,6 +68,7 @@ on:
       - 'tests/support/pilot-trace.ts'
       - 'package*.json'
       - 'tsconfig.json'
+      - 'upstream.lock.json'
       - '.github/workflows/release-darwin.yml'
 
 permissions:

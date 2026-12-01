@@ -9,3 +9,8 @@ test('pinned-design-inputs', () => {
   assert.equal(lock.exports.length, 65);
   assert.match(execFileSync(process.execPath, ['scripts/lock-design-inputs.mjs', '--check'], { encoding: 'utf8' }), /292 frames \/ 65 exports/);
 });
+
+test('production admission records one registered Mac', () => {
+  const lock = JSON.parse(readFileSync('upstream.lock.json', 'utf8'));
+  assert.deepEqual(lock.productionPath.targets.map(({ id }) => id), ['registered-mac']);
+});
