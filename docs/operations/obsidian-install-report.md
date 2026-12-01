@@ -120,3 +120,5 @@ GUI 保存由 CUA 执行并从原生无障碍树读回，没有伪造人工确�
 2026-11-26 在同一台目标 MacBook Pro 上用 `6fa0dc1` 重跑双账号 kit 安装，通过 1 项。Service UID 402 在合成 Vault 内安装缺失模板，桌面 UID 501 逐字节读回模板，已有索引字节保持一致。两个账号均使用实际 UID/GID，测试同时验证桌面账号对投影写入、目录删除及 Service 私有数据库的访问限制。
 
 同一台 MacBook Pro 的 T27 准入及演练用例通过 47 项，其中包括暂存同步后、目标发布前中止以及安装重试。重试发布完整模板并逐字节保留已有用户文件。常驻 Service 补采、卸载保留和试点同步仍待实测。[目标机准入回执](evidence/t27-native-kit-6fa0dc1.json)
+
+2026-12-01 在登记的 Mac 上使用 `2b11aad5` 重跑 `T27-native-access.test.ts`，1 项通过。临时 Vault 使用系统 `launchd` 登记的 Service UID 402 与桌面 UID 501。测试复核了模板安装、已有索引的字节保全和两个账号的访问边界。目标机另用 `codesign --verify --deep --strict` 和 `spctl --assess --type execute` 核对已安装 Obsidian 的签名及系统信任，两项均通过。常驻 Service 的桌面往返、重启后补采和卸载保留继续等待系统实例验收。

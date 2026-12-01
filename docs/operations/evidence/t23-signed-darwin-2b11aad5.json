@@ -1,0 +1,37 @@
+{
+  "format": "patrick-t23-signed-darwin-v1",
+  "observedAt": "2026-12-01T08:07:38.325Z",
+  "sourceCommit": "2b11aad5d701cce3a54c4ecab636a59d1ffe515c",
+  "hostedRunId": "46597554415",
+  "signer": {
+    "keyId": "patrick-darwin-release-2026-12",
+    "publicKeySpkiSha256": "d2c92413a9cf864c542e93ab9c0b8c59146ad6d7f02721566a1f4014e306d6d7"
+  },
+  "pairedVerification": "verified-signed-darwin-assets",
+  "verificationRejected": ["wrong-signer", "swapped-architectures"],
+  "architectures": {
+    "arm64": {
+      "jobId": "142470356198",
+      "packageSha256": "1b23af98eecf2df04f96022cbcfbf9d958385e0cb6e83dd31c90e7e248bd84ed",
+      "manifestSha256": "df14391522b1854569216d8d4ba18ee1cb435b701b27a3253efe017ced709901",
+      "archiveSha256": "f0ac0e617932834057f2806c800bf2e16c74635652d2be1721b758adb81710c6",
+      "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+      "executionReportSha256": "ea43bcd1261c6353973b1f1667ed012756928c13ffa4d73f77463d9995243e3c",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    },
+    "x64": {
+      "jobId": "142470355677",
+      "packageSha256": "e9bc1dff9f527612a55d76d5aff92a1e401ecdb7b5f2a3bb0704047a6edf13ee",
+      "manifestSha256": "99e241cf33874119c01deeabfd34c95061bae7ac1f061aae0fd9c09cd9411e9a",
+      "archiveSha256": "7fbac0fd9801159a0269f6d6ae36602785db9cabcb0934f16086016cb7371ce7",
+      "controllerSha256": "6ce55dc5f9ab4abefe186f18b8069c6ce8675157f9b466eca104d8fa6f9a4aa4",
+      "executionReportSha256": "231ba528600afa92edb5c47fa29c877e6d5f6e10cbdec7ccd2e73a2f32f8bb2e",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    }
+  },
+  "installedHostAcceptance": "pending",
+  "providerPilotAcceptance": "pending",
+  "promotion": "pending"
+}
