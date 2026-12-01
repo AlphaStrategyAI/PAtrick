@@ -66,7 +66,7 @@
     "targets": [
       {
         "id": "registered-mac",
-        "spec": "One registered Mac for PAtrick Service, Autoloop Hub/Worker, Lima, the local Vault, and same-host backup and recovery",
+        "spec": "One registered Mac runs PAtrick Service and Autoloop Hub/Worker natively with signed local RecoverySets and same-host recovery. Each native CLI backend and the local Vault are enabled independently when needed.",
         "status": "pending",
         "command": null,
         "observation": "T00 did not verify the installed host. T22, T23 and T27 require installed-host recovery, lifecycle and Vault readbacks on the registered Mac.",

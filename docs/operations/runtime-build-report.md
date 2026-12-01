@@ -1,6 +1,8 @@
 # T23 运行时构建与启动入口验证
 
-本增量提供可搬迁的 Node ESM 产物、可信进程内组合接口和本机运行证据。安装前还需要签名产物准入、主机登记及生命周期编排。
+目标签名安装入口按登记 Mac 的架构选择 `arm64` 或 `x64`。随包提供固定 Node、匹配其 ABI 的原生 SQLite、Web 和 Autoloop，由可信宿主配置 `launchd`、本机同源 HTTPS 和本人通行密钥。首版完全取消 Lima 与虚拟机路径，安装、启动、按需执行和回退均使用 macOS 原生运行时。[发布目标与候选证据](release-report.md)
+
+本报告记录早期可搬迁 Node ESM 产物、可信进程内组合接口和工具链观察。构建与入口测试的结论以实际 checkout、运行身份和记录的候选为准。零 CLI 安装至工作台及宿主重启续用仍待实测。[首项真实验收](维护手册.md#首项真实验收)
 
 ## 构建入口
 
@@ -18,7 +20,7 @@ npm run build:runtime -- --source-root <physical-checkout> --source-commit <full
 
 T23 本机准入通过 `startSelectedRuntimeRole` 验证从已确认代次启动发行包内的 service 或 worker。入口在独占租约内核验签名包、发布目录及代次数据路径。worker 在 Hub 健康检查后复核租约，service 在监听前复核租约。启动后丢失确认时停止并排空角色，排空未确认时可继续查询和等待关闭。
 
-宿主角色脚本可用 `runInstalledRuntimeRole` 以前台进程运行 service 或 worker。它从代次验证开始处理 `SIGINT` 和 `SIGTERM`，确认运行时和 HTTP 监听器关闭后返回。打包准入覆盖配给阶段中断、等待代次回执时排空，以及 service 和 worker 就绪后的进程关停。当前代次入口只接受测试配置。生产控制器还需要跨账号的代次准入和跨进程的 maintenance 排空，随后在 Mac Pro 验收三个 launchd 任务。
+宿主角色脚本可用 `runInstalledRuntimeRole` 以前台进程运行 service 或 worker。它从代次验证开始处理 `SIGINT` 和 `SIGTERM`，确认运行时和 HTTP 监听器关闭后返回。打包准入覆盖配给阶段中断、等待代次回执时排空，以及 service 和 worker 就绪后的进程关停。这轮代次入口使用测试配置。跨账号准入、跨进程排空及系统域 `launchd` 的后续候选记录见[发布报告](release-report.md#原生角色入口)。
 
 服务使用 import-safe factory，在真实连接附加恢复门禁后启动工作。监听器处理请求、正文、流和连接的取消及退出，并与运行时排空一起等待实际工作完成。超时保留未解决的状态和资源。数据库关闭不能充当外部写者停止或 fencing 凭据。登记的 HTTPS origin 与精确 hostname RP ID 贯穿认证、挑战、控制、设置、飞书和 Web 客户端。监听器在 loopback 接收请求，URL 锚定登记 origin，保留来访 Origin，不从 Host 或代理头选择权限。HTTPS cookie 包括清理 cookie 都带 Secure。直接工厂保留 localhost 默认；安装入口仅在显式测试 profile 允许该配置。真实 TLS 和主机激活仍须验收。
 
@@ -44,7 +46,7 @@ service 独占 PR 交付、生成视图、Hub 观察、HTTP 来源采集、通�
 
 原始 RED 是构建入口缺失；接手后新增的提交号及初始化凭据回归在修复前复现失败。监听器、worker 和清单的补充验证属于集成覆盖。早期并行运行的 5 个 source-candidate 用例因共享临时目录祖先变化而拒绝读取；使用独立 TMPDIR 的最终串行运行通过。原始失败记录与后续修复记录均保留。独立复审发现的 HTTPS、登记身份、Hub 绑定、CLI 执行、角色所有权、配方来源及持续类型检查问题均进入本轮修复；新回归保留了修复前的实际失败。信号测试会在 finally 中有界终止并回收自己启动的子进程。后续 I3 回归在旧产物上实际发布了错误绑定的签名备份；修复后，在冻结前拒绝旧 CLI 和同一登记新建的 CLI。完整 20 MB 附件和慢速上传经目标代理的超时、拒绝指标与配置回退仍为 lifecycle/T25 的待测项 M2。
 
-构建工具链已改用 Node 26.13.0（ABI 147）；此前 Node 24.9 与 x64 的托管构建证据见 [发布候选报告](release-report.md)。生产主机登记、真实 TLS/launchd/Lima、原生重启及 T25/T26 验收仍需各自的实际证据。构建清单是后续签名验证的输入；既有 source-candidate 继续保持 `installable: false`。
+构建工具链当时改用 Node 26.13.0（ABI 147）。此前 Node 24.9 与 x64 的托管构建证据、后续签名及系统域 HTTPS 和 `launchd` 的部分读回见发布候选报告。构建清单用于签名验证。源码候选继续保持 `installable: false`，发布验收须绑定正式签名包及登记宿主上的实际结果。[发布候选报告](release-report.md)
 
 ## T25 Darwin 工具链观察
 

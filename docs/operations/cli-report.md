@@ -1,5 +1,7 @@
 # CLI 与 doctor 的有限交付范围
 
+首版目标完全取消 Lima 与虚拟机路径，安装、启动、按需执行和回退均在登记 Mac 上原生完成。一个签名入口配置本机同源 HTTPS 和本人通行密钥，零执行 CLI 即可进入工作台查看状态与配置来源。Codex CLI、Grok Build 与 DSH 是按需接入的执行后端。任选一个 CLI，单独授权其已验收的能力。首验 Codex，PAtrick 知识工具通过 MCP 接入。历史来宾已分别核验三个后端的真实回合及工具调用，原生准入仍待实测。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
+
 本报告记录 `deploy/cli/patrick.mjs` 的固定命令和 `deploy/lib/doctor.mjs` 的诊断边界。受保护的已安装入口可登记签名操作。系统域生命周期和当前双架构候选的验收进度见[发布报告](release-report.md)。源码候选包的 `installable` 保持 `false`。
 
 ## 当前可以运行的入口
@@ -10,7 +12,7 @@
 
 ## 固定命令与结果
 
-命令集合为 `init`、`doctor`、`install`、`start`、`stop`、`backup`、`restore`、`upgrade`、`uninstall`。默认预览；`--preview`、`--execute`、`--readback` 互斥，执行或读回需要稳定的 `--operation`。doctor 仅读取观察值。选择值是已登记 ID，不能用路径、shell、模块或凭据建立权限。
+命令集合为 `init`、`doctor`、`install`、`start`、`stop`、`backup`、`restore`、`upgrade`、`uninstall`。默认预览。`--preview`、`--execute`、`--readback` 互斥，执行或读回需要稳定的 `--operation`。doctor 仅读取观察值，不启动付费探针。选择值是已登记 ID，不能用路径、shell、模块或凭据建立权限。
 
 | 命令 | 选择项 | 当前组合行为 |
 | --- | --- | --- |
@@ -18,7 +20,7 @@
 | init | `--vault ID --operation ID` | 实时 Vault 端口、独占 owner 和日志签名器齐备时可预览；执行需签名批准，含原计划的登记可验证读回 |
 | backup | `--target ID` | 真实 T22 签名 reserve/run/read；同 ID 已完成结果直接读回 |
 | restore | `--target ID --manifest SHA256`，可选 `--mode drill` | 默认隔离恢复演练，使用真实 T22 算法和签名读回 |
-| install / upgrade | `--release ID` | 在可信独占 staging 中执行真实发布验证；当前候选不能安装 |
+| install / upgrade | `--release ID` | 在可信独占 staging 中验签，按宿主登记执行。源码候选不可安装 |
 | start / stop | `--operation ID` | 按已登记代次和 `launchd` 清单启停。启动完成需要三角色就绪及进程读回。停止完成需要所有登记作业退出和 Service、Hub 的写者围栏 |
 | uninstall | `--operation ID` | 使用已登记清单停止后移除作业文件，保留数据 |
 
@@ -38,7 +40,7 @@ doctor 每项提供状态、受限且脱敏的证据、观察时间、影响范�
 
 ## 已验证范围
 
-当前冻结版本的 CLI/doctor 定向验证包含 84 个用例，覆盖真实临时 SQLite 恢复、同 ID 重放、未知结果不重做、签名篡改拒绝、T27 kit、实际 loopback TLS 拒绝及脱敏输出。发布组件保留此前同一源码通过的 35 项回归证据。另执行 scoped lint、根和 Web typecheck、两个入口的 Node 语法检查。临时证据保存在 `/private/tmp/patrick-plan-continuation-20261117/T23-cli-*`。
+该轮冻结版本的 CLI/doctor 定向验证包含 84 个用例，覆盖真实临时 SQLite 恢复、同 ID 重放、未知结果不重做、签名篡改拒绝、T27 kit、实际 loopback TLS 拒绝及脱敏输出。发布组件保留此前同一源码通过的 35 项回归证据。另执行 scoped lint、根和 Web typecheck、两个入口的 Node 语法检查。临时证据保存在 `/private/tmp/patrick-plan-continuation-20261117/T23-cli-*`。
 
 首次独立复审发现恢复目标和 doctor 登记可能在异步等待期间替换，导致沿用旧身份判断。修复为捕获固定普通配置、保留实际组件句柄，并在各次等待后、最终调用前和结果投影前重新核对当前登记。新增 21 个变更场景覆盖恢复读回/预留/最终绑定、网络/Vault/就绪探针、发布 staging 和 kit。已经产生签名 claim 的未知结果继续保持未知，读回不重复执行。原失败复审及红测证据完整保留。
 

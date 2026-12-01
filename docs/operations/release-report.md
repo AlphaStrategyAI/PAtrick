@@ -1,6 +1,8 @@
 # 发布候选包与验签记录
 
-T23 已实现源码候选的打包和验签，以及 macOS arm64 和 x64 部署材料的构建与归档读回。`source-candidate` 的 `installable` 仍为 `false`。目标主机的安装、启动和升级仍待验收。
+目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
+
+`source-candidate` 的 `installable` 仍为 `false`。T23 已有双架构签名部署候选、系统域安装和启动的部分实测，以及登记 Mac 的升级预检。2026-12-01 宿主预检读回原代次，写者围栏预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。干净 Mac 的统一签名入口、零 CLI 首登、原生 Codex 和重启续用仍待验收。下文候选记录按各自包摘要、身份和实际检查范围使用。[双架构签名及宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
 
 ## 生成候选
 
@@ -13,7 +15,7 @@ node scripts/pack-release.mjs . FULL_COMMIT VERSION x64 SCHEMA_MIN SCHEMA_MAX /p
 
 `FULL_COMMIT`、`VERSION` 和 schema 范围均须替换为本次目标的明确值。CI 当前使用源码版本 `0.0.0` 对应的 schema 声明 `1..1`，这不构成已安装数据库的迁移兼容性证明。可选的第八个位置参数是验收证据目录。输出是 canonical JSON envelope，包含 manifest、空签名数组和 base64 文件。写入使用独占临时文件及 rename；相同提交、架构、schema 和证据内容生成相同字节。
 
-输入包括根配置和依赖锁、apps、packages、deploy、scripts；T09 的 `deploy/lima/executor.yaml` 只打包一份。路径、Git blob、SHA-256、字节数和普通文件权限进入清单。Git symlink、危险或大小写歧义路径、`.node`、`node_modules` 和 `dist` 等输入拒绝打包。SBOM `patrick-lock-sbom-v1` 是锁文件依赖清单，尚未覆盖已安装原生运行时。
+源码候选输入包括根配置和依赖锁、apps、packages、deploy、scripts。历史 T09 使用的 `deploy/lima/executor.yaml` 作为源码材料归档一份。路径、Git blob、SHA-256、字节数和普通文件权限进入清单。Git symlink、危险或大小写歧义路径、`.node`、`node_modules` 和 `dist` 等输入拒绝打包。SBOM `patrick-lock-sbom-v1` 是锁文件依赖清单，尚未覆盖已安装原生运行时。
 
 ## 验签与证据
 
@@ -23,7 +25,7 @@ node scripts/pack-release.mjs . FULL_COMMIT VERSION x64 SCHEMA_MIN SCHEMA_MAX /p
 
 验证检查 canonical 编码、签名、清单与实际文件的一致性、长度/hash、schema 和目标版本。证据报告必须绑定相同 release/commit/OS/arch，每个场景有命令、版本、passed/exit 0 和对应文件摘要。缺少、待验收或摘要不符的证据拒绝准入。包大小上限 64 MiB，解码产物总量 40 MiB，单文件 16 MiB，最多 10,000 个文件。证据树单独限制为共 10,000 个条目（包括根、目录和文件），根深度为零，最多 64 层子目录；逐项枚举、在上限内排序，超限拒绝且不生成候选。
 
-成功验签返回本进程登记的只读 `verified-candidate` 回执，仍不可安装。`requireInstallableRelease` 同时拒绝伪造回执和当前源码候选。签名策略、native bootstrap 或验收缺失时，调用方必须显示具体受阻项。当前没有安装成功或生命周期效果。
+源码候选成功验签返回本进程登记的只读 `verified-candidate` 回执。`requireInstallableRelease` 同时拒绝伪造回执和源码候选。签名策略、native bootstrap 或验收缺失时，调用方必须显示具体受阻项。签名部署包的安装和生命周期读回见下文各候选记录。
 
 源码候选首次增加签名后，envelope 摘要会改变。T25 验收与 T26 发布必须锁定最终已签名 envelope 的精确摘要，并发布同一字节；不能用未签名候选的摘要代替，也不能验收后重建。
 
@@ -38,7 +40,7 @@ node scripts/sign-runtime-candidate.mjs "$work" "$materials" "$signing_input" \
   "$approved_commit" "$approved_manifest" "$key_id" "$private_key_file"
 ```
 
-私钥文件由签名账户持有，权限为 `0600` 或 `0400`。命令重算清单后签名并独立验签，在工作目录的 `signed-arm64` 或 `signed-x64` 下留下签名包和 `pins.json`。安装端需单独登记获准的公钥。
+私钥文件由专用签名账户持有，权限为 `0600` 或 `0400`。签名和资产发布各用专用权限，和模型执行、私有源读取、方案 PR 写入分开。命令重算清单后签名并独立验签，在工作目录的 `signed-arm64` 或 `signed-x64` 下留下签名包和 `pins.json`。安装端需单独登记获准的公钥。
 
 ### 复验已签名的 Darwin 资产
 

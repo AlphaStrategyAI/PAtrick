@@ -1,6 +1,8 @@
 # Obsidian Desktop 与 Vault 部署
 
-当前准入状态：隔离文件夹和账本的部署及文件往返可复验；现有桌面应用签名、公证、默认 URI 处理器和已锁定 DMG 的临时安装已核验。2026-11-17 已在操作者选定的当前账户中完成合成 Vault 的桌面界面保存、编辑器退出后的补采和演练进程重启后的继续补采。独立服务身份、生产 launchd、macOS 重启及升级/卸载保留仍未准入。Obsidian 桌面状态与已登记 Vault 的后台状态分别报告。
+目标安装按需接入编辑器和 Vault。已连接且获准的 Vault 由本机 Service 在后台独立采集和导回，编辑器关闭后仍可处理。设置和诊断分别报告桌面应用、收录与导回状态。
+
+已核验桌面应用签名、公证、默认 URI 处理器及锁定 DMG 的临时安装。合成 Vault 已覆盖桌面保存、退出编辑器后补采、演练进程重启及独立 Service UID 的权限和 kit 安装。正式常驻 Service 的桌面往返、整机重启后补采和升级、卸载的数据保全仍待实测。[试点验收与功能接入](维护手册.md#按功能接入与授权)
 
 ## T23 接入
 
@@ -17,7 +19,7 @@
 
 ## 首次安装及设备验收
 
-1. 只在获准的目标 Mac 上部署。用 [Obsidian 官方 macOS 安装配方](https://obsidian.md/help/install) 获取已锁定版本的 Universal DMG。先独立建立可信 SHA-256，再用 `verifyObsidianInstaller` 比对本地文件，禁止缺锁或不匹配时继续。经明确批准后，`createMacObsidianInstaller().install({ dmgPath, lock, authorizedDestination: "/Applications/Obsidian.app" })` 使用核验过的私有 DMG 副本进行只读挂载，分别检查源与暂存副本的 Bundle ID、版本、两种 Mach-O 架构、深度签名和 Apple 锚定的 Obsidian 签名。卸载镜像成功后才发布到该精确地址；拒绝覆盖已存在应用。若镜像未能卸载，为防止删除已挂载卷，保留临时挂载目录供授权管理员排查。DMG hash 合格不等于挂载后应用签名合格。
+1. 需要桌面编辑时，只在获准的目标 Mac 上部署。用 [Obsidian 官方 macOS 安装配方](https://obsidian.md/help/install) 获取已锁定版本的 Universal DMG。先独立建立可信 SHA-256，再用 `verifyObsidianInstaller` 比对本地文件，禁止缺锁或不匹配时继续。经明确批准后，`createMacObsidianInstaller().install({ dmgPath, lock, authorizedDestination: "/Applications/Obsidian.app" })` 使用核验过的私有 DMG 副本进行只读挂载，分别检查源与暂存副本的 Bundle ID、版本、两种 Mach-O 架构、深度签名和 Apple 锚定的 Obsidian 签名。卸载镜像成功后才发布到该精确地址；拒绝覆盖已存在应用。若镜像未能卸载，为防止删除已挂载卷，保留临时挂载目录供授权管理员排查。DMG hash 合格不等于挂载后应用签名合格。
 2. 为每个资料域选单独的获准目录，确认没有嵌套 Vault、没有放进应用数据目录。业务库、SQLite/WAL、blob、凭据、执行器目录及恢复集放在 Vault 和同步根之外。由部署层确认 T06 作用域后，以实际服务账户运行 kit 安装及 doctor；隔离试验不计入业务指标。
 3. 在 Obsidian 的桌面会话里以隔离目录打开 Vault，在设置中按需启用 Properties、Templates、Bases、Backlinks/Graph、Canvas。复查恢复的本机别名和 URI 处理器，用带中文、空格和 `#` 的样例验证可打开指定文件。
 4. 创建知识笔记及标准稿，保存后记录准确来源修订、标准候选和导回批次；没有验证及采纳证据时不得替换生效标准。关闭 Obsidian 后修改隔离样本，确认实际服务进程继续补采；重复验证服务重启与服务权限不足。读取模板和原稿 hash 确认内容未变。升级前保存原稿、附件及 kit manifest，升级后重复验收；卸载应用或服务时默认保留 Vault 和业务数据。

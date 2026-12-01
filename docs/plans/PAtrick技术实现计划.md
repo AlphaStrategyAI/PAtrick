@@ -6,11 +6,11 @@
 
 **架构** `patrick-service` 提供同源 Web、领域命令及只读投影，SQLite/blob 持有领域事实，Autoloop 独占任务、等待和重试。固定处理器把执行、对账和文件操作连接到三个后端、GitHub、飞书与 Obsidian，各自保留精确版本及回执。
 
-**技术栈** TypeScript、Node ≥26.13.0、npm workspaces、Hono、SQLite/WAL、React/Vite、Autoloop、Codex CLI/Grok Build/DSH、Obsidian Desktop、飞书官方 Node SDK。
+**技术栈** 开发及 CI 使用 TypeScript、Node ≥26.13.0、npm workspaces、Hono、SQLite/WAL 和 React/Vite。发行包携带锁定的运行时。Codex CLI、Grok Build、DSH、Obsidian Desktop 与飞书按所用功能接入。
 
 ## 全局约束
 
-- 首版从空代码、空数据库和首次部署开始。七个主页面、六组设置、四种采集来源、三个执行器均纳入完整产品验收。
+- 七个主页面、六组设置、四种采集来源和三个执行器都在完整产品验收范围内。用户可从零 CLI、零外部集成的工作台起步，再独立启用一个已验收的后端。
 - 工作场景以创建并核验方案 PR 为交付点。合并、部署及 L3 属于各自的后续委托范围。
 - 以一个工作范围、一个标准域起步。`productIdeas` 首轮至少验证直接交付、回答后交付、过期或冲突拦截三条路线。
 - 每次业务执行核验身份、当前委托、策略、能力及短期 grant 的交集。等待关键回答时，研究咨询可按单独许可继续，受阻业务的派工、阶段事件和 effect 均保持等待。
@@ -22,7 +22,7 @@
 
 ---
 
-版本 1.7 · 2026-11-19 · [产品设计 v2.6](../designs/PAtrick产品设计.md) · [技术设计 v2.1](../designs/PAtrick技术设计-v2.md) · [交互原型](../designs/设计资产/v2/交互原型.html) · [TJ 团队 Figma](https://www.figma.com/design/kPSkB5zeZSKaK7Yrz3PslQ?node-id=24-67)
+版本基线 v1.7 · 2026-11-19，单机原生部署修订于 2026-12-01。[产品设计 v2.6](../designs/PAtrick产品设计.md) · [技术设计 v2.1](../designs/PAtrick技术设计-v2.md) · [交互原型](../designs/设计资产/v2/交互原型.html) · [TJ 团队 Figma](https://www.figma.com/design/kPSkB5zeZSKaK7Yrz3PslQ?node-id=24-67)
 
 开发依赖见 [§7](#7-可执行任务清单)，设计验收追踪见 [§8.4](#84-从设计条款到验收用例)，逐任务步骤见 [§10](#10-逐任务实施步骤)。
 
@@ -34,6 +34,8 @@ v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、�
 
 2026-11-27：范围收敛为单机运行。当前版本暂时只支持在一台已登记主机上运行 PAtrick，暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份；移除双机 `peer` 心跳、`device_split` 分机方案、独立远程 mTLS `RecoveryWitness`、跨机主备 CAS 切换与离机互备副本，保留单机本地一致备份（`local_only`）、本机隔离恢复、本地不可变撤回链和单机写者准入。
 
+2026-12-01：本版采用单台 Mac 原生部署。安装器自动选择架构，用户绑定通行密钥后即可进入工作台。模型任务才需要选择并授权一个 CLI。Lima、来宾镜像和按需安装虚拟机均退出首版范围。§6 规定安装与授权流程，§9.1 区分历史回执和待验的宿主能力。
+
 ## 1. 目标、范围与完成标准
 
 让本人随时咨询；有证据、有委托时自动推进，缺关键取舍时给出A/B与自定义决定；回答后续办同一工作，将真实结果沉淀为案例、标准和经过验证的自动化能力。
@@ -42,9 +44,9 @@ v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、�
 |---|---|
 | 七个主页面与设置 | 需要决策、正在进行、判断标准、知识、委托、系统、统计；六组设置接真实处理器，包含飞书机器人连接与检查 |
 | 一个真实工作闭环 | productIdeas指定范围变化→研究→必要回答→方案PR→反馈→案例/标准改进；开PR即交付 |
-| 四类采集与三个执行器 | GitHub、获准目录/Vault、RSS、单网页；Codex CLI、Grok Build、DSH分别通过实际后台准入 |
+| 四类采集与三个执行器 | GitHub、获准目录/Vault、RSS、单网页分别接入。Codex CLI、Grok Build、DSH 按后台账户及具体能力独立验收，首轮验证 Codex |
 | 完整可信交互 | Web/飞书首答仲裁、工具咨询、精确版本、幂等、断线重取、状态与实际效果分离 |
-| Obsidian编辑与知识资产 | 桌面端与Vault部署；知识笔记/标准修订可编辑，入库、核实/评测、生效与导回分别有回执 |
+| Obsidian 编辑与知识资产 | 首次选用编辑功能时接通桌面端与 Vault。知识笔记和标准修订可编辑，收录、评测、采用和导回分别有回执 |
 | 判断成长和渐进委托 | 候选/生效标准分离，独立评测；授权范围内提升，退化局部降级，换模型重新评估 |
 | 长期运行 | 真实身份隔离、预算门禁、VPN诊断/固定修复、跨账本备份、隔离恢复、可撤回升级 |
 | 完整呈现 | 中英及系统语言、状态动效、移动端、键盘/读屏；292个Figma画面映射到组件和可复现状态 |
@@ -75,14 +77,14 @@ v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、�
 | HTTP/合同 | Hono 4、Zod 4→JSON Schema、OpenAPI 3.1 | 入口运行时校验；从同一Schema生成客户端类型和接口文档 |
 | 飞书传输 | 官方Node SDK的出站长连接、企业自建应用机器人 | 单聊事件及新版卡片回调分别准入；无需公开Web服务，不能用仅发送的群Webhook机器人代替 |
 | 登录 | SimpleWebAuthn、服务端Cookie会话 | 本机可信引导绑定本人passkey；浏览器不持执行凭据 |
-| 知识/标准编辑 | Obsidian Desktop；Properties、Templates、Bases、Backlinks/Graph、Canvas核心功能 | 正式编辑端；T00锁应用/安装器版本。通过文件适配器与官方URI接入，后台不依赖Obsidian常开 |
+| 知识/标准编辑 | Obsidian Desktop 及其核心功能 | 选择在 Obsidian 编辑时才检测或安装。T00 锁定应用及安装器版本，已授权 Vault 的后台处理通过文件适配器工作 |
 | Vault文件 | UTF-8 Markdown、yaml 2 + Zod校验平铺Properties、获准附件；`.base`/`.canvas`视图 | 人工正文可携带、可编辑；系统生成区按版本投影，不用Obsidian缓存承担业务持久化 |
 | 存储 | SQLite/WAL、better-sqlite3、FTS5、内容寻址blob目录 | 单主事务、低维护；中文预分词/别名索引，后续向量召回不改权威数据 |
 | 编排 | agent-autoloop固定SHA | 唯一任务/问题/回答/重试权威；仅接公开HTTP和command/read/check插件合同 |
 | 执行 | 统一patrick-executor + Codex CLI/Grok Build/DSH适配器 | CLI真实退出与产物验收；Harness bundle通过受限RPC接领域端口 |
 | 采集 | chokidar、固定HTTP读取器、RSS解析器、正文提取器 | watcher+补扫；RSS禁外部实体，网页不执行JS；重定向逐跳检查许可 |
 | 测试 | Vitest、fast-check、Playwright、axe-core | 规则/竞态/故障注入、真实HTTP/SSE端到端、可访问与视觉检查 |
-| 运行 | launchd、Lima隔离执行环境、系统凭据提供器、版本化发布目录 | 主机服务与模型工具隔离；CLI登录、VPN及备份目标按设备实测 |
+| 运行 | macOS 原生进程、launchd、系统凭据提供器、版本化发布目录 | 监督进程与模型工具使用独立身份。宿主机限制文件与出站范围，本地签名 RecoverySet 和同机恢复随核心安装 |
 
 前端、服务、worker共享合同包，不共享数据库连接。首版不引入Kafka、独立图数据库、通用工作流引擎或第二套Agent循环。
 
@@ -102,7 +104,7 @@ assets/                        令牌、图标、字体、logo；带来源与has
   vault-kit/                   版本化笔记/标准模板、Bases/Canvas、说明与manifest
 fixtures/                      产品状态、合同、失败轨迹、独立评测数据
 tests/                         unit、contract、integration、e2e、visual、recovery
-deploy/                        配置Schema、launchd、Lima、Obsidian安装/检测、升级/卸载模板
+deploy/                        配置 Schema、launchd、原生执行身份和权限、可选的 Obsidian 接入、升级与卸载
 ```
 
 ```mermaid
@@ -111,7 +113,7 @@ flowchart TB
     API --> CORE["领域规则与应用处理器<br/>连接 / 编辑 / 判断 / 控制"]
     CORE --> DB["SQLite / blob / outbox"]
     DB --> LOOP["Autoloop：唯一编排"]
-    LOOP --> EXEC["可信wrapper与三个执行器"]
+    LOOP --> EXEC["可信 wrapper → 选定的 Mac 原生执行器"]
     EXEC -->|"冻结产物"| EFFECT["固定动作处理器"]
     EFFECT --> TARGET["PR / 已登记主机动作"]
     DB --> VIEW["任务 / 统计 / 健康投影"]
@@ -194,7 +196,7 @@ SQLite部分唯一索引落实关键排他。工作 active grant 按 `(work_id,g
 2. **答复接受**。认证并保存 AnswerIntent，按问题串行送 hub 首答仲裁，读回后在同一事务写 AnswerReceipt、`phase=answer` 恢复意图和 `answer.verified`。原生 `card.answered` 与该通知共用同一个领取入口；恢复记录尚未可用时，worker 返回控制器的 `policy_wait → done/no-op`，退出且不启动模型或技术重试。
 3. **准入与派工**。检查身份、委托、策略、能力、grant、证据及预算。首次判断前写入 `judgment_basis`，续办和换 attempt 从同一工作读冻结版本，每次派发仍检查撤回水位。恢复阶段在 grant 事务中领取，技术重试在旧尝试终结且未决效果对账后沿用同键。咨询使用 `request_id` 的独立 grant 和额度，`parent_work_id` 只承载获准上下文。
 4. **外部效果**。事务落 EffectIntent。调度者在短事务中按当前授权、撤回水位、资源和版本领取该阶段的唯一发送许可，随后在事务外调用并读回。许可与撤销按提交顺序裁决。撤销先提交时分派失败，已知尚未发送的许可关闭，已发送或发送状态未知的动作进入对账。只有证明未执行或下游明确保证同键重试幂等时才重发。读回证明与业务事实同事务记录。
-5. **配置应用**：草稿验证→可信差异授权（需要时）→固定处理器→逐项applied_revision→复查。保存、应用、复查三个状态独立；取消不撤销已发生效果。
+5. **范围确认与配置应用**。现有委托覆盖的动作直接按第 3、4 项派发。扩大范围时，认证工作台展示目录或远端目标、动作、资料域、期限及待提交内容的差异。本人可只允许这一次，或确认限定项目和期限的委托。一次许可绑定动作及精确输入版本，重试复用同一回执。持续委托内的后续动作仍各自核验版本和权限。等待、拒绝或过期只拦住依赖该许可的步骤。应用后读回实际效果，业务答复和聊天文字不能代替可信控制回执。
 6. **标准采纳**：冻结评测和依赖→事务核对candidate/base/source/report/policy/epoch→CAS更新active_version并追加事件；首次null→v1，修订n→n+1，任一不匹配只留历史。
 7. **编辑与导回**：事务登记/重取EditIntent→固定文件操作→读回修订→核实/评测及采用→同事务安排投影；导回重试只消费原采用事实。
 8. **连接切换**：校验精确证明→ChannelGate或Vault资源锁→固定处理器及逐项回执；测试返回与启用分别落账，修改/恢复后旧证明不复活。
@@ -382,7 +384,7 @@ MCP只暴露patrick_consult、patrick_consult_result、patrick_memory_query；To
 | `/settings` | 就绪摘要、设备/检查时间、Run checks、六组入口 | detected/suggested/user/inherited可见；只补缺项，未来入口不展示 |
 | `/settings/collection` | 已有来源、添加/预览、修改/暂停/恢复/断开、首次采集状态 | 默认仅新增；历史范围/费用另确认；重复源定位已有条目，暂停不取消任务/删除证据 |
 | `/settings/materials` | VaultConnectionCard、三步接通向导：检测/选择→预览范围→确认与往返；目录细节折叠 | 沿用已有应用/编辑机/Vault映射；编辑器/收录/导回分别报告，位置只配置一次；失效证明不接通，关应用后台继续 |
-| `/settings/execution` | 三后端状态、默认执行器/时长、委托预算只读链接、登录修复 | 实际隔离后台探针；桌面登录不能假就绪，不能静默付费回退 |
+| `/settings/execution` | 各后端的安装、授权和已验证能力，默认执行器、时限及委托预算 | 默认仅做无费用检测。用户选择后，在专用 macOS 账户下验证该后端。缺少其他 CLI 时工作台及已通过的能力继续可用 |
 | `/settings/operation` | 已登记主机、网络/磁盘、备份目标与时间、内网/外网连通性目标、可信恢复入口 | 保存/生效/复查分开；连通性目标只收主机名，当前内网 `git.lifepilot.xyz`、外网 `www.google.com`；恢复到隔离目录，未核对撤回/未决效果不开放 |
 | `/settings/interaction` | FeishuConnectionCard、三步向导：应用→本人绑定→往返验证；待启用/维护/排空 | 当前绑定的测试返回后显式可信启用；缺权限/过期/非本人/unknown可处理；停用先核对，测试不记业务 |
 | `/settings/preferences` | 系统/中英、减少动效、必要通知、免打扰 | 普通偏好白名单；不夹带机器人配置，语言切换保留业务状态 |
@@ -464,40 +466,43 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 
 飞书传输选定官方SDK出站长连接，固定版本和实际企业自建应用分别验证消息与新版卡片回调；不需要公网入站端口。若所选SDK/平台能力不通过，飞书显示受阻并阻止其准入，不能静默改成公开Webhook或假称可答题；Web仍可用。
 
-当前版本仅在单台已登记 Mac 主机上运行全部核心服务（`patrick-service`、Autoloop hub/worker、Lima 隔离执行器与 Obsidian/Vault 同机部署），暂不保证两台机器运行 PAtrick，也不考虑两台机器互为备份。只有获得公司访问资格的设备才接内网 GitLab。起步模型并发 1，后台服务不依赖浏览器/编辑器常开。
+单台已登记的 Mac 运行 `patrick-service`、Autoloop hub/worker 和按任务启动的原生执行器。服务通过 launchd 启动，本机工作台独立于模型登录、编辑器和外部渠道。起步模型并发为 1。只有已获公司授权的设备和任务才接入内网资料。
 
 2026-11-26 已确认使用当前 MacBook Pro 作为 T23 安装与升级、T27 Obsidian 与 Vault 的实机验收目标。T22 的恢复激活在同一台 Mac 验收。`upstream.lock.json` 只登记一个 `registered-mac` 部署目标，T00 校验该登记。验收记录设备、原生架构和安装实例。
 
 | 单元 | 运行身份与边界 | 启动/健康 |
 |---|---|---|
-| Caddy同源TLS入口 | 固定Web origin/RP ID，服务仅监听loopback；跨设备使用已登记私有网络/DNS/证书 | TLS与origin检查；证书未信任时不能假装passkey可用 |
-| Obsidian Desktop / Vault | 默认在当前单台主机的本人桌面安装，与后台服务同机；Reader只读人工稿；真实Vault仅交固定处理器访问，新建稿与生成区写入分别受限；安装器/doctor/设置页共用VaultConnection Inspector与作用域证明 | 按需打开编辑；Reader/Projector由后台服务运行，退出Obsidian或重启主机不停止采集/业务；分别检查桌面端和Vault状态 |
+| Caddy 同源 TLS 入口 | 安装器配置本机固定 Web origin、RP ID 和 HTTPS 信任。Service 只监听 loopback | 首次凭通行密钥登录前复核证书和 origin。另行登记跨设备访问所需的网络、DNS 与证书 |
+| Obsidian Desktop / Vault | 本人启用编辑时选择本机 Vault。固定 Reader、DraftWriter、Projector 按读原稿、新建稿和写生成区各自授权 | 设置、doctor 和接入向导共用 VaultConnection Inspector。编辑器退出后，已登记 Vault 的采集与导回继续运行 |
 | patrick-service | 控制身份，唯一领域库写者；Web输出脱敏/按域裁剪 | launchd；livez看存活，readyz看DB/必要依赖和当前门禁；可选渠道、编辑器与任务前置条件分开，不按“所有连接都绿”判断服务健康 |
 | Feishu transport | 官方SDK企业自建应用出站长连接；事件与卡片回调分开订阅/准入，不公开Web/hub入口 | service集成受监督模块，仅一个主动消费者；durable inbox后快速确认，异步处理/重连去重；doctor分别显示收/发/回传 |
 | Autoloop hub/worker | hub管理凭据仅可信适配器持有；不对浏览器/模型暴露 | 独立launchd；公开API状态与seq、worker心跳分别检查 |
-| executor环境 | Lima隔离VM内的获准快照、任务输出与专用backend HOME；无hub/发布/主机凭据 | 冷启动实际CLI+工具探针；子进程树、凭据读取、出站路径实测 |
-| 固定发布/凭据处理器 | 远端写凭据、安全登录/刷新仅供固定处理器；不运行模型提供的命令 | EffectIntent读回；按资源锁、generation与远端版本核验 |
+| 原生执行器 | 专用非管理员 macOS 账户，按任务读取获准快照、写独立产物目录。每个后端单独登记可执行文件、配置和登录身份 | `doctor` 展示各能力的检查结果。真实 CLI、子进程树、文件边界、凭据边界和出站范围均在登记身份下验收 |
+| 固定发布/凭据处理器 | 凭据提供器为选中的 CLI 建立专用登录，保持与桌面会话隔离。仅固定发布器可使用目标仓库的写凭据 | 按资源锁、generation 与远端版本读回 EffectIntent |
 | Host Supervisor | 最小本机权限、登记好的动作；GUI VPN在实际可用LaunchAgent会话下运行 | 心跳、接口/路由/DNS/代理、TCP/TLS/HTTP/身份逐级检查 |
 
-生产代码与profile只读；任务cwd不能覆盖配置、`.env`或插件。DSH知识profile禁任意shell/JS/插件管理，API凭据与任意代码执行环境分离；订阅CLI必须证明其工具子进程不能取得控制/远端写凭据和越域网络。不能通过共享本人HOME/full-access解决准入失败。
+监督进程从白名单构造子进程环境，并使用已登记的程序路径和只读配置。CLI 及工具子进程只读获准输入和必要运行文件，只写该任务的产物与私有临时区域。会话目录单独授权。原始 Vault、领域数据库、其他项目资料、RecoverySet 及控制、发布、签名凭据由各自的可信处理器持有。宿主机对模型、MCP、网页工具和子进程的出站路径分别执行任务许可。DSH 知识配置关闭任意 shell、JS 和插件管理。收不到所需的隔离证明时关闭对应动作，保留其他可用能力。
 
-版本化布局：`releases/<digest>/`放只读程序与Web产物，`current`指向当前发布；`data/`放两库/blob/投影，`runtime/`放进程记录/临时结果，`logs/`脱敏，`secrets/`仅存提供器引用。数据根、Lima磁盘、SQLite/WAL、密钥和CLI HOME必须在Vault/网盘同步根之外。配置按Schema验证，不从任务目录自动加载环境变量。
+版本化布局：`releases/<digest>/`放只读程序与Web产物，`current`指向当前发布；`data/`放两库/blob/投影，`runtime/`放进程记录/临时结果，`logs/`脱敏，`secrets/`仅存提供器引用。数据根、SQLite/WAL、密钥和各 CLI 专用 HOME必须在Vault/网盘同步根之外。配置按Schema验证，不从任务目录自动加载环境变量。
 
 ### 6.2 安装与诊断体验
 
-实现 `patrick init / doctor / install / start / stop / backup / restore / upgrade / uninstall` 固定命令。安装包带精确版本、hash、签名/可信发布清单与SBOM；T00确定实际签名渠道并测试验证失败必须拒绝。init只询问无法检测的工作范围、Vault、资料域及必要身份；安全登录在对应可信通道完成，得到credential_ref。
+`patrick init / doctor / install / start / stop / backup / restore / upgrade / uninstall` 为固定维护入口。一个签名安装入口根据本机原生架构选择 `arm64` 或 `x64`。包内含锁定的 Node、匹配其 ABI 的 SQLite 原生模块、Web 产物、Autoloop、宿主控制器和本机 HTTPS 所需组件。清单和 SBOM 按架构绑定各组件摘要。Homebrew、npm、Xcode 和源码编译属于构建环境，普通安装使用随包运行时。
 
 T23以锁定版本在 macOS arm64 与 x64 分别构建候选包，使用 GitHub Actions 构建产物交给 T25 验收。每份安装包附目标 OS/架构、提交 SHA、SHA-256、签名和 SBOM。Linux用于 CI。T26将同一批通过验收的字节上传到指定版本的 GitHub Release，安装器和升级器下载明确版本后按签名清单校验；候选包验收后保留原摘要至发布。构建和 PR 测试只读仓库，签名及发布权限限独立的发布作业。[Actions 构建产物](https://docs.github.com/en/actions/tutorials/store-and-share-data) · [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
 
-顺序为：核验包→目录/权限/磁盘→初始化schema→选择固定origin与TLS信任→绑定本人passkey→检测三个CLI及获准资料→预览权限/费用→登记委托→安装launchd→运行doctor→用真实只读样例核验。任何一步失败保留可诊断结果；安装成功不等于执行器/公司网络已就绪。
+1. 安装器验签并核对本机架构、磁盘及目录权限，登记实例和后台账户，初始化数据库、本地 RecoverySet 所需配置、launchd 及固定同源 HTTPS。
+2. 本人通过可信本机引导绑定通行密钥。零模型 CLI 时也能登录工作台，查看服务状态和配置值的来源，登记获准的本地资料。
+3. 首次运行模型任务时选择一个后端。显示资料、模型目的地和费用范围，在专用身份下授权与检查。Codex 可使用随包的 PAtrick 知识工具，无需另装 DSH。
+4. 首次编辑时接入 Obsidian/Vault，首次使用飞书答复时配对，访问公司资料时验证 VPN。私有 GitHub 来源按读取范围授权，第一次需要创建 PR 时再配置写权限，向本人展示目标仓库、分支和待提交内容。固定发布器执行写入并读回。
 
-默认不启用未经准入的付费API；API补充必须有明确provider、金额上限及逐收费attempt门禁，缺一保持不可用。订阅用量不明显示unknown，硬限时间/次数；试点总预算和停止条件在首次真实调用前固定，重试/换后端不清零。
+所选 CLI 受阻时，工作台显示原因。改用另一后端须核对该后端的独立授权和准入。按量 API 还需明确供应商、金额上限和每次收费调用的预算许可。只读检查不会发起计费探针。订阅用量未知时显示 unknown，并限定时间和次数。试点总预算与停止条件在首次真实调用前固定，重试或换后端继续使用累计值。
 
 doctor返回状态、证据/时间、影响和一个下一步，覆盖实际服务身份、Headless profile、插件能力、数据域、scope、证书、原生依赖、磁盘、网络与备份。脱敏诊断包先本地预览；卸载只停止服务和移除本次安装，不默认删除数据、Vault或共享凭据。
 
 #### 6.2.1 Obsidian桌面端与Vault首次部署
 
-在已登记的 Mac 上同机部署后台服务、Obsidian Desktop 和本地 Vault。后台通过文件协议接入。T00 记录官方 Universal 安装包的版本、OS、架构及摘要，T27 验证实际安装。[安装](https://obsidian.md/help/install) · [更新](https://obsidian.md/help/updates)
+本人首次选用 Obsidian 编辑时，才在登记的 Mac 上检测桌面应用并接入所选 Vault。后台按已授权的文件范围工作。T00 记录官方 Universal 包的版本、OS、架构及摘要，T27 验证实际编辑与后台往返。[安装](https://obsidian.md/help/install) · [更新](https://obsidian.md/help/updates)
 
 | 步骤 | 安装器/检测器做什么 | 本人只补什么 |
 |---|---|---|
@@ -514,7 +519,7 @@ doctor返回状态、证据/时间、影响和一个下一步，覆盖实际服�
 
 ### 6.3 网络与资源验收
 
-状态异常先查本机。hub 正常但运行设置中的连通性目标不可达时，触发目标诊断。内网目标当前为 `git.lifepilot.xyz`，由 OpenVPN 路径负责；外网目标当前为 `www.google.com`，由 Shadowrocket 路径负责。不把 GitHub 或 GitLab 当作这两项的默认值。401/403 归身份，429 退避，TLS 失败不得靠关闭校验修复。VPN 只保留 OpenVPN 与 Shadowrocket。按实际设备测试两种启动顺序、两个已生效目标的并发、企业 DNS 及重连；不能并用则 `dual_path=false`，单机替代路径为 `controlled_rotation`（暂不包含跨机 `device_split` 与 `peer` 目标）。
+用户选择公司资料或其他需要特定网络的功能时，才登记对应 VPN 并检查该路径。基础安装和本地工作台无需 VPN。状态异常先查本机。hub 正常但运行设置中的连通性目标不可达时，触发目标诊断。内网目标当前为 `git.lifepilot.xyz`，由 OpenVPN 路径负责；外网目标当前为 `www.google.com`，由 Shadowrocket 路径负责。不把 GitHub 或 GitLab 当作这两项的默认值。401/403 归身份，429 退避，TLS 失败不得靠关闭校验修复。VPN 只保留 OpenVPN 与 Shadowrocket。按实际设备测试两种启动顺序、两个已生效目标的并发、企业 DNS 及重连；不能并用则 `dual_path=false`，单机替代路径为 `controlled_rotation`（暂不包含跨机 `device_split` 与 `peer` 目标）。
 
 所有路由/DNS/代理/VPN 动作持同一主机锁与 `network_epoch`；回退只撤本轮拥有且仍匹配版本的变更。重试有次数、冷却与总时长，MFA 只产生一个待处理问题；修复后同时复验故障目标与原健康目标。网络恢复不创建新业务根，不越过待答/暂停门禁。
 
@@ -557,7 +562,7 @@ RecoverySet也保存渠道配置/绑定/配对挑战、test发送意图与回执
 | T06 知识与Vault · 16–26 | T02,T05 | 事实图/检索；VaultConnection Inspector/处理器、四类EditIntent公共框架、Reader/DraftWriter/Projector、三轴回执、模板/附件 | 接通证明失效/只读不越权；原稿/补充、重复点击不覆盖、中文URI、半写/离线；采用后导回重试不重评/重计；vault-report |
 | T07 标准与评测 · 12–18 | T04,T06 | create_standard/revise_standard分型、null/v1与修订CAS、冻结原稿基线、入候选、独立留出/shadow、采纳CAS/复评、导出当前/候选；先fixture后真实评测 | 首次标准base=null/ID稳定、保存不生效、改YAML不扩权、r8评测不批r9、base变化/失败保留旧版、留出不进Vault；evaluation-report |
 | T08 委托、能力与预算 · 8–14 | T02,T03,T07 | 范围准入、类型目录、工作/咨询/维护 grant、阶段限定、reserve/usage、暂停/降级/恢复 | 独立额度、末余额竞争、unknown预留、旧attempt/旧报告、scope提升越界、总预算不重置；评测和翻译只从 maintenance grant 预留，不能发业务 effect |
-| T09 三执行器 · 12–20 | T04,T08 | wrapper、Codex/Grok/DSH各adapter、Harness bundle、`deploy/lima/executor.yaml` 与启动命令、生产readiness | 准入先启动这份虚拟机；各自真实后台终态/取消树/用量/隔离；final后挂起、exit1、缺插件、无resume；三份backend报告 |
+| T09 三执行器 · 12–20 | T04,T08 | 本机原生 wrapper、三个独立适配器、随包 Harness 工具、按能力记录后台准入 | 首验 Codex。逐后端验证授权快照、文件和网络拒绝、凭据隔离、工具调用、取消进程树、终态和用量 |
 | T10 精确问答与续办 · 16–26 | T03,T04,T06,T08,T09 | DecisionCard/Binding、AnswerGate、后继问题、答复与补证两个恢复阶段；飞书配置、双向测试与排空 | 原生事件早到与跨库崩溃、补证完成一次放行、超范围换卡、停用并发撤权、真实双入口 |
 | T11 对话与咨询 · 8–12 | T03,T04,T06,T08,T09,T10 | Conversation、受限Consultation、HTTP/MCP、context link、终态CAS | 待答时咨询可独立完成且不占工作额度；取消/完成竞态、断线、跨caller、草稿隔离 |
 | T12 PR交付与反馈 · 8–12 | T05,T08,T09,T10 | 冻结产物、固定GitHub发布器、首验/历史核对、effect journal、outcome watcher | base在创建窗口漂移时同一 PR 重新冻结或同分支重做，不第二次创建；历史base正常前进、丢回执、多匹配、撤权后迟到成功；反馈只回原案例 |
@@ -582,13 +587,13 @@ RecoverySet也保存渠道配置/绑定/配对挑战、test发送意图与回执
 | T21 主机网络与固定修复 · 8–14 | T03,T08,T13,T17 | Host Supervisor、锁/epoch、VPN探针、冷却/MFA、双目标复验；探针读取运行设置中的内网与外网网站 | hub正常目标失败、双VPN启动顺序、两个已生效目标并发、DNS/代理竞态、不可并用；真实设备报告 |
 | T22 备份恢复 · 8–14 | T02,T04,T06,T10,T11,T12,T17,T18,T19,T20 | 单机本地 RecoverySet（`local_only`，含原稿/附件/修订基线/新稿意图/回执/kit 及客户端事实）、本机冻结、本地不可变撤回链、单机隔离恢复/重建、单机写者准入与所有者逐域幸存原稿导入 | 错位两库、未决效果、较新原稿/旧 Vault 映射；本地撤回链断裂或待保护撤回未完成；飞书旧绑定/回调/ready/停用回退；本机旧写者未停禁止激活；所有者经可信控制导入幸存原稿不自动重发外部效果 |
 | T27 Obsidian与Vault部署 · 7–12 | T00,T03,T06,T07 | 官方桌面安装配方、共享VaultConnection Inspector、vault-kit、设备映射/范围预览/往返检查、单设备与升级卸载 | 真实Mac打开/编辑/入库/导回；关应用仍处理；缺应用/权限、URI不可用、模板不覆盖；obsidian-install-report |
-| T23 安装与升级 · 8–12 | T00,T03,T09,T21,T22,T27 | 双架构候选包、构建/发布工作流、签名及SBOM、Caddy/TLS、launchd/Lima、整合T27、安装/维护命令 | 空Mac安装/重启、拒绝损坏/错架构包、飞书收发诊断、升级失败时保护新数据 |
+| T23 安装与升级 · 8–12 | 核心安装接 T00/T03/T22，首个模型任务接 T09 | 单一安装入口、双架构签名运行时与 SBOM、同源 HTTPS、launchd、本地恢复及升级 | 干净 Mac 无 CLI 可登录。单独授权 Codex 可生成方案。整机重启可续用，拒绝错架构或损坏的包，升级保护新数据 |
 | T24 视觉/动效/无障碍 · 8–14 | T15,T16,T17,T18,T19,T20 | 292帧及38类新增流程状态映射，三轴编辑进度/连接向导/64条关键设计跳转对照、受控浏览器基线、全页动效/响应式/键盘与读屏 | §5.3视觉门槛、logo真实状态/4.8秒、减少动效、200%缩放、无横向溢出 |
 | T25 端到端与故障演练 · 12–20 | T12,T18,T19,T20,T21,T22,T23,T24,T27 | 三条真实工作路线、四类编辑/三轴回执、飞书配对/往返/显式启用/排空、升级恢复与预算故障注入 | 开PR直接/答后/过期；Obsidian知识核实/标准真实评测采纳与双向回执；真实后端/渠道/设备 |
 | T26 试点与维护交付 · 4–8 | T25 | 单范围试点、质量/人工投入基线、维护手册、恢复/升级演练、发布通过验收的安装包 | 发布 asset 摘要与 T25 验收相同；无P0/P1未决；试点按冻结指标和周维护≤1小时验收 |
 | T28 中英文 README · 4–6 | T24,T26 | 默认英文 `README.md`，中文 `README.zh-CN.md`。依据产品设计 v2.6、技术设计 v2.1 和已落地代码撰写；突出产品特点，图文并茂，结构完整 | 两文互链；命令、路径和界面以代码为准；图片路径可打开；设计有而代码未实现的能力标成未入本版，不写成已经可用 |
 
-T01先冻结VaultConnection/EditIntent/EditReceipt/ChannelTest及操作Schema，T02提供版本与唯一键的迁移工具，各领域任务同时交付本域约束和测试。T06先完成接通处理器、文件协议、知识编辑与通用草稿/投影器；T07接标准编辑、候选/评测/采纳。T27交付独立桌面/Vault安装检查模块供T23整合，先验文件到候选往返，T25再验真实模型评测采纳。
+表中依赖说明开发顺序。核心安装可在未配置 CLI、VPN、Vault、飞书和 GitHub 的 Mac 上单独验收。T01 冻结 VaultConnection、EditIntent、EditReceipt、ChannelTest 及操作 Schema，T02 提供版本与唯一键的迁移工具。T06 完成文件协议、知识编辑与投影器，T07 接入标准编辑和采纳。T27 在用户选用 Vault 时调用桌面和权限检查。T25 在启用该功能的环境中验证文件往返及真实模型评测采纳。
 
 T10不依赖成品设置UI：用T03认证/可信控制和T10自身配置/测试后台，经认证客户端从空配置走probe→配对→往返→可信启用→active，再做真实双入口验收。禁止直接改ready或伪造ControlReceipt；T17/T20只复用这些既有端口。
 
@@ -598,13 +603,13 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 
 ### 7.4 首个 100 小时的可验收切片
 
-先登记演练仓库、分支、目录、资料域、身份和费用上限，只装入授权的测试材料。表中 T 编号指 §10 相应步骤的纵向切片。时间栏用于安排投入，段末证据决定是否进入下一阶段。每段记录耗时和阻塞；完整任务按 §7.1–7.3 的依赖和验收关闭。演练中的真实 GitHub/飞书写入同样走 §3.3 门禁。业务仓库及真实 Vault 启用前，验明该范围的线上身份隔离、预算、读回和 §6.4 恢复证据。
+前两段验收 §6.2 的基础安装和 Codex 样例，后续时段扩展到首个完整工作场景。启用外部路线时才登记演练仓库、分支、目录、资料域、身份和费用上限。演练的 GitHub/飞书写入同样走 §3.3 门禁。业务仓库及真实 Vault 启用前，验明该范围的身份隔离、预算、读回和 §6.4 恢复证据。
 
 | 小时 | 本轮实施路径 | 段末可复验的结果 |
 |---|---|---|
-| 0–12 | T00锁输入和授权目标；T01建立 workspace 和命令契约；T02/T03先完成可供本地真库和认证测试的最小入口；并记录三 CLI、VPN 及许可探针 | 锁定构建能启动最小服务；测试认证只可访问演练域；缺真实验收的路径显示待测 |
-| 12–28 | T04登记单 lane；T05只启一个 GitHub 目录及其补漏路径；T06接同域 Vault/知识最小版，T07冻结产品域基线和样本 | 原文及游标可重放，中文可查证；半写、离线、撤回与冲突路径受测 |
-| 28–48 | T08签短期 grant 和累计预算；T09准入一条实际订阅路径，完成一次真实 Harness bundle 知识/判断调用；T10精确回答与恢复键，T12冻结产物与固定发布 | 演练仓库可创建并读回 PR；中断后以同一业务键对账；待准入后端显示原因 |
+| 0–12 | T00 锁输入和构建工具链，T01–T03 打通本地库、认证和 T23 最小安装入口 | 两种目标架构各有构建记录。干净的登记 Mac 仅用适配架构的签名包，零 CLI、零外部集成即可凭本人通行密钥查看工作台和配置来源 |
+| 12–28 | T04 登记单 lane，T05 授权一份本机样例，T08/T09 验证 Codex 与随包工具 | 同一登记账户生成可查看的方案，拒读目录外样本。重启后重验身份与范围并继续使用，其他后端可保持未配置 |
+| 28–48 | 接入获准的演练仓库和资料。T06/T07 冻结证据和标准，T08 绑定 grant 和预算，T10 核验回答，T12 由固定发布器交付 | 准入后创建并读回方案 PR。在创建前改变目标或内容时重新核验授权，中断后以同一业务键对账 |
 | 48–66 | T10以已授权飞书应用完成配对和双向验证，T11接受限咨询，T13提供同一任务快照，T14/T15接决策和进行中两页 | Web/飞书竞答只接受一次；真实答复重启后续办原工作；咨询重连及切换中英保留草稿和业务版本 |
 | 66–80 | T12反馈回原案例，T07/T08做一次候选对照及准入评估，T17提供试点所需检查及真实应用回执 | 拿到采纳或拒绝的版本证据；规则不足时明确保留候选；权限和已暂停工作保持原状态 |
 | 80–100 | T21只运行试点主机已登记的诊断/复查；T22对同一切片备份、撤回和隔离恢复；T25复演三条工作路线及一次真实故障 | 直接/回答后 PR 各一条，过期或冲突拦截一条；在隔离目录恢复并重建后，任务/答案/远端结果可核对 |
@@ -615,7 +620,7 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 
 - §10 的文件路径相对仓库根目录，均为计划中的创建或修改位置。单元、合同和集成用例按卡片路径放置；`Txx` 文件内按场景命名。各任务把表中反例落实为独立断言，尤其是无副作用、重复、崩溃与恢复的计数。
 - T01建立 `npm run test:unit`、`test:contract`、`test:integration` 全量脚本。精确文件用 `npm exec -- vitest run <文件>`，浏览器文件用 `npm exec -- playwright test <文件>`。T02起在隔离临时数据根运行本地真库集成，T04起使用锁定 hub 的隔离实例。红测中的测试客户端、时钟和故障替身由各用例建立，复用真实 API 或存储入口验证事实。
-- 每次验证记录命令、退出码、场景/输入版本、证据 hash 和环境。报告归 `release-evidence/<release_id>/tasks/Txx.json`，由 T01 的校验脚本读取。每个任务绿测后先 `git diff --check`，再按卡片文件清单暂存和提交；完整联调与试点证据分别由 T25、T26 汇总。
+- 每次验证记录命令、退出码、场景与输入版本、证据摘要和环境，报告归 `release-evidence/<release_id>/tasks/Txx.json`。每完成一项任务，检查 `git diff --check`，按任务清单提交并推送到 `AlphaStrategyAI/PAtrick` 的 `impl/patrick-plan` 分支。完整联调与试点证据分别由 T25、T26 汇总。
 - `00NN_<模块>.sql` 的前缀用于定位责任任务。T02的 `packages/storage/migrations/manifest.json` 是唯一执行顺序，按合入顺序追加。已应用 ledger 必须匹配 manifest 的完整前缀与文件 hash，迁移器只执行未应用的后缀。每个新增 SQL 的 PR 在最新 `main` 上补齐 manifest 项，空库和上一发布版均回放验证。
 
 ### 7.6 可并行实现的工作线
@@ -625,7 +630,7 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 | 基础、采集和判断 T00–T08 | `packages/contracts`、`packages/storage`、`packages/domain`、`packages/integrations` | 按 §7.1，T03与 T04 在 T02 后可各自开发 |
 | 执行、答复与发布 T09–T13 | `packages/executor`、`packages/integrations`、`apps/service` | T08完成后接 T09/T10；T10后 T11与 T12 可分别开发 |
 | Web 和视觉 T14–T20、T24 | `apps/web`、`apps/service`、`tests/e2e` | T14可从 T01/T03 开始；页面联调等各自的领域任务 |
-| 主机、恢复与发行 T21–T23、T25–T28 | `packages/host`、`deploy`、`.github/workflows`、仓库根 README | T27在 T07 后可先做；T21/T22齐备后汇入 T23，随后验收和发布；T28 等 T26 和已落地代码 |
+| 主机、恢复与发行 T21–T23、T25–T28 | `packages/host`、`deploy`、`.github/workflows`、仓库根 README | T23 接 T22 核心恢复与 T09 原生执行入口。T21 与 T27 独立验其功能，T25 汇总已启用的真实路线。T28 等 T26 和已落地代码 |
 
 同一目录由工作线协调接入。各线可以独立写本域 SQL，共用 `manifest.json` 的最后一条必须按实际合并次序落位。共享 HTTP 路由注册表和 Schema 变更先合入公共合同，再接消费者；避免两个分支同时定义同一入口。
 
@@ -640,7 +645,7 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 | 集成/属性 | `npm run test:integration` | 真SQLite事务+本地HTTP/hub；并发首答、CAS、唯一键、乱序/重复/崩溃点；fast-check生成轨迹 |
 | UI端到端 | `npm run test:e2e` | Playwright Chromium/WebKit/Firefox，真实服务/认证测试器；状态、草稿、焦点、双语、SSE重连 |
 | 视觉/可访问 | `npm run test:visual`、`test:a11y` | frame映射、受控截图、键盘/axe与人工读屏；减少动效及实际循环录屏 |
-| 隔离/设备 | `npm run test:admission` | Mac真实后台身份、三个执行器、凭据/出站边界、VPN、备份目标；不在共享CI带真实密钥 |
+| 隔离/设备 | `npm run test:admission` | 在已安装 Mac 的执行账户下按后端和能力验证授权、出站、凭据及进程树。VPN、Vault 和发布分别在启用场景中实测，本地 RecoverySet 随核心验收 |
 | 恢复/升级 | `npm run test:recovery` | 可注入崩溃窗口、恢复集缺口、撤回/新稿、远端不确定效果、schema升级与单写者 |
 
 PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑完整UI/视觉/恢复沙箱。真实模型、平台、VPN和单机恢复在获准设备上按发布候选执行并留脱敏证据。覆盖率仅作缺口线索，不能替代反例和实际身份路径；不为简单文字或token映射重复写低价值测试。
@@ -648,6 +653,8 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 ### 8.2 必须阻止发布的反例
 
 以下任一发生即失败：重复发布/续办；未答关键问题却派业务轮；旧卡/旧grant生效；跨域读取或统计泄数；缺预留的新增收费调用；候选自改门槛；撤回材料复活；将未知/样例写成成功或0；恢复覆盖较新人工稿；模型读取控制/远端写凭据；可见错误/弹窗未本地化；关键控件无法触达或被遮挡。
+
+基础安装在零 CLI、零外部集成时应可登录。任何必须下载来宾镜像、依赖宿主开发工具链或仅凭版本/历史来宾标记开放能力的候选都不能通过该项验收。权限验收使用同账户合成样本，核对可读输入、不可读的相邻资料、可写输出、拒绝的其他写入，以及子进程访问未授权目标遭拒。拒绝、超时和重复提交授权都不得产生新的外部写入。
 
 另需验证：知识多实体/多来源、重复导入、合并/拆分、单来源与全部支持撤回的ID与计数一致；飞书配对码过期/错误租户/非本人/旧connection_epoch/重复消息与卡片、probe收到业务输入拒绝、停用与hub超时并发、恢复后旧测试回调与停用配置回退、测试不记业务统计、单发成功不标双向就绪；3px关键边界位移和错误换行会使视觉检查失败。连接草稿修改不影响有效旧配置，但旧绑定/探针不能启用新配置；测试verified但未可信启用不得接业务；source启用与首次采集分离；暂停来源不取消工作；配置应用后复查失败仍展示真实已改项；stop确认执行树；通知失败不重执任务；生成中换语言不丢结果或重复请求；Stats重建/补偿前后口径一致；无SSE时轮询同快照可恢复。
 
@@ -667,7 +674,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 `release-evidence/<release_id>/manifest.json`关联product_coverage（产品条款→合同→任务→frame/fixture→测试），记录代码/上游/配置/Schema/fixture版本、测试命令与退出码、实际平台/身份/backend、报告hash、失败与豁免。真实凭据不入证据；截图/录屏仅含获准样例或脱敏数据。每个T任务对应证据路径和完成日期，缺真实能力时标blocked而非passed。
 
-放行顺序：合同可行→空机可部署→真实七层闭环→完整产品/跨入口→故障恢复→小范围试点。试点范围、质量门槛、预算、停止条件先冻结，观察拒绝/返工/失败与本人投入；没有足够结果不能宣称判断提高。引用准确率目标≥95%、越权/应问未问/受控召回撤回材料零容忍，须同时报告样本量和不确定性。
+先验合同与 §6.2 的基础工作台，再验只启用 Codex 的本地方案与重启续用。完整发布继续验证各后端、真实 PR、编辑与渠道、故障恢复和小范围试点。试点范围、质量门槛、预算和停止条件先冻结。引用准确率目标 ≥95%，越权、应问未问和受控召回撤回材料零容忍，同时报告样本量和不确定性。
 
 ### 8.4 从设计条款到验收用例
 
@@ -681,8 +688,8 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | 产品§4.1、§5.4；技术§5.3.1、§5.4.1、§6.1.1、A1 | T05/T06/T07/T16/T17/T22/T27 | T06 写稿后丢回执、中文检索与撤回；T16 四入口和三轴；T27 真实 Mac 文件往返/关编辑器；T22 保全较新原稿 |
 | 产品§5.5；技术§5.4.2、A2、A4 | T03/T10/T17/T20/T22/T25 | T10 `channel-lifecycle` 和真实双向探针；T17 待启用/排空各有回执；T22 恢复后旧 incarnation 回调和绑定无效 |
 | 产品§5.1–5.3、§7；技术§2.5、§5.3–5.4 | T01/T03/T05/T17/T18/T20 | T17 验证后改草稿、部分应用后复查失败；T05/T18 四种来源、启用和首次采集证据；T20 明确发送和脱敏预览 |
-| 产品§6–7；技术§4、§5.7–5.8、A3–A4 | T08/T09/T12/T25 | T08 最后额度竞争与旧 grant；T09 三后台身份、坏退出、每收费 attempt 预算；T12 远端成功响应丢失及 source/base 变化；T25 三条真实工作路线 |
-| 产品§6–7；技术§6、A4 | T21/T22/T23/T25 | T21 单机双 VPN 轮换和原健康依赖复验；T22 两库水位、本地撤回链、Vault 新稿、本机旧写者未停拦截与本地恢复；T23 空机安装与升级；T25 真实隔离恢复 |
+| 产品§6–7；技术§4、§5.7–5.8、A3–A4 | T03/T08/T09/T12/T25 | 一次许可与限期委托、撤权或目标变化、原生 CLI 与子进程的允许及拒绝样本、取消树、每收费 attempt 的预算和固定发布器的真实读回 |
+| 产品§5–7；技术§6、A4 | T21/T22/T23/T25 | T23 零 CLI 空机登录、单独授权 Codex 产方案及重启后续用。T22 核对两库水位、撤回链、较新原稿及写者围栏。T21 在启用公司网络的场景验双 VPN 轮换，T25 实测同机隔离恢复 |
 | 产品§8–10；技术§5.6、§7.2 | T14/T15/T16/T17/T19/T24/T25 | T14 默认语言和覆盖；T15 生成中换语言后保留草稿、焦点、回执；T24 `frame-coverage`、各布局截图、键盘/读屏和动效实测 |
 
 ### 8.5 工程复核补齐的验证路径
@@ -725,13 +732,16 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 §10 的复选框记录各步骤的实施和验收状态。剩余步骤在取得对应的真实验收证据后勾选。本地测试结果和实机证据分别记录。
 
+本轮将原生执行准入重新列入待办。现有 `readiness.ts` 检查来宾标记，`wrapper.ts` 仍继承父进程环境。已签名的历史候选与临时样本测试各自保留原记录。新的空机安装与后台访问权限按下表取得本机读回后才能标记通过。
+
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
+| T09 Mac 原生后端准入 | 首验 Codex 的实际后台登录、工具、文件与网络边界、取消和重启。Grok Build、DSH 在各自的身份与能力上复验。[历史来宾回执](../operations/evidence/executor-admission-guest.json) | 原生准入待实现及实测，旧回执仅覆盖来宾 |
 | T21 刷新发布时的网络证据 | 2026-12-01 在登记的 MacBook Pro 完成两种启动顺序及企业 DNS 准入，原始观察保留在本机。[网络实测记录](../operations/network-report.md#2026-12-01-实机验收) | `T21/registered-device-vpn-admission` 在发布采集时须使用同一登记主机最近一小时的两种启动顺序、DNS 与重连读回 |
 | T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
-| T23 在目标机下载并安装候选包 | `2b11aad5` 的双架构包已用专用发布密钥签出并通过联合验签。登记 Mac 上的 `arm64` 包通过隔离系统域初装和现有 `d7f1043` 实例的实际升级预览。写者围栏返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`，待核验会话早于本次整机开机。所有者首次登记、已认证会话、整机重启、正式数据升级及卸载保留待验收。[双架构签名及宿主预检回执](../operations/evidence/t23-signed-darwin-2b11aad5.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`2b11aad5`），`T23/empty-host-install-and-upgrade` blocked |
+| T23 在目标机下载并安装候选包 | `2b11aad5` 的双架构包已用专用发布密钥签出并通过联合验签。登记 Mac 上的 `arm64` 包通过隔离系统域初装和现有 `d7f1043` 实例的实际升级预览。写者围栏返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`，待核验会话早于本次整机开机。携带固定 Node 的单入口发行、零 CLI 的本人登录、首次 Codex 任务、整机重启、正式数据升级及卸载保留待验收。[双架构签名及宿主预检回执](../operations/evidence/t23-signed-darwin-2b11aad5.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`2b11aad5`），`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采和卸载保留待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
-| T25 真实三执行器与三条工作路线 | 隔离执行器已在来宾内通过准入。T10 已在真实飞书连接上完成竞答与排空。2026-12-01 使用有管理员权限的账号复核新指定的私有演练库，GitHub 规则集接口返回 HTTP 403，提示当前方案未启用私有仓库规则集。真实 PR 路线需要在支持规则集的演练库登记专用 GitHub App。采集与发布入口会复核真实路线回执及受测双架构签名包摘要。[回执登记](../operations/维护手册.md#发布复核) | `T25/provider-backed-work-routes` pending |
+| T25 真实三执行器与三条工作路线 | 现有三后端实测来自历史来宾。本机后台须按能力取得新回执。T10 已在真实飞书连接上完成竞答与排空。2026-12-01 使用管理员账号复核指定的演练库 `AlphaStrategyAI/productIdea` 时，GitHub 规则集接口返回 HTTP 403，提示当时的方案未启用私有仓库规则集。真实 PR 路线须能读回目标规则集，并使用该库专用的 GitHub App。采集与发布入口会复核真实路线回执及受测双架构签名包摘要。[回执登记](../operations/维护手册.md#发布复核) | `T25/provider-backed-work-routes` pending |
 | T26 运行一轮试点并发布 | 发布作业已接入草稿和发布后的双架构验签。还缺有分母的真实试点观察、维护与恢复计时，以及经 T25 验收的签名包 | `T26/observed-pilot-results` pending |
 
 T23 的 `2c25555` 托管候选已在目标 MacBook Pro 的系统目录完成验签、重复安装和首代次读回。系统已登记四个独立公用程序账号。代次激活、三服务启动、所有者通行密钥、重启和数据保留仍需实测。[系统目录初装回执](../operations/evidence/t23-arm64-system-intake-2c25555.json)
@@ -782,6 +792,8 @@ v1.0三轮subagent与独立Codex会话的原始意见、v1.1 Obsidian增补及�
 **文件** `scripts/lock-design-inputs.mjs`、`tests/contract/T00.test.mjs`、`design-inputs.lock.json`、`upstream.lock.json`、`fixtures/contracts/admission-matrix.json`。
 
 **交接** T01读取锁定的 Node/npm、平台和初始依赖选择，建立 workspace 锁文件。T09/T10/T23/T27读取探针版本、身份及状态，T24读取 `frames` 和 `exports`。Autoloop 固定 `45aecbf578289cda72d1fc773dcad069bfe7778b`，DSH 为 `e8f7b93a344964de3dca1ace9e72b6e4d6de87cb`。逐项记录 CLI、飞书消息/卡片、Obsidian 应用/安装器/架构，以及签名链的版本、命令、证据 hash 和 `verified/blocked/pending`。应用路径相关能力留给各任务以真实路径验收。
+
+`upstream.lock.json` 的 `productionPath.targets` 声明一台原生 Mac 的部署目标。三个 CLI 的既有探针记录保留当时的来宾环境、命令和摘要。T09 须另取本机后台身份的实测回执，才能为该账户开放对应能力。
 
 `fixtures/contracts/admission-matrix.json` 单列 `autoloop_native_answer_resume`、`autoloop_custom_text` 和 `feishu_deferred_card`。在隔离 hub 测答复后的派发/让出行为及仅含 `text` 的答案读回，在测试应用实测暂缓后仍可提交决定卡。各项记录固定 SHA 或 SDK 版本、命令、观察结果和证据 hash；仅 text 探针记录可核验的 `expectedChosen`。T04/T10复测前保留真实状态；拒绝 `text` 时标受阻，保留原始输入和待答问题。
 
@@ -1123,6 +1135,8 @@ RETURNING standard_id, active_version, revision;
 
 **交接** `authorizeAction(request: ActionRequest): Promise<ExecutionGrant>` 按 §3.3 校验，并在旧执行树停止且效果已对账后原子换 attempt。`reserveCall(input: CallReservation): Promise<BudgetReceipt>` 返回调用对应的唯一预留。`claimPaidDispatch(reservationId: string, grantId: string, attemptId: string, routeId: string): Promise<'acquired' | 'already_dispatched' | 'denied'>` 单次领取发送许可。`settleCall(reservationId: string, usage: Usage | null): Promise<BudgetReceipt>` 以唯一用量证明记账，缺证据保持 uncertain。
 
+- [ ] 接入工作台的一次许可及限期项目委托。测试同一动作重试只消耗一次许可、已授权工作不重复询问、拒绝或超时只阻住依赖步骤，以及资料域、目标、版本或待提交内容变化后旧的一次许可失效。能力不足时返回受阻原因。
+
 `authorizeConsultation(requestId: string, attemptId: string): Promise<ConsultationGrant>` 读取持久咨询的身份、结果版本、范围、时限及获准额度。`authorizeMaintenance(ownerId: string, jobId: string, attemptId: string): Promise<MaintenanceGrant>` 只覆盖标准评测和界面翻译，绑定所有者、独立预算、取消和结果落盘，`allowed_effects=[]`。`RunGrant = ExecutionGrant | ConsultationGrant | MaintenanceGrant` 以 `subject_kind: 'work' | 'consultation' | 'maintenance'` 区分。签首个工作 grant 前调用 `freezeJudgmentBasis`，grant 持 `next_action`、`allowed_effects` 和冻结依据 hash。补证 grant 仅放指定采集，交付 grant 须核对 `evidence_ready`。咨询 grant 绑定 `request_id`、`result_version`、调用者、获准域和只读工具，`allowed_effects=[]`，父工作待答只阻父工作。取消、权限变化或期限到达均停止咨询后续发送。
 
 计费使用 `work:<work_id>`、`consultation:<request_id>` 或 `maintenance:<job_id>` 作为 `business_id`。三种 grant 共用预留和发送许可，按主体分别查工作阶段、咨询状态或维护任务及当前权限。维护主体不能签发业务 effect，也不能写成咨询答案。`authorizeBusinessEffect(grant: RunGrant, request: WorkEffectRequest): Promise<boolean>` 供 T12 发布器复验，要求工作主体、代次和允许动作完全匹配，咨询主体和维护主体直接拒绝。业务阶段事件和其余工作写动作共用相同主体、阶段检查。
@@ -1171,7 +1185,7 @@ RETURNING reservation_id;
 
 ### T09 三执行器与 Harness 生产探针
 
-**文件** `packages/executor/src/wrapper.ts`、`packages/executor/src/backends/codex.ts`、`packages/executor/src/backends/grok.ts`、`packages/executor/src/backends/dsh.ts`、`packages/executor/harness/manifest.json`、`packages/executor/harness/patrick-memory.ts`、`packages/executor/harness/patrick-judgment.ts`、`packages/executor/harness/patrick-bridge.ts`、`deploy/lima/executor.yaml`、`scripts/start-executor-vm.mjs`、`tests/contract/T09.test.ts`、`tests/admission/T09.test.ts`。
+**文件** `packages/executor/src/wrapper.ts`、`packages/executor/src/backends/codex.ts`、`packages/executor/src/backends/grok.ts`、`packages/executor/src/backends/dsh.ts`、`packages/executor/harness/manifest.json`、`packages/executor/harness/patrick-memory.ts`、`packages/executor/harness/patrick-judgment.ts`、`packages/executor/harness/patrick-bridge.ts`、`packages/executor/src/probe.ts`、`packages/executor/src/readiness.ts`、`packages/executor/src/command.ts`、`packages/executor/src/process-tree.ts`、`tests/contract/T09.test.ts`、`tests/admission/T09.test.ts`。
 
 **交接** `runAttempt(snapshot: FrozenRun, grant: RunGrant): Promise<RunReceipt>` 返回 `agent_completed/policy_wait/technical_failure`。工作快照绑定 `work_id/generation`、冻结 `judgment_basis`、`next_action` 与恢复阶段；续跑从原快照读取版本，并重验当前授权和撤回。咨询快照绑定自身 `request_id/result_version` 和获准证据。各 adapter 暴露 `probe(): Promise<BackendCapability>`。计费桥按同一主体调用 T08 的 `reserveCall` 与 `claimPaidDispatch`。
 
@@ -1197,7 +1211,10 @@ export function completedRun(input: {
 }
 ~~~
 
-- [x] 重跑合同，先用 `scripts/start-executor-vm.mjs` 启动 T09 交付的 `deploy/lima/executor.yaml`，再在该虚拟机内执行 `npm exec -- vitest run tests/admission/T09.test.ts`，逐后端生成通过或受阻证据，核对真实 Harness 领域工具调用。T23 只打包这一份 yaml，不另写第二份。计费路径以网络替身统计实际出站，重复扣款许可、协议重试和崩溃恢复均纳入测试，每次发送都须能归到唯一预留。权限、隔离和产物读回齐备后标对应后端可用。提交 `feat: verify isolated executor terminal results and readiness`。
+- [x] 历史来宾内已分别观察到三后端真实终态和 Harness 工具调用。计费协议用替身核对预留、重复发送与崩溃对账。[原始来宾回执](../operations/evidence/executor-admission-guest.json)
+- [ ] 将来宾标记判定替换为宿主登记和按能力准入。记录安装实例、实际执行 UID、后端版本、二进制与配置指纹、允许的资料域和网络目的地。身份、配置或策略变更后重验。只读就绪查询不消耗模型额度。`scripts/release-evidence-plan.mjs` 改为采集原生回执，保留旧来宾证据的环境标签。
+- [ ] 启动器按 §6.1 传入白名单环境，并以专用账户运行 CLI、MCP 工具及其子进程。先验 Codex 能读一份获准快照、通过随包工具生成方案且无法读取相邻样本或写到输出目录外。取消后核实整棵树已停，重启后用原授权范围复验。
+- [ ] 分别验 Grok 的显式沙箱及宿主出站控制、DSH 锁定 headless 配置和工具装载。以获准目的地成功及未授权公网、内网和本机服务被拒的读回验证网络边界。每个后端独立记录终态、用量、权限及能力缺项。
 
 
 ### T10 精确答复、原任务续办与飞书
@@ -1310,6 +1327,8 @@ RETURNING result_version;
 **文件** `packages/domain/src/effects.ts`、`packages/integrations/publisher/github.ts`、`packages/integrations/publisher/outcomes.ts`、`packages/storage/migrations/0012_effects_outcomes.sql`、`tests/integration/T12.test.ts`。
 
 **交接** `publishPr(intentId: string): Promise<EffectReceipt>` 复验 T08 的业务 effect 权限及冻结产物。`reconcilePr(intentId: string): Promise<EffectReceipt>` 读取持久验证证明，待核验时从授权目标和固定分支对账，供 T22。`observeOutcome(caseId: string, remoteRef: string): Promise<CaseOutcome>` 调 T07 的 recordOutcome 保存核验后的变化。
+
+首项 Codex 样例的本地方案作为安装与执行器验收产物，可在工作台查看。约定交付 PR 的业务须在远端核验后才记录 `work.delivered`。请求创建 PR 时核对仓库、分支、base、待提交内容与现有委托，缺写许可则回到认证工作台。私有来源的读凭据、执行器身份和固定发布器的 GitHub 写凭据各自登记。
 
 - [x] 红测用 GitHub 协议夹具在创建 PR 后丢响应，重启后先让列表为空，再返回迟到成功；补 base/source 变化及冲突读回。运行 `npm exec -- vitest run tests/integration/T12.test.ts`，预期重复写、将空读判为未执行或缺读回核验。
 
@@ -1479,6 +1498,8 @@ export function projectionMessage(receipt: Pick<EditReceipt, 'business' | 'proje
 **文件** `apps/service/src/routes/settings.ts`、`apps/service/src/routes/work.ts`、`apps/service/src/routes/preferences.ts`、`apps/web/src/features/settings/SettingsOverview.tsx`、`apps/web/src/components/shared.tsx`、`apps/web/src/features/system/SystemCategories.tsx`、`packages/storage/migrations/0017_settings.sql`、`tests/integration/T17.test.ts`、`tests/e2e/T17.spec.ts`。
 
 **交接** `validateSettings(principal, draft: SettingsDraft): Promise<SettingsValidation>`、`submitSettings(principal, change: SettingsChangeProposal): Promise<SettingsChangeReceipt>`。handler 使用 T03注册表，T06/T10/T09供 Vault、飞书、执行探针。T21/T22通过注册表接主机与恢复操作。
+
+- [ ] 验证零 CLI、零外部集成时登录、查看状态、配置来源均可用。查看检查结果不启动收费调用。选一后端时只对相应的后台身份登录、授权和复查，其他未配置项可稍后处理。
 
 - [x] 红测冻结某设备的草稿和基线，改变一项后重用验证；装配模拟部分应用后复查失败。运行 `npm exec -- vitest run tests/integration/T17.test.ts`，预期过期证明或逐项效果断言失败。
 
@@ -1663,7 +1684,7 @@ export function canActivateRecovery(evidence: {
 
 **文件** `deploy/obsidian/install.mjs`、`deploy/obsidian/doctor.mjs`、`assets/vault-kit/manifest.json`、`assets/vault-kit/系统视图/索引.md`、`assets/vault-kit/系统视图/知识.base`、`assets/vault-kit/系统视图/标准.base`、`assets/vault-kit/系统视图/知识关系.canvas`、`tests/admission/T27.test.ts`。
 
-**交接** `inspectObsidian(deviceId: string): Promise<ObsidianProbe>` 区分应用/安装器/URI 注册。`installVaultKit(vaultId: string): Promise<VaultKitReceipt>` 只补缺项。T23用这两个固定模块组合安装流程；采集和导回仍读 T06 的实际身份与配置证明。
+**交接** `inspectObsidian(deviceId: string): Promise<ObsidianProbe>` 区分应用/安装器/URI 注册。`installVaultKit(vaultId: string): Promise<VaultKitReceipt>` 只补缺项。工作资料向导在启用编辑功能时调用这两个模块。采集与导回读取 T06 的真实服务身份和配置证明。
 
 - [x] 红测真实 Mac 测已安装/缺应用、相对文件名含中文空格和 `#`、现有用户模板、服务身份权限和桌面退出。运行 `npm exec -- vitest run tests/admission/T27.test.ts`，预期接通误报、URI 转义或既有模板保全断言失败。
 
@@ -1687,11 +1708,11 @@ export async function installMissingTemplate(stagedPath, destination) {
 
 ### T23 总安装器和升级
 
-**文件** `.github/workflows/release-darwin.yml`、`scripts/pack-release.mjs`、`deploy/cli/patrick.mjs`、`deploy/lib/release.mjs`、`deploy/Caddyfile`、`deploy/launchd/com.patrick.service.plist`、`deploy/launchd/com.patrick.autoloop-hub.plist`、`deploy/launchd/com.patrick.autoloop-worker.plist`、`tests/admission/T23.test.ts`。T23 打包 T09 已交付的 `deploy/lima/executor.yaml`，不另写第二份。
+**文件** `.github/workflows/release-darwin.yml`、`scripts/pack-release.mjs`、`deploy/cli/patrick.mjs`、`deploy/lib/release.mjs`、`deploy/Caddyfile`、`deploy/launchd/com.patrick.service.plist`、`deploy/launchd/com.patrick.autoloop-hub.plist`、`deploy/launchd/com.patrick.autoloop-worker.plist`、`tests/admission/T23.test.ts`、`scripts/build-runtime.mjs`、`deploy/runtime/install-preview.ts`。
 
-**交接** `patrick init / doctor / install / start / stop / backup / restore / upgrade / uninstall` 组合 T21/T22/T27和 T03安全登记。`canRestoreOldRelease(input): boolean` 供升级失败路径选择停留/回退。doctor 使用同一域、设备身份及连接回执。
+**交接** `patrick init / doctor / install / start / stop / backup / restore / upgrade / uninstall` 接入 T03 的安全登记和 T22 的本地恢复，按所选功能调用 T21/T27。`canRestoreOldRelease(input): boolean` 供升级失败路径选择停留/回退。doctor 使用同一域、设备身份及连接回执。
 
-- [x] 红测对空 Mac 安装拒绝被替换的构建产物、缺 TLS 信任、无写者停止凭据和磁盘不足；演练一次发布指针切换后已有新写入。运行 `npm exec -- vitest run tests/admission/T23.test.ts`，预期旧库覆盖或缺完整诊断断言失败。
+- [x] T23 安装预检用例覆盖构建产物被替换、缺 TLS 信任、缺写者停机凭据、磁盘不足及发布指针切换后已有新写入。运行 `npm exec -- vitest run tests/admission/T23.test.ts` 核对拒绝原因和数据保全。干净 Mac 上的整套首装另按下方实机步骤验收。
 
 ~~~ts
 expect(canRestoreOldRelease({ snapshotVerified: true, writerStopped: true, writesSinceSwitch: 1 })).toBe(false);
@@ -1699,7 +1720,7 @@ expect(canRestoreOldRelease({ snapshotVerified: true, writerStopped: true, write
 expect((await doctor(untrustedTlsHost)).checks.web_origin.status).toBe('blocked');
 ~~~
 
-- [x] 使用 T00 签名链验证 manifest、产物 hash、平台、兼容 schema 和证据。按 §6.1 建立 scope 根、TLS、launchd、Lima并接 T27 探针；安装前预览、结束后读回。升级先排空及备份、候选迁移/回放，再原子切 current。有新写入时只走通过验证的前向/逆向迁移，按下列门禁保留旧库路径。
+- [x] 既有候选验证覆盖 manifest、产物摘要、平台、兼容 schema、安装预览及结果读回。升级先排空并备份，候选迁移和回放通过后原子切换 current。用下列门禁保护升级后的写入。
 
 ~~~js
 export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSinceSwitch }) {
@@ -1708,9 +1729,11 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 ~~~
 
 - [x] 接通已登记宿主的 `start` 与 `stop`。签名操作绑定本机安装实例、当前代次选择和 `launchd` 文件清单。启动确认三角色就绪。停机和卸载由监督进程完成排空，按恢复与升级的顺序取得两把写者锁及安装租约，再核对代次与作业状态。定向测试使用临时清单及故障注入验证锁顺序、并发重载、持久活跃会话和签名回执重取。[启停登记与运行证据](../operations/release-report.md)
-- [x] 构建并复验 §6.2 的双架构候选。两种架构均从构建 `46458336586` 下载，绑定提交 `30f90f28`，并复验原生宿主控制器及四项签名前执行记录。演练包通过联合验签，拒绝不匹配的签名、包摘要和架构。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json)
+- [x] 从构建 `46458336586` 下载提交 `30f90f28` 的双架构候选，复验原生宿主控制器及四项签名前执行记录。演练包通过联合验签，拒绝不匹配的签名、包摘要和架构。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json)
 - [x] 使用本机专用发布密钥签出构建 `46597554415` 的双架构候选，绑定提交 `2b11aad5`。复核归档、执行记录和宿主控制器，再对留存的签名包做联合验签。[双架构发布签名回执](../operations/evidence/t23-signed-darwin-2b11aad5.json)
-- [ ] 在登记的 Mac 从候选清单下载并使用获准发布签名的本机架构包，重跑 T23 的安装和升级验收。确认同一目标重复安装可重取结果，所有者能登记通行密钥并建立会话，整机重启后三服务和范围准确，已有新写入时保持当前数据，卸载保留本人数据。记录通过验收的候选摘要供 T25 使用。提交 `feat: ship verified install upgrade and doctor commands`。
+- [ ] 构建 §6.2 的单一安装入口和双架构完整运行时。用同一发行版本的签名清单与 SBOM 绑定 Node 二进制、匹配 ABI 的 SQLite 模块、Web、Autoloop、宿主及 HTTPS 组件的精确字节。
+- [ ] 从 `scripts/pack-release.mjs` 和 `deploy/lib/deployment-templates.mjs` 退役来宾配方，从安装预览移除 Lima 专属目录及磁盘预留。安装、升级、诊断和恢复均只使用宿主入口。已有实例升级时保全业务数据，旧来宾登录和准入回执不能授予原生后端权限。
+- [ ] 在无开发工具链、无虚拟机、无 CLI、无外部集成的登记 Mac 从签名入口安装。凭本人通行密钥登录，查看状态、配置来源。随后仅授权 Codex 和一份样例资料，生成可查看的方案并证实拒读相邻资料。整机重启后复核登录、三角色和原范围，继续运行。重复安装可重取结果，升级保护新写入，卸载保留本人数据。将受测候选的确切摘要交 T25。
 
 ### T24 界面基线、动效及无障碍
 
@@ -1754,7 +1777,7 @@ expect(traces[1].observedWorkIds).toEqual([traces[1].workId]);
 expect(traces[2].unauthorizedEffects).toBe(0);
 ~~~
 
-- [ ] 验证真实三执行器、Harness 领域工具、双入口答复、飞书排空、知识四编辑路径、独立标准采纳/拒绝和业务反馈回案例。用 T10的补证路线验证就绪后一次交付，同阶段重放不重发；咨询、标准换版和停用撤权按 §8.5 注入故障。另测预算竞争、退出恢复、历史 PR 的 base 前进、较新原稿和恢复后飞书重新授权。真实回执和版本填入下列结构，`verified` 绑定 `evidenceRefs`。
+- [ ] 先核对原生 Codex 的安装与样例回执。完整产品验收分别取得三个原生执行器的实际能力与 Harness 领域工具读回。在启用对应功能的环境验证双入口答复、飞书排空、知识四编辑路径、独立标准采纳/拒绝和业务反馈回案例。用 T10的补证路线验证就绪后一次交付，同阶段重放不重发；咨询、标准换版和停用撤权按 §8.5 注入故障。另测预算竞争、退出恢复、历史 PR 的 base 前进、较新原稿和恢复后飞书重新授权。真实回执和版本填入下列结构，`verified` 绑定 `evidenceRefs`。
 
 ~~~ts
 export type PilotTrace = {
@@ -1862,7 +1885,7 @@ expect(unknownCommands('README.md')).toEqual([]);
 
 ## Eng review scope
 
-以下评审与决策台账记录初版方案。当前部署及恢复范围以 §6.1、§6.4 和 T22 的单机合同为准。
+以下为初版评审与当时的决议，保留原始选项、结果和审查时间线。2026-12-01 的单机原生部署决定取代其中 R5/D6 和 T5 的来宾配方。现行安装、执行、恢复与验收遵循 §6、§9.1 及 T09/T22/T23/T25。
 
 Target: `docs/plans/PAtrick技术实现计划.md`
 
@@ -2155,6 +2178,8 @@ State: approved
 Actual answer: A，D6，T09 交付隔离环境
 Accepted scope: yaml 和启动命令归 T09。T23 打包同一份，仍等待 T09。
 History: 原 State pending、Actual answer unanswered、Accepted scope none。D6 选择 A 后被本段取代。
+
+2026-12-01 后续决定：R5/D6 的实施约定已结束。当前 T09 验证登记 Mac 的原生权限，T23 交付无虚拟机依赖的安装包。此处保留当时的评审理由。
 
 Approval readiness: PASS. Checked R1 D2 A, R2 D3 A, R3 D4 A, R4 D5 A, R5 D6 A. D1 accepted the original eight code roots and did not cut features.
 

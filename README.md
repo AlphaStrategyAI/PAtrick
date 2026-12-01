@@ -71,6 +71,8 @@ Review the scope, actions, budget, and expiry you authorized and preview changes
 
 Review service health, notifications, change receipts, and a scoped diagnostic preview. Running the checks reports the status of the network, the three executors, the collection sources, the recovery gate and the host with its backup targets.
 
+These checks describe the existing candidate. The native Mac target reports readiness for each CLI capability and the same-host recovery targets.
+
 ![System page](docs/designs/设计资产/v2/Figma-en-system.png)
 
 *Figma v2.6 design reference.*
@@ -85,7 +87,7 @@ Review recent activity, completed work, and the knowledge and standards you have
 
 ## Knowledge and standards
 
-Edit your originals, supplements, and standards drafts in Obsidian. In PAtrick, follow the exact revision from collection to knowledge verification or standards evaluation, through adoption and the update to the generated Vault view. The planned workflow starts with file changes in an approved scope. Directory collection is currently unavailable, and authorization and automatic dispatch for directory-triggered work are still pending. Adoption requires verification or evaluation, and PAtrick reports the Vault update separately.
+Use Obsidian when you want to edit originals, supplements, or standards drafts. The target service processes a connected, authorized Vault in the background even when the editor is closed. In PAtrick, follow the exact revision through collection, knowledge verification or standards evaluation, adoption, and the separate update to the generated Vault view. Directory collection requires a trusted reader. The automatic handoff from approved directory changes to work items is still pending.
 
 ![Adopted standard and Vault update status](docs/designs/设计资产/v2/Figma-en-edit-standard-adopted.png)
 
@@ -95,7 +97,7 @@ Edit your originals, supplements, and standards drafts in Obsidian. In PAtrick, 
 
 - **Collection** lets authorized users add RSS feeds, web pages, GitHub repositories and approved folders, preview their scope, and enable, pause, or disconnect them. A GitHub source reads the live GitHub API with a staged token. A folder source is read through a reader that resolves every path one component at a time, never follows a link out of the approved root, reads through the descriptor it opened and bounds what it reads. Activation and the first successful collection have separate receipts.
 - **Work materials** reviews an already registered Obsidian Vault connection and its permission checks before confirmation. It also registers the approved work directory: the folder is previewed on this device first, confirmed before it collects, and afterwards paused, retimed or disconnected. The editor and the material are reported separately, so a missing desktop app never reads as a missing library.
-- **Execution** runs a check of the three backends. Each record says what was observed; a backend outside the isolated guest stays blocked with that reason, and the check never starts a backend run because a run spends the budget.
+- **Execution** runs a check of the three backends. The existing candidate uses the guest marker for admission and reports a missing marker as blocked. The native target shows detection, authorization, and acceptance for each CLI capability. Opening Settings or checking readiness does not start a paid probe.
 - **Operation & backup** shows the registration and targets for host, network repair, backup, and restore actions. Available network and recovery actions use the trusted confirmation flow. The host check reports the registered targets and the last observation.
 - **Interaction** supports initial Feishu setup, pairing, and a sample test preview when the required host capabilities are registered. Sending and verifying the test require a transport. Re-pairing an existing connection goes through a trusted change that drains the active connection first.
 - **Preferences** saves language, reduced motion, the notification level, and quiet hours for the account.
@@ -107,7 +109,7 @@ Edit your originals, supplements, and standards drafts in Obsidian. In PAtrick, 
 
 ## Install and run
 
-Use Node.js 26.13.0 and npm 11 or later. From a local checkout, run these commands at the repository root to start the sample-data demo.
+To run the source demo with sample data, use Node.js 26.13.0 and npm 11 or later. Run these commands at the root of a local checkout.
 
 ```sh
 npm ci
@@ -124,9 +126,13 @@ npm run typecheck
 npm run test:unit
 ```
 
-PAtrick runs on one registered Mac with local RecoverySet backups and isolated same-host recovery. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
+The first-release target runs natively on one registered Mac. It removes Lima and all other VM paths from installation, startup, on-demand execution, and fallback. One signed installer automatically selects `arm64` or `x64` and supplies a pinned Node runtime, the matching native SQLite module, the Web workbench, and Autoloop. It configures `launchd`, a local HTTPS origin shared by the Web app and API, and owner passkey enrollment. Signed `local_only` RecoverySets stay on that Mac for isolated same-host recovery. [Runtime build](docs/operations/runtime-build-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
 
-The service runtime is built separately. Running it against real data requires a trusted host controller, registered service identity, approved data scope, and the required provider configuration. The repository has macOS arm64 and x64 build materials. The source candidate remains non-installable, and target-host installation and signed release acceptance are pending. [Runtime build](docs/operations/runtime-build-report.md) · [Release evidence](docs/operations/release-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
+The target workbench opens with zero execution CLIs and shows status and configuration sources. To run a task, independently authorize one CLI for a capability that has passed native acceptance. Codex CLI is first in line for acceptance. The PAtrick knowledge tools are available through MCP without an extra DSH installation. Connect Feishu, an editor or Vault, corporate VPN, and GitHub PR delivery as needed for each feature. Private source reads and PR writes use separate grants.
+
+Work within a valid grant proceeds automatically. A scope expansion or unapproved external write brings the directory, target, version, and diff to the authenticated workbench for review. PAtrick rechecks those details before approval. You can allow the action once or grant a scoped, time-limited project delegation. A refusal or a pending approval blocks only that step. [Settings and authorization](docs/operations/维护手册.md#按功能接入与授权)
+
+Signed `arm64` and `x64` candidates have passed signature verification. The records also cover partial system-domain installation and startup, and an upgrade preflight on a registered Mac. The source candidate remains `installable: false`. Full host acceptance is pending. The first live check starts on a clean Mac and reaches the workbench with zero CLIs, authorizes only Codex and one sample to draft a proposal, denies an out-of-scope action, and resumes after reboot. [Release evidence](docs/operations/release-report.md) · [First live acceptance](docs/operations/维护手册.md#首项真实验收)
 
 ## Repository map
 
@@ -146,8 +152,10 @@ The service runtime is built separately. Running it against real data requires a
 
 - Delivery ends at a verified proposal PR. Merging it, deploying the work product, and L3 multi-step delegation are outside this version. [Technical design v2.1](docs/designs/PAtrick技术设计-v2.md)
 - Re-pairing and rotating the credential of an existing Feishu connection both go through an authorized change: the new secret is staged by the secure credential endpoint, and the change drains the active connection and clears the old binding before it applies.
-- The native Feishu round trip still needs transport provisioning and live acceptance. Real GitHub delivery also needs live acceptance. Codex CLI, Grok Build, and DSH pass the admission probe inside the isolated executor guest: a live turn completed for each of them and the model called the Harness bundle, which read the admitted evidence through the restricted RPC. The three backends still need acceptance under their intended host identities. The local browser and service fixtures exercise their documented contracts.
-- The Obsidian rehearsal covered a synthetic Vault under the current desktop account. Collection by the installed service after Obsidian exits and after a Mac reboot, and data preservation during upgrade and uninstall, are still pending acceptance.
+- T10 verified the native Feishu round trip on a live connection, including a race between Web and Feishu answers and draining on disable. Feishu acceptance on the signed Mac installation and the full T25 work routes, including real GitHub PR delivery, are pending. [Feishu evidence](docs/operations/feishu-setup-report.md) · [Implementation plan §9.1](docs/plans/PAtrick技术实现计划.md#91-实施状态与发布证据)
+- T21 passed a VPN check on the registered Mac for its recorded targets and observation time. [Network evidence](docs/operations/network-report.md)
+- Codex CLI, Grok Build, and DSH historically passed admission inside a Lima executor guest. Each completed a live turn and used the Harness bundle to read approved evidence through restricted RPC. Native acceptance under the intended Mac execution identities is pending. [Historical guest evidence](docs/operations/evidence/executor-admission-guest.json)
+- Synthetic Vault rehearsals covered desktop and separate service accounts. The installed service still needs acceptance for the desktop round trip, background collection after the editor exits and the Mac reboots, and preservation during upgrade and uninstall. [Vault evidence](docs/operations/obsidian-install-report.md)
 - Pilot quality and maintenance timing require observed, authorized work. Local tests and design examples cover implementation cases. [Pilot maintenance and release criteria](docs/operations/维护手册.md)
 
 ## License
