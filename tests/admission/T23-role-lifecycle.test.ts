@@ -256,6 +256,28 @@ test('Darwin refuses to record a stopped generation while its service session re
   expect((await readdir(fx.journalRoot)).some(name => /^stop-[a-f0-9]{64}\.json$|\.terminal\.json$/.test(name))).toBe(false);
 });
 
+test('the signed stop retires a prior-boot Service session after unloading all jobs under the writer fences', async () => {
+  const fixture = await darwinFixture('stop');
+  let writersHeld = false;
+  const retire = vi.fn((assertStopped: () => void) => {
+    assertStopped();
+    expect(writersHeld).toBe(true);
+    expect(fixture.generationHeld()).toBe(true);
+    expect(fixture.loaded.size).toBe(0);
+  });
+  native.withStoppedGenerationWriters.mockImplementation(async (_generation, use) => {
+    writersHeld = true;
+    try { await use(() => expect(writersHeld).toBe(true), retire); }
+    finally { writersHeld = false; }
+  });
+  const enrollment = fixture.register();
+  expect(await fixture.run('execute', enrollment)).toMatchObject({ status: 'completed' });
+  expect(native.withStoppedGenerationWriters.mock.calls[0]?.[3]).toBe(fixture.selection.sha256);
+  expect(retire).toHaveBeenCalledTimes(1);
+  expect(await fixture.run('readback', enrollment)).toMatchObject({ status: 'completed' });
+  expect(retire).toHaveBeenCalledTimes(1);
+});
+
 test('a role replacement between the readiness probe and its confirmation cannot complete start', async () => {
   const fx = await darwinFixture('start');
   const enrollment = fx.register(async () => {

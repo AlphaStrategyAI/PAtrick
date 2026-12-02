@@ -127,7 +127,7 @@ export function createDarwinRoleLifecycleEnrollment(
       if (command === 'stop') {
         await withStoppedLaunchdJobs(jobs, stopOrder, {
           withCurrent,
-          withWriterFences: use => withStoppedGenerationWriters(installed, use, owner),
+          withWriterFences: use => withStoppedGenerationWriters(installed, use, owner, target.selectionSha256),
           async checkClaim() { await checkClaim(); checkInventory(target, volume); },
           finish: () => evidence.record(subject, evidenceId),
         }, 'ROLE_LIFECYCLE_ADMISSION_FAILED');

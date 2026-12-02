@@ -6,6 +6,7 @@ import { isAbsolute, join, parse, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bindRegistration } from '../lib/doctor.mjs';
 import { matchesInstalledDevice, type InstalledVolume } from '../lib/installed-volume.mjs';
+import type { RetirePriorBootServiceSession } from '../runtime/lifecycle-generation.js';
 import { bindLifecycleHistoryRoot, type LifecycleEvidenceSubject, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 
@@ -136,7 +137,7 @@ type GuardedOperation = (guard: () => void) => Promise<void>;
 export async function withStoppedLaunchdJobs(
   jobs: ReturnType<typeof createSystemLaunchdJobs>, order: readonly string[], ports: {
     withCurrent(use: GuardedOperation): Promise<void>;
-    withWriterFences(use: GuardedOperation): Promise<void>;
+    withWriterFences(use: (guard: () => void, retireSession?: RetirePriorBootServiceSession) => Promise<void>): Promise<void>;
     checkClaim(): Promise<void>;
     finish: GuardedOperation;
   }, errorCode: string,
@@ -163,7 +164,7 @@ export async function withStoppedLaunchdJobs(
   for (;;) {
     let writersHeld = false;
     try {
-      await ports.withWriterFences(async checkWriters => {
+      await ports.withWriterFences(async (checkWriters, retireSession) => {
         writersHeld = true;
         await ports.withCurrent(async checkGeneration => {
           const guard = () => { checkWriters(); checkGeneration(); };
@@ -174,6 +175,7 @@ export async function withStoppedLaunchdJobs(
           await ports.checkClaim();
           guard();
           requireUnloaded(order);
+          retireSession?.(() => { guard(); requireUnloaded(order); });
           guard();
           await ports.finish(guard);
           guard();

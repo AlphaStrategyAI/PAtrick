@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { chmodSync, chownSync, closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync,
-  readFileSync, realpathSync, renameSync, rmSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
+  readFileSync, readSync, realpathSync, renameSync, rmSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -219,9 +219,56 @@ function checkControllerWriterPath(root: string, control: string, writer: string
 
 type ServiceWriterEnrollment = Pick<GenerationEnrollment, 'root' | 'rootNode' | 'serviceRole' | 'volume'>;
 type ServiceWriterPurpose = 'selection' | 'foreground' | 'other';
+export type RetirePriorBootServiceSession = (assertStopped: () => void) => void;
+type StoppedWritersUse<T> = (guard: () => void, retireSession?: RetirePriorBootServiceSession) => Promise<T>;
+const serviceSessionContents = (selectionSha256: string, session: string) =>
+  bytes({ format: 'patrick-service-session-v1', selectionSha256, session });
 
-export function reserveServiceWriter(enrollment: ServiceWriterEnrollment, purpose: ServiceWriterPurpose) {
-  return openServiceWriter(enrollment, purpose);
+function readPriorBootServiceSession(path: string, selectionSha256: string, device: bigint) {
+  const boot = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], {
+    env: { LC_ALL: 'C' }, encoding: 'utf8', timeout: 2000, maxBuffer: 1024,
+  }).match(/^\{ sec = ([1-9]\d{0,11}), usec = (\d{1,6}) \}(?: [^\r\n]*)?\n$/u);
+  if (!boot) throw new Error('INSTALLED_SERVICE_DRAIN_REQUIRED');
+  const bootNs = BigInt(boot[1]!) * 1_000_000_000n + BigInt(boot[2]!) * 1_000n;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if (!info.isFile() || info.nlink !== 1n || info.uid !== 0n || info.gid !== 0n || info.dev !== device ||
+        (info.mode & 0o7777n) !== 0o600n || info.size < 1n || info.size > BigInt(recordLimit) ||
+        [info.birthtimeNs, info.mtimeNs, info.ctimeNs].some(time => time <= 0n || time >= bootNs)) {
+      throw new Error('INSTALLED_SERVICE_DRAIN_REQUIRED');
+    }
+    const storage = Buffer.alloc(Number(info.size) + 1);
+    let offset = 0;
+    while (offset < storage.length) {
+      const count = readSync(fd, storage, offset, storage.length - offset, offset);
+      if (!count) break;
+      offset += count;
+    }
+    const contents = storage.subarray(0, offset);
+    const record: { session?: unknown } | null = JSON.parse(contents.toString('utf8'));
+    if (BigInt(offset) !== info.size || typeof record?.session !== 'string' || !/^[a-f0-9]{32}$/u.test(record.session) ||
+        !contents.equals(serviceSessionContents(selectionSha256, record.session))) {
+      throw new Error('INSTALLED_SERVICE_DRAIN_REQUIRED');
+    }
+    checkRuntimeAcl([path]);
+    return { node: pin(info), contents, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs };
+  } finally { closeSync(fd); }
+}
+
+function requireServiceAccountStopped(uid: number) {
+  const rows = execFileSync('/bin/ps', ['-ax', '-o', 'uid=', '-o', 'ruid='], {
+    env: { LC_ALL: 'C' }, encoding: 'utf8', timeout: 5000, maxBuffer: 512 * 1024,
+  }).trim().split('\n');
+  if (!rows.every(row => {
+    const match = row.trim().match(/^(-?\d{1,10})[ \t]+(-?\d{1,10})$/u);
+    return match && uid !== Number(match[1]) && uid !== Number(match[2]);
+  })) throw new Error('INSTALLED_SERVICE_DRAIN_REQUIRED');
+}
+
+export function reserveServiceWriter(enrollment: ServiceWriterEnrollment, purpose: ServiceWriterPurpose,
+  stopSelectionSha256?: string) {
+  return openServiceWriter(enrollment, purpose, stopSelectionSha256);
 }
 
 export function reserveControllerServiceSession(enrollment: ServiceWriterEnrollment) {
@@ -230,7 +277,8 @@ export function reserveControllerServiceSession(enrollment: ServiceWriterEnrollm
   return { ...fence, authorize: fence.authorize };
 }
 
-function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: ServiceWriterPurpose | 'supervisor') {
+function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: ServiceWriterPurpose | 'supervisor',
+  stopSelectionSha256?: string) {
   const binding = bindRegistration(() => enrollment);
   const { root, rootNode, serviceRole: role } = binding.value;
   const roleSha256 = serviceRoleDigest(role);
@@ -238,7 +286,13 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
   const control = join(runtime, 'service-control');
   const path = join(control, 'writer.sqlite');
   const activePath = join(control, 'active-session.json');
-  if (purpose === 'supervisor' && role?.controllerOwned !== true) throw new Error('INSTALLED_SERVICE_CONTROLLER_REQUIRED');
+  if ((purpose === 'supervisor' || stopSelectionSha256 !== undefined) && role?.controllerOwned !== true) {
+    throw new Error('INSTALLED_SERVICE_CONTROLLER_REQUIRED');
+  }
+  if (stopSelectionSha256 !== undefined) {
+    requireValue(purpose === 'selection');
+    hash(stopSelectionSha256);
+  }
   if (!role) {
     const guard = () => {
       binding.validate();
@@ -274,6 +328,7 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
     if (controllerOwned) checkControllerWriterPath(root, control, path);
   };
   let active: { node: GenerationNode; contents: Buffer } | undefined;
+  let priorBoot: ReturnType<typeof readPriorBootServiceSession> | undefined;
   let issued = false;
   function checkActive() {
     if (!controllerOwned) return;
@@ -283,6 +338,7 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
     }
     const info = checkNode(activePath, active.node, false, 0);
     requireValue((info.mode & 0o7777n) === 0o600n && info.size === BigInt(active.contents.length));
+    if (priorBoot) requireValue(info.gid === 0n && info.ctimeNs === priorBoot.ctimeNs && info.mtimeNs === priorBoot.mtimeNs);
     requireValue(readFileSync(activePath).equals(active.contents));
   }
   let database: DatabaseSync | undefined;
@@ -294,6 +350,10 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
     requireValue(database.prepare('PRAGMA journal_mode').get()?.journal_mode === 'delete' &&
       database.prepare('PRAGMA user_version').get()?.user_version === 1);
     checkPath();
+    if (stopSelectionSha256 !== undefined && lstatSync(activePath, { throwIfNoEntry: false })) {
+      priorBoot = readPriorBootServiceSession(activePath, stopSelectionSha256, stat(control).dev);
+      active = priorBoot;
+    }
     checkActive();
   } catch (error) {
     database?.close();
@@ -307,12 +367,28 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
     try { checkPath(); checkActive(); requireValue(fence.isTransaction); }
     catch (error) { throw new Error('INSTALLED_SERVICE_WRITER_FENCE_INVALID', { cause: error }); }
   }
+  const retirePriorBootSession: RetirePriorBootServiceSession = assertStopped => {
+    guard();
+    requireValue(priorBoot && role);
+    const archive = join(control, `retired-session-${sha256(priorBoot.contents)}.json`);
+    requireValue(!lstatSync(archive, { throwIfNoEntry: false }));
+    assertStopped();
+    requireServiceAccountStopped(role.uid);
+    guard();
+    assertStopped();
+    renameSync(activePath, archive);
+    checkNode(archive, priorBoot.node, false, 0);
+    active = undefined;
+    priorBoot = undefined;
+    syncDirectory(control, role.rootNode, volume);
+    guard();
+  };
   function authorize(selectionSha256: string, session: string) {
     guard();
     requireValue(!issued && /^[a-f0-9]{32}$/.test(session));
     hash(selectionSha256);
     issued = true;
-    const contents = bytes({ format: 'patrick-service-session-v1', selectionSha256, session });
+    const contents = serviceSessionContents(selectionSha256, session);
     const descriptor = openSync(activePath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
       writeFileSync(descriptor, contents);
@@ -330,7 +406,8 @@ function openServiceWriter(enrollment: ServiceWriterEnrollment, purpose: Service
       guard();
     };
   }
-  return { roleSha256, guard, release() { fence.close(); }, ...(purpose === 'supervisor' ? { authorize } : {}) };
+  return { roleSha256, guard, release() { fence.close(); }, ...(purpose === 'supervisor' ? { authorize } : {}),
+    ...(priorBoot ? { retirePriorBootSession } : {}) };
 }
 
 function syncDirectory(path: string, expected: GenerationNode, volume?: InstalledVolume) {
@@ -1751,11 +1828,11 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       } finally { fence.close(); }
     }, true, enrolled);
   }
-  async function withStoppedWriters<T>(use: (guard: () => void) => Promise<T>): Promise<T> {
+  async function withStoppedWriters<T>(use: StoppedWritersUse<T>, stopSelectionSha256?: string): Promise<T> {
     enrolled();
-    const service = reserveServiceWriter(e, 'selection');
+    const service = reserveServiceWriter(e, 'selection', stopSelectionSha256);
     try {
-      return await withStoppedHubWriter(checkHub => use(() => { service.guard(); checkHub(); }));
+      return await withStoppedHubWriter(checkHub => use(() => { service.guard(); checkHub(); }, service.retirePriorBootSession));
     }
     finally { service.release(); }
   }
@@ -1855,9 +1932,9 @@ export function withConfirmedGeneration<T>(registration: GenerationEnrollment, o
   return generationStorage(registration, owner).store.useConfirmed(use, signal);
 }
 
-export function withStoppedGenerationWriters<T>(registration: GenerationEnrollment, use: (guard: () => void) => Promise<T>,
-  owner?: ExclusiveRuntimeStaging): Promise<T> {
-  return generationStorage(registration, owner).withStoppedWriters(use);
+export function withStoppedGenerationWriters<T>(registration: GenerationEnrollment, use: StoppedWritersUse<T>,
+  owner?: ExclusiveRuntimeStaging, stopSelectionSha256?: string): Promise<T> {
+  return generationStorage(registration, owner).withStoppedWriters(use, stopSelectionSha256);
 }
 
 export function runInstalledRecoverySelection(registration: GenerationEnrollment, owner: ExclusiveRuntimeStaging | undefined,

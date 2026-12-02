@@ -1,8 +1,9 @@
-import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, createReadStream, openSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { constants, hostname, machine } from 'node:os';
 import { join } from 'node:path';
@@ -682,6 +683,43 @@ test.skipIf(process.env.PATRICK_T23_SYSTEM_SUPERVISOR_TEST !== '1')(
     expect(competingProcess()).toMatchObject({ status: 0, signal: null, stderr: '' });
     expect(() => reserveServiceWriter(enrollment, 'selection')).toThrow('INSTALLED_SERVICE_DRAIN_REQUIRED');
     expect(() => reserveControllerServiceSession(enrollment)).toThrow('INSTALLED_SERVICE_DRAIN_REQUIRED');
+
+    const marker = join(control, 'active-session.json');
+    const existingMarker = await readFile(marker);
+    const selectionSha256 = 'a'.repeat(64);
+    expect(() => reserveServiceWriter(enrollment, 'selection', selectionSha256)).toThrow('INSTALLED_SERVICE_DRAIN_REQUIRED');
+
+    const bootAfterMarker = Math.ceil(Date.now() / 1000) + 1;
+    let processUids = `0 0\n0 ${uid}\n`;
+    const execute = childProcess.execFileSync;
+    const systemReads = vi.spyOn(childProcess, 'execFileSync').mockImplementation(((program, args, options) => {
+      if (program === '/usr/sbin/sysctl' && args?.[1] === 'kern.boottime') return `{ sec = ${bootAfterMarker}, usec = 0 }\n`;
+      if (program === '/bin/ps') return processUids;
+      return Reflect.apply(execute, childProcess, [program, args, options]);
+    }) as typeof execFileSync);
+    syncBuiltinESMExports();
+    try {
+      expect(() => reserveServiceWriter(enrollment, 'selection', 'b'.repeat(64))).toThrow('INSTALLED_SERVICE_DRAIN_REQUIRED');
+      const stopping = reserveServiceWriter(enrollment, 'selection', selectionSha256);
+      try {
+        expect(stopping.retirePriorBootSession).toBeTypeOf('function');
+        const retire = stopping.retirePriorBootSession!;
+        expect(() => retire(() => { throw new Error('JOB_STILL_LOADED'); })).toThrow('JOB_STILL_LOADED');
+        expect(() => retire(() => {})).toThrow('INSTALLED_SERVICE_DRAIN_REQUIRED');
+        processUids = `0 0\n${uid} 0\n`;
+        expect(() => retire(() => {})).toThrow('INSTALLED_SERVICE_DRAIN_REQUIRED');
+        expect(await readFile(marker)).toEqual(existingMarker);
+        processUids = '0 0\n-2 -2\n';
+        retire(() => {});
+        const archive = `retired-session-${createHash('sha256').update(existingMarker).digest('hex')}.json`;
+        expect(await readFile(join(control, archive))).toEqual(existingMarker);
+        expect(await readdir(control)).not.toContain('active-session.json');
+      } finally { stopping.release(); }
+    } finally {
+      systemReads.mockRestore();
+      syncBuiltinESMExports();
+    }
+    reserveServiceWriter(enrollment, 'selection').release();
   },
 );
 
