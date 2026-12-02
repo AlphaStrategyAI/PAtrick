@@ -19,6 +19,8 @@ node scripts/pack-release.mjs . FULL_COMMIT VERSION x64 SCHEMA_MIN SCHEMA_MAX /p
 
 历史候选把 `deploy/lima/executor.yaml` 作为源码材料归档，读回时按其原签名清单验签。新原生候选的源码与部署清单均应排除来宾配方和启动器。首装预览只计算当前发行与本机数据所需空间。已有实例按登记身份保全遗留目录，使用新预览批准本次安装。升级后的后端权限由 T09 在实际执行账户下另行验收。[T23 安装与升级](../plans/PAtrick技术实现计划.md#t23-总安装器和升级)
 
+验收兼容性时，使用新打包器上线前留存的已签名包及独立摘要。先在旧代次仍被选中时，从已登记的入口验证原生后继包。再分别检查旧包可凭原签名读回，以及新签名、首装和后继发布会拒绝使用旧清单。对响应丢失的旧安装，核对原操作 ID、签名日志和落盘文件，确认对账后只有一次发布。
+
 ## 验签与证据
 
 `deploy/lib/release.mjs` 导出 `verifyRelease(path, { readRoot, policy, expected })`。`policy` 由可信宿主独立提供，包含固定的 Ed25519 身份/公钥和非空 `requiredEvidence` 任务列表。`expected` 精确指定版本、提交、OS、架构、当前 schema，并可指定最终 envelope 的 `packageSha256`。候选提供的公钥不会成为信任来源。
