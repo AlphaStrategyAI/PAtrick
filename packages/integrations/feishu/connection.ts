@@ -12,7 +12,6 @@ import {
   type HubPort,
   type Principal,
 } from '../../domain/src/answer-gate.js';
-import { claimContinuation } from '../../domain/src/work-continuation.js';
 import { requiresChannelReconciliation } from './channel-gate.js';
 
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
@@ -434,35 +433,6 @@ export function createFeishuChannel(db: SqliteDatabase, options: FeishuChannelOp
           terminal: row.terminal === 1,
         }, cutoff));
         if (waiting) return { status: connection.status };
-        const resumes = db.prepare(`SELECT ri.work_id, ri.generation, ri.question_id, ri.answer_event_id, ri.phase
-          FROM resume_intents ri
-          JOIN answer_intents ai
-            ON ai.work_id = ri.work_id
-           AND ai.generation = ri.generation
-           AND ai.question_id = ri.question_id
-           AND ai.hub_answer_event_id = ri.answer_event_id
-          JOIN channel_permits cp
-            ON cp.connection_id = ai.connection_id
-           AND cp.inbound_id = ai.inbound_event_id
-          WHERE ri.state = 'ready'
-            AND ri.phase = 'answer'
-            AND cp.connection_id = ?
-            AND cp.cutoff IS NOT NULL`).all(connectionId) as Array<{
-          work_id: string;
-          generation: number;
-          question_id: string;
-          answer_event_id: string;
-          phase: 'answer';
-        }>;
-        for (const row of resumes) {
-          claimContinuation(db, {
-            account_id: connection.account_id,
-            caller_id: 'web',
-            auth_epoch: 1,
-            domains: [connection.data_domain],
-            operations: ['owner'],
-          }, connection.data_domain, row, `attempt-${row.phase}`, options.now());
-        }
         db.prepare(`UPDATE channel_connections SET status = 'disabled', transport_mode = 'disabled', updated_at = ? WHERE connection_id = ?`).run(
           stamped,
           connectionId,

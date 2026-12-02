@@ -367,9 +367,15 @@ test('channel-lifecycle', async () => {
     ) VALUES (?, ?, 'Q-other', 'hub:Q-other:19', 'answer', 'ready', 'judge', NULL)`).run(WORK_ID, GENERATION);
     expect((await channel.finishAfterReconciliation()).status).toBe('disabled');
     expect(await verifiedReceiptsFor('Q-017')).toHaveLength(1);
-    expect(await attemptsForResumeKey('W-017', 2, 'Q-017', 'answer')).toBe(1);
+    expect(await attemptsForResumeKey('W-017', 2, 'Q-017', 'answer')).toBe(0);
     expect(await attemptsForResumeKey('W-017', 2, 'Q-other', 'answer')).toBe(0);
     expect(scene.db.prepare(`SELECT state FROM resume_intents WHERE question_id = 'Q-other'`).get()).toEqual({ state: 'ready' });
+    const key = scene.key('Q-017', 'answer');
+    expect(claimContinuation(scene.db, webPrincipal, DOMAIN, key, 'worker-attempt', scene.now())).toMatchObject({
+      status: 'claimed',
+      grant: { attempt_id: 'worker-attempt' },
+    });
+    expect(claimContinuation(scene.db, webPrincipal, DOMAIN, key, 'duplicate-attempt', scene.now())).toEqual({ status: 'duplicate' });
     expect(requiresChannelReconciliation({ permitRecorded: true, dispatchSeq: 1, terminal: false }, 1)).toBe(true);
     expect(requiresChannelReconciliation({ permitRecorded: true, dispatchSeq: 2, terminal: false }, 1)).toBe(false);
     expect(requiresChannelReconciliation({ permitRecorded: false, dispatchSeq: 1, terminal: false }, 1)).toBe(false);
