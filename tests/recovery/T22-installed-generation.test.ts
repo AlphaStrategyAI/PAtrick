@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, closeSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -81,6 +81,7 @@ async function fixture({ retainWal = false, signedCandidate, nativeState, newBoo
 } = {}) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'installed-recovery-'));
   temporary.push(root);
+  chownSync(root, process.geteuid!(), process.getegid!());
   const installation = join(root, 'installation');
   const rootNode = directory(installation);
   const stores = {
