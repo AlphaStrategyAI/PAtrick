@@ -17,8 +17,11 @@ type RoleCommand = 'start' | 'stop';
 type RoleReadiness = (selection: Readonly<{
   generationId: string; selectionSha256: string; pids: Readonly<Record<string, number>>;
 }>, signal: AbortSignal) => Promise<boolean>;
+type AcquireRoleClaim = () => Promise<{ subject: LifecycleEvidenceSubject; checkClaim(): Promise<void> } | undefined>;
 type RoleController = {
   apply(subject: LifecycleEvidenceSubject, evidenceId: string, checkClaim: () => Promise<void>): Promise<void>;
+} | {
+  start(evidenceId: string, acquireClaim: AcquireRoleClaim): Promise<void>;
 };
 type RoleTarget = LaunchdTarget & { operationId: string; selectionSha256: string };
 export type RoleLifecycleEnrollment = RoleTarget & {
@@ -86,6 +89,7 @@ export function createDarwinRoleLifecycleEnrollment(
   const installed = binding.value.generation;
   const { command } = target.journal.plan;
   requireRoles(command === 'start' || command === 'stop');
+  const expectedEvidenceId = launchdEvidenceId(command, target.operationId);
   const generationId = requirePlan(target, command, target.journal);
   requireRoles(installed.serviceRole?.controllerOwned === true && installed.hubRole &&
     target.journal.identity.installationId === installed.installationId &&
@@ -97,12 +101,12 @@ export function createDarwinRoleLifecycleEnrollment(
   const enrolledLabels = new Set(target.jobs.map(job => job.label));
   const stopOrder = launchdStopOrder.filter(label => enrolledLabels.has(label));
 
-  function withCurrent(use: (guard: () => void) => Promise<void>) {
+  function withCurrent<T>(use: (guard: () => void) => Promise<T>) {
     binding.validate();
     return withConfirmedGeneration(installed, owner, async (current, _deployment, guard) => {
       binding.validate();
       requireRoles(current.order.generation.id === generationId && current.sha256 === target.selectionSha256);
-      await use(() => { binding.validate(); guard(); });
+      return use(() => { binding.validate(); guard(); });
     });
   }
   function runningJobs() {
@@ -116,55 +120,62 @@ export function createDarwinRoleLifecycleEnrollment(
     }
     return observed;
   }
-  const controller: RoleController | undefined = command === 'start' && !readReady ? undefined : {
-    async apply(subject, evidenceId, checkClaim) {
-      requireRoles(subject.binding.operationId === target.operationId && sameIdentity(subject.binding.identity, target.journal.identity) &&
-        subject.binding.identity.installationId === installed.installationId &&
-        canonical(subject.binding.plan) === canonical(target.journal.plan) &&
-        evidenceId === launchdEvidenceId(command, target.operationId));
-      if (command === 'stop') {
-        await withStoppedLaunchdJobs(jobs, stopOrder, {
-          withCurrent,
-          withWriterFences: use => withStoppedGenerationWriters(installed, use, owner, target.selectionSha256),
-          async checkClaim() { await checkClaim(); checkInventory(target, volume); },
-          finish: () => evidence.record(subject, evidenceId),
-        }, 'ROLE_LIFECYCLE_ADMISSION_FAILED');
-        return;
-      }
-      const order = [...stopOrder].reverse();
-      await withCurrent(async guard => {
-        await checkClaim();
+  function checkSubject(subject: LifecycleEvidenceSubject, evidenceId: string) {
+    requireRoles(subject.binding.operationId === target.operationId && sameIdentity(subject.binding.identity, target.journal.identity) &&
+      subject.binding.identity.installationId === installed.installationId &&
+      canonical(subject.binding.plan) === canonical(target.journal.plan) &&
+      evidenceId === expectedEvidenceId);
+  }
+  async function stop(subject: LifecycleEvidenceSubject, evidenceId: string, checkClaim: () => Promise<void>) {
+    checkSubject(subject, evidenceId);
+    await withStoppedLaunchdJobs(jobs, stopOrder, {
+      withCurrent,
+      withWriterFences: use => withStoppedGenerationWriters(installed, use, owner, target.selectionSha256),
+      async checkClaim() { await checkClaim(); checkInventory(target, volume); },
+      finish: () => evidence.record(subject, evidenceId),
+    }, 'ROLE_LIFECYCLE_ADMISSION_FAILED');
+  }
+  async function start(evidenceId: string, acquireClaim: AcquireRoleClaim) {
+    requireRoles(readReady);
+    const order = [...stopOrder].reverse();
+    const claim = await withCurrent(async guard => {
+      guard();
+      checkInventory(target, volume);
+      for (const label of order) jobs.inspect(label);
+      guard();
+      const owned = await acquireClaim();
+      if (!owned) return;
+      checkSubject(owned.subject, evidenceId);
+      for (const label of order) {
+        await owned.checkClaim();
         guard();
-        checkInventory(target, volume);
-        for (const label of order) jobs.inspect(label);
-        for (const label of order) {
-          await checkClaim();
+        const observed = jobs.inspect(label);
+        checkedLaunchJob(target.launchDaemons, target.jobs.find(job => job.label === label)!, volume);
+        if (!observed?.loaded) {
           guard();
-          const observed = jobs.inspect(label);
-          checkedLaunchJob(target.launchDaemons, target.jobs.find(job => job.label === label)!, volume);
-          if (!observed?.loaded) {
-            guard();
-            jobs.load(label);
-          }
+          jobs.load(label);
         }
-      });
-      const pids = await waitForReadiness(async signal => {
-        binding.validate();
-        const observed = runningJobs();
-        if (observed && await readReady!(Object.freeze({
-          generationId, selectionSha256: target.selectionSha256, pids: Object.freeze(observed),
-        }), signal) === true) return observed;
-      });
-      await withCurrent(async guard => {
-        await checkClaim();
-        guard();
-        checkInventory(target, volume);
-        const current = runningJobs();
-        requireRoles(current && canonical(current) === canonical(pids));
-        await evidence.record(subject, evidenceId);
-      });
-    },
-  };
+      }
+      return owned;
+    });
+    if (!claim) return;
+    const pids = await waitForReadiness(async signal => {
+      binding.validate();
+      const observed = runningJobs();
+      if (observed && await readReady(Object.freeze({
+        generationId, selectionSha256: target.selectionSha256, pids: Object.freeze(observed),
+      }), signal) === true) return observed;
+    });
+    await withCurrent(async guard => {
+      await claim.checkClaim();
+      guard();
+      checkInventory(target, volume);
+      const current = runningJobs();
+      requireRoles(current && canonical(current) === canonical(pids));
+      await evidence.record(claim.subject, evidenceId);
+    });
+  }
+  const controller: RoleController | undefined = command === 'stop' ? { apply: stop } : readReady ? { start } : undefined;
   return { ...registration, journal: { ...registration.journal, ...(volumeRegistration && { volume: volumeRegistration }),
     evidence: evidence.evidence }, controller };
 }
@@ -193,20 +204,32 @@ export async function runRoleLifecycle(enrollment: RoleLifecycleEnrollment, iden
 
   const operations = createLifecycleJournal(current, signer);
   let claimed = false;
-  try {
-    await operations.reserve(request);
+  let finish = () => reader.read(request);
+  const acquireClaim: AcquireRoleClaim = async () => {
+    requireRoles(!claimed);
     const claim = await operations.claim(request);
-    if (claim.status !== 'claimed') return claim;
+    if (claim.status !== 'claimed') return;
     claimed = true;
+    finish = () => operations.markCompleted(claim.token, evidenceId);
     const checkClaim = async () => { await operations.readOwnedClaim(claim.token); validate(); };
     await checkClaim();
-    await controller.apply(claim.subject, evidenceId, checkClaim);
+    return { subject: claim.subject, checkClaim };
+  };
+  try {
+    await operations.reserve(request);
+    if ('start' in controller) await controller.start(evidenceId, acquireClaim);
+    else {
+      const claim = await acquireClaim();
+      if (claim) await controller.apply(claim.subject, evidenceId, claim.checkClaim);
+    }
     validate();
-    return await operations.markCompleted(claim.token, evidenceId);
+    return await finish();
   } catch (error) {
     try {
       const observed = await reader.read(request);
       if (observed.status === 'running_or_uncertain' || observed.status === 'completed') return observed;
+      if (!claimed && command === 'start' && observed.status === 'reserved' &&
+        error instanceof Error && error.message === 'INSTALLED_ROOT_OWNER_BUSY') return observed;
     } catch (readError) {
       if (!claimed) throw readError;
     }

@@ -189,7 +189,7 @@ async function darwinFixture(command: 'start' | 'stop') {
   native.withConfirmedGeneration.mockImplementation(async (_generation, _owner, use) => {
     expect(held).toBe(false);
     held = true;
-    try { await use(selection, undefined, () => expect(held).toBe(true)); }
+    try { return await use(selection, undefined, () => expect(held).toBe(true)); }
     finally { held = false; }
   });
   const enrolledJobs = fx.enrollment.jobs;
@@ -238,6 +238,34 @@ test('Darwin bootstraps the supervised roles in dependency order and reads readi
   ]);
   expect(readReady).toHaveBeenCalledTimes(1);
   expect(native.withConfirmedGeneration).toHaveBeenCalledTimes(2);
+});
+
+test('a busy installation lease leaves start reserved so the same operation can safely retry', async () => {
+  const fx = await darwinFixture('start');
+  const enrollment = fx.register(async () => true);
+  native.withConfirmedGeneration.mockRejectedValueOnce(new Error('INSTALLED_ROOT_OWNER_BUSY'));
+
+  await expect(fx.run('execute', enrollment)).resolves.toMatchObject({ status: 'reserved', code: 'LIFECYCLE_RESERVED' });
+  await expect(fx.run('readback', enrollment)).resolves.toMatchObject({ status: 'reserved' });
+  expect(await readdir(fx.journalRoot)).toEqual([`lifecycle-v1.${fx.operationId}.reservation.json`]);
+  expect(fx.load).not.toHaveBeenCalled();
+
+  await expect(fx.run('execute', fx.register(async () => true))).resolves.toMatchObject({ status: 'completed' });
+  expect(fx.load).toHaveBeenCalledTimes(fx.enrollment.jobs.length);
+});
+
+test('Darwin reconciles a signed startup claim from its persisted launch observation without bootstrapping twice', async () => {
+  const fx = await darwinFixture('start');
+  const readReady = vi.fn(async () => {
+    fx.signer.sign.mockRejectedValueOnce(new Error('terminal signature unavailable'));
+    return true;
+  });
+  await expect(fx.run('execute', fx.register(readReady))).resolves.toMatchObject({ status: 'uncertain' });
+  expect((await readdir(fx.journalRoot)).some(name => /^start-[a-f0-9]{64}\.json$/.test(name))).toBe(true);
+
+  await expect(fx.run('execute', fx.register(readReady))).resolves.toMatchObject({ status: 'completed' });
+  expect(readReady).toHaveBeenCalledTimes(1);
+  expect(fx.load).toHaveBeenCalledTimes(fx.enrollment.jobs.length);
 });
 
 test('Darwin refuses to record a stopped generation while its service session remains active', async () => {
@@ -338,7 +366,8 @@ test('Darwin refuses to boot a selection that changed after the operation was en
   const readReady = vi.fn(async () => true);
   const enrollment = fx.register(readReady);
   fx.selection.sha256 = digest('successor selection');
-  expect(await fx.run('execute', enrollment)).toMatchObject({ status: 'uncertain' });
+  expect(await fx.run('execute', enrollment)).toMatchObject({ status: 'blocked', code: 'ROLE_LIFECYCLE_ADMISSION_FAILED' });
+  expect(await fx.run('readback', enrollment)).toMatchObject({ status: 'reserved' });
   expect(fx.load).not.toHaveBeenCalled();
   expect(readReady).not.toHaveBeenCalled();
 });

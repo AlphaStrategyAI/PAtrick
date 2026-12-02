@@ -339,13 +339,13 @@ Service 监督入口启动时，通过登记端点发送随机值，并要求接
 
 1. 读回已批准的发行发布操作，再调用 `prepareFirstInstallGeneration` 取得首代次的文件身份。将返回的 `InstalledGeneration` 登记到 `GenerationEnrollment.generations`，并登记 Service 和 Hub 写者围栏。
 2. 用 `firstInstallSelectionOrder` 为首代次和独立的选择操作号取得选择记录。以代次选择密钥签署记录的规范 JSON 字节，并用同一字节的 SHA-256 生成 `firstInstallRoleApproval`。由原首装批准签名端单独签署角色登记。
-3. 以 `activateDarwinFirstInstall` 提交两份签批、持久选代记录签名端、启动日志签名端和宿主就绪探针。启动日志目录由 root 私有持有，使用与代次 `history` 分离的物理目录。激活先核对预备代次和两份签批，在写者围栏内确认选择，再登记六份作业并执行签名启动。
+3. 以 `activateDarwinFirstInstall` 提交两份签批、持久选代记录签名端、启动日志签名端和宿主就绪探针。安装、选代和启动各使用独立的操作号。启动日志目录由 root 私有持有，使用与代次 `history` 分离的物理目录。启用 APFS 卷登记时，为启动日志提供同一卷上的 `start.rootNode`，其中设备编号沿用原登记，节点同时绑定 inode 和创建时间。激活先核对预备代次和两份签批，在写者围栏内确认选择，再登记六份作业并执行签名启动。
 
-重试使用同一组操作号。已确认的选择和已完成的启动从磁盘读回。已有启动认领时，须凭相同的持久观察补记回执。选代尚无持久确认或缺少启动观察时，保留现场和不确定状态，由可信宿主核验。统一入口的 `verify` 与 `stage` 负责验签及暂存。系统域的账户、TLS、就绪探针、激活和本人首登由登记宿主执行并取证。[激活顺序回归](../../tests/admission/T23-first-install-activation.test.ts)
+重试使用同一组操作号。已确认的选择和已完成的启动从磁盘读回。已有启动认领时，须凭相同的持久观察补记回执。选代尚无持久确认或缺少启动观察时，保留现场和不确定状态，由可信宿主核验。统一入口的 `verify` 与 `stage` 负责验签及暂存。系统域的账户、TLS、就绪探针、激活和本人首登由登记宿主执行并取证。[激活顺序回归](../../tests/admission/T23-first-install-activation.test.ts) · [磁盘签名日志回归](../../tests/admission/T23-lifecycle-journal.test.ts)
 
 ### 已登记实例的启停
 
-已安装的 `patrick` 维护入口通过 `roleLifecycleOperations` 支持已登记 Mac 的 `start` 和 `stop`。root 控制器使用 `roleLifecyclePlanSha256` 绑定命令、安装身份、当前签名选择和 `launchd` 作业文件的物理身份与摘要，再通过 `createDarwinRoleLifecycleEnrollment` 登记操作。启动按依赖顺序加载系统域作业，并在租约外调用宿主登记的只读探针，核对 Service、Hub、Worker 对同一代次和进程的就绪状态。写入启动观察前再次核对签名选择和进程。
+已安装的 `patrick` 维护入口通过 `roleLifecycleOperations` 支持已登记 Mac 的 `start` 和 `stop`。root 控制器使用 `roleLifecyclePlanSha256` 绑定命令、安装身份、当前签名选择和 `launchd` 作业文件的物理身份与摘要，再通过 `createDarwinRoleLifecycleEnrollment` 登记操作。启动在取得安装租约并核对当前选择和作业清单后持久认领，再按依赖顺序加载系统域作业。认领前遇到租约竞争时保留预约，可用同一操作号重试。在租约外调用只读探针，核对 Service、Hub、Worker 对同一代次和进程的就绪状态。写入启动观察前再次核对签名选择和进程。[启停落盘回归](../../tests/admission/T23-role-lifecycle.test.ts)
 
 停机先按依赖顺序从系统域卸载入口和角色作业，由监督进程完成排空。控制器释放安装租约后等待 Service 和 Hub 的写者锁，再按恢复与升级的锁顺序重新取得安装租约。它核对原签名代次仍有效且角色未重载，然后卸载监督作业并写入停机观察。Service 活跃会话仍在、锁无法取得或有角色被并发启动时，操作保持未确认。磁盘上的作业定义供 `launchd` 在重启时加载。开发测试使用临时清单、真实签名日志及模拟的 `launchd`、选代和锁端口验证这些场景。系统域验收需要在已登记的 Mac 安装当前候选并配置宿主就绪探针。
 

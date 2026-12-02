@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 import { checkedLaunchJob } from '../../deploy/host/launchd.js';
-import { bindLifecycleHistoryRoot, createLifecycleJournal, createLifecycleJournalReader, type LifecycleEvidenceSubject,
+import { bindLifecycleHistoryRoot, createLifecycleJournal, createLifecycleJournalReader, installedLifecycleVolume, type LifecycleEvidenceSubject,
   type LifecycleRegistration, type LifecycleRequest } from '../../deploy/runtime/lifecycle-journal.js';
 
 const syncBoundary = vi.hoisted(() => ({ after: undefined as ((fd: number) => void) | undefined }));
@@ -97,8 +97,8 @@ async function owned(f: ReturnType<typeof fixture>) {
   return { journal, claim };
 }
 
-test.skipIf(process.platform !== 'darwin')('reads and completes the original lifecycle claim after APFS renumbering', async () => {
-  const f = fixture('history');
+test.skipIf(process.platform !== 'darwin').each(['history', 'startup-history'])('reads and completes the original %s claim after APFS renumbering', async journalDirectory => {
+  const f = fixture(journalDirectory);
   const controllerPath = join(f.base, 'controller');
   const source = fileURLToPath(new URL('../../deploy/host-controller/main.cc', import.meta.url));
   execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
@@ -116,10 +116,15 @@ test.skipIf(process.platform !== 'darwin')('reads and completes the original lif
     const node = statSync(path, { bigint: true });
     return { device: String(oldDevice), inode: String(node.ino), birthtimeNs: String(node.birthtimeNs) };
   };
-  f.registration.volume = {
-    installationRoot: f.base, installationNode: pin(f.base), historyNode: pin(f.registration.root.path),
-    registration: { apfsUuid, controllerPath, controllerSha256: digest(readFileSync(controllerPath)) },
+  const separate = journalDirectory !== 'history';
+  const historyNode = pin(f.registration.root.path);
+  const installation = {
+    root: f.base, rootNode: pin(f.base),
+    stores: { history: separate ? pin(f.base) : historyNode },
+    volume: { apfsUuid, controllerPath, controllerSha256: digest(readFileSync(controllerPath)) },
   };
+  f.registration.volume = installedLifecycleVolume(installation, f.registration.root.path, separate ? historyNode : undefined);
+  expect(f.registration.volume).toBeDefined();
   const { journal, claim } = await owned(f);
   const savedClaim = readFileSync(recordPath(f, 'claim'));
   expect(JSON.parse(savedClaim.toString()).payload.binding.root).toEqual(f.registration.root);

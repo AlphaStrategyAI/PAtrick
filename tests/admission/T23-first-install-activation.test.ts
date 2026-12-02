@@ -32,13 +32,13 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(historyPath, { recursive: true, force: true }));
 
-function fixture() {
+function fixture(selectionOperationId = 'selection-1') {
   const keys = generateKeyPairSync('ed25519');
   const signRecord = vi.fn(async (bytes: Uint8Array) => sign(null, bytes, keys.privateKey).toString('base64'));
   const generation = { id: 'first', packageSha256: 'a'.repeat(64), schema: 1 } as InstalledGeneration;
   const order: GenerationOrder = {
     format: 'patrick-installed-selection-v1', installationSha256: 'b'.repeat(64),
-    operationId: 'selection-1', previous: null, generation,
+    operationId: selectionOperationId, previous: null, generation,
   };
   const orderBytes = Buffer.from(canonicalize(order));
   const signature = sign(null, orderBytes, keys.privateKey).toString('base64');
@@ -94,6 +94,25 @@ test('a fresh controller resumes the same selected generation through the persis
   expect(steps.prepare).not.toHaveBeenCalled();
   expect(select).not.toHaveBeenCalled();
   expect(steps.start.mock.calls[0]?.[0]).toEqual(steps.start.mock.calls[1]?.[0]);
+});
+
+test.each(['install-1', 'start-1'])('rejects selection sharing the %s operation ID before preparing a generation', async operationId => {
+  const { registration, select } = fixture(operationId);
+  await expect(activateDarwinFirstInstall(registration)).rejects.toThrow('FIRST_INSTALL_ACTIVATION_FAILED');
+  expect(steps.prepare).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(steps.register).not.toHaveBeenCalled();
+});
+
+test('requires a pinned independent startup journal before changing an APFS-enrolled installation', async () => {
+  const { registration, select } = fixture();
+  registration.roles.generation.volume = {
+    apfsUuid: 'be821089-3c52-4b97-98bf-7728d3ccbbce', controllerPath: '/controller', controllerSha256: 'a'.repeat(64),
+  };
+  await expect(activateDarwinFirstInstall(registration)).rejects.toThrow('FIRST_INSTALL_ACTIVATION_FAILED');
+  expect(steps.prepare).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(steps.register).not.toHaveBeenCalled();
 });
 
 test.each(['signature', 'pending', 'prepared', 'selection', 'start journal'] as const)('does not register jobs when %s cannot be verified', async failure => {

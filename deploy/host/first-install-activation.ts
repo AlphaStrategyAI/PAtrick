@@ -6,9 +6,9 @@ import { canonicalize, sha256 } from '../lib/release.mjs';
 import { admitFirstInstallRoleRegistration, prepareFirstInstallGeneration, registerFirstInstallRoleJobs,
   type FirstInstallRoleRegistration } from '../runtime/install-preview.js';
 import {
-  createGenerationStore, type GenerationRecordSigner, type SignedGenerationOrder,
+  createGenerationStore, type GenerationNode, type GenerationRecordSigner, type SignedGenerationOrder,
 } from '../runtime/lifecycle-generation.js';
-import { bindLifecycleHistoryRoot, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
+import { bindLifecycleHistoryRoot, installedLifecycleVolume, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
 import { createDarwinRoleLifecycleEnrollment, roleLifecyclePlanSha256, runRoleLifecycle, type RoleLifecycleEnrollment } from './role-lifecycle.js';
 
 export type FirstInstallActivationRegistration = Readonly<{
@@ -16,6 +16,7 @@ export type FirstInstallActivationRegistration = Readonly<{
   selection: Readonly<{ authorization: SignedGenerationOrder; signer: GenerationRecordSigner }>;
   start: Readonly<Pick<LifecycleRegistration, 'root' | 'authority'> & {
     operationId: string;
+    rootNode?: GenerationNode;
     signer: NonNullable<RoleLifecycleEnrollment['signer']>;
     readReady: NonNullable<Parameters<typeof createDarwinRoleLifecycleEnrollment>[3]>;
   }>;
@@ -32,11 +33,13 @@ export async function activateDarwinFirstInstall(registration: FirstInstallActiv
   const generationId = install.firstGenerationId;
   const { order, signature } = selection.authorization;
   requireActivation(generationId && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(start.operationId) &&
-    start.operationId !== operationId && start.operationId !== order.operationId &&
+    order.operationId !== operationId && start.operationId !== operationId && start.operationId !== order.operationId &&
     typeof start.signer?.sign === 'function' && typeof start.authority?.verify === 'function' && typeof start.readReady === 'function');
   admitFirstInstallRoleRegistration(roles);
   requireActivation(start.root.path !== join(generation.root, 'history'));
-  const startHistory = bindLifecycleHistoryRoot(start.root);
+  requireActivation(Boolean(start.rootNode) === Boolean(generation.volume));
+  const volume = installedLifecycleVolume(generation, start.root.path, start.rootNode);
+  const startHistory = bindLifecycleHistoryRoot(start.root, volume);
   function validate() {
     binding.validate();
     startHistory.validate();
@@ -69,7 +72,7 @@ export async function activateDarwinFirstInstall(registration: FirstInstallActiv
   const enrollment = createDarwinRoleLifecycleEnrollment({
     ...target, operationId: start.operationId, selectionSha256, signer: start.signer,
     journal: {
-      root: start.root, authority: start.authority, identity,
+      root: start.root, authority: start.authority, identity, ...(volume && { volume }),
       plan: { command: 'start', targetId: identity.installationId, expectedGeneration: generationId, nextGeneration: null,
         releaseSha256: null, planSha256: roleLifecyclePlanSha256('start', identity, generationId, selectionSha256, target) },
     },

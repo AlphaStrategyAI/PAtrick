@@ -26,16 +26,19 @@ export type LifecycleReceipt = { evidenceId: string; claimSha256: string; eviden
 export type LifecycleVolumeRegistration = Readonly<{
   installationRoot: string;
   installationNode: GenerationNode;
+  historyPath?: string;
   historyNode: GenerationNode;
   registration: InstalledVolumeEnrollment;
 }>;
 export function installedLifecycleVolume(installation: {
   root: string; rootNode: GenerationNode; stores: { history: GenerationNode }; volume?: InstalledVolumeEnrollment;
-}, historyPath: string): LifecycleVolumeRegistration | undefined {
-  if (!installation.volume || historyPath !== join(installation.root, 'history')) return undefined;
+}, historyPath: string, separateHistoryNode?: GenerationNode): LifecycleVolumeRegistration | undefined {
+  const sharedHistory = historyPath === join(installation.root, 'history');
+  const historyNode = sharedHistory ? installation.stores.history : separateHistoryNode;
+  if (!installation.volume || !historyNode) return undefined;
   return {
     installationRoot: installation.root, installationNode: installation.rootNode,
-    historyNode: installation.stores.history, registration: installation.volume,
+    ...(!sharedHistory && { historyPath }), historyNode, registration: installation.volume,
   };
 }
 /** The installed controller selects this registration independently of command input.
@@ -101,7 +104,8 @@ export function bindLifecycleHistoryRoot(root: RecoveryJournalRoot, enrollment?:
   const volume = enrollment && bindInstalledVolume(enrollment.installationRoot, enrollment.installationNode,
     enrollment.registration, process.geteuid!());
   const historyNode = enrollment?.historyNode;
-  if (enrollment) requireState(volume && historyNode && root.path === join(enrollment.installationRoot, 'history') &&
+  if (enrollment) requireState(volume && historyNode &&
+    root.path === (enrollment.historyPath ?? join(enrollment.installationRoot, 'history')) &&
     String(root.device) === historyNode.device && String(root.inode) === historyNode.inode, 'ROOT');
   function checkDirectory(info: BigIntStats) {
     requireState(info.isDirectory() && (info.mode & 0o022n) === 0n &&
