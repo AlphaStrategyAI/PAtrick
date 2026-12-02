@@ -41,7 +41,8 @@ test('installed composition passes enrolled source and dispatch ports to the ser
   const enrolled = requireRuntimeProvisioning(createRuntimeProvisioning({ registration, service })).serviceOptions;
   expect(enrolled.githubApi).toBe(githubApi);
   expect(enrolled.sourceCredentialStore).toBe(sourceCredentialStore);
-  expect(enrolled.sourceWorkDispatch).toBe(sourceWorkDispatch);
+  expect(enrolled.sourceWorkDispatch?.hub).toBe(sourceWorkDispatch.hub);
+  expect(enrolled.sourceWorkDispatch?.continuationScope).toEqual(registration.identity);
   const unconfigured = requireRuntimeProvisioning(createRuntimeProvisioning({ registration, service: baseService })).serviceOptions;
   expect(unconfigured.githubApi).toBeUndefined();
   expect(unconfigured.sourceCredentialStore).toBeUndefined();
