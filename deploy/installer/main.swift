@@ -4,7 +4,7 @@ import Foundation
 
 private let sqlite = "node_modules/better-sqlite3/build/Release/better_sqlite3.node"
 private let sbom = "provenance/runtime-sbom.json"
-private let limits = [
+private let limits: [String: Int] = [
     "node": 192 << 20, "caddy": 64 << 20, "patrick-host-controller": 8 << 20,
     "runtime.signed.json": 64 << 20, "pins.json": 256 << 10, "sbom.json": 256 << 10,
     "bootstrap.mjs": 512 << 10, "node.LICENSE": 1 << 20, "caddy.LICENSE": 1 << 20,
