@@ -219,7 +219,7 @@ export async function doctor(host, vaultId) {
   validations.push([validateNetwork, ['network', 'web_origin']], [validateRecovery, ['recovery', 'recovery_backup', 'recovery_drill']],
     [validateVault, ['obsidian_app', 'vault', 'vault_activity', 'vault_sync']]);
   checks.service = check('unavailable', 'core', { code: 'SERVICE_READBACK_REQUIRED' }, 'Provision independent service liveness and readiness readback.');
-  checks.executor = check('unavailable', 'task', { code: 'EXECUTOR_PROBE_REQUIRED' }, 'Run the admitted executor CLI and tool probes in its isolated runtime.');
+  checks.executor = check('unavailable', 'task', { code: 'EXECUTOR_PROBE_REQUIRED' }, 'Verify the registered Mac executor account and operation scope.');
   checks.plugins = check('unavailable', 'task', { code: 'PLUGIN_CAPABILITIES_REQUIRED' }, 'Inspect the registered Headless and plugin capabilities.');
   checks.channels = check('unavailable', 'channel', { code: 'CHANNEL_READBACK_REQUIRED' }, 'Inspect channel receive, send and callback admission separately.');
   checks.network = check('unavailable', 'task', { code: 'NETWORK_POLICY_REQUIRED' }, 'Register the T21 device policy and read-only probe ports.');

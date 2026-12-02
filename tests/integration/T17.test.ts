@@ -215,7 +215,7 @@ test('running the settings checks reports what each one observed without claimin
       { backend: 'codex' as const, status: 'verified' as const, command: 'codex --version', version: '1.2.3',
         reason: null, observation: 'codex --version\n1.2.3', evidenceSha256: 'a'.repeat(64) },
       { backend: 'grok' as const, status: 'blocked' as const, command: 'grok --version', version: null,
-        reason: 'blocked: executor is not inside the lima guest', observation: 'blocked', evidenceSha256: 'b'.repeat(64) },
+        reason: 'native executor capability not verified', observation: 'blocked', evidenceSha256: 'b'.repeat(64) },
     ]);
     const app = createApp({ databasePath, credentialDirectory, now, executorProbes: probes });
     const headers = { authorization: session.authorization, origin: ORIGIN, 'content-type': 'application/json' };
@@ -227,7 +227,7 @@ test('running the settings checks reports what each one observed without claimin
     const { data } = await response.json() as { data: { records: Array<{ target: string; observed: string }> } };
     const records = new Map(data.records.map((record) => [record.target, record.observed]));
     expect(records.get('executor:codex')).toBe('ready 1.2.3');
-    expect(records.get('executor:grok')).toBe('blocked blocked: executor is not inside the lima guest');
+    expect(records.get('executor:grok')).toBe('blocked native executor capability not verified');
     expect(records.get('host')).toMatch(/node v/u);
     expect(records.get('sources')).toBe('no source configured');
     expect(records.get('recovery')).toBe('no domain closed');

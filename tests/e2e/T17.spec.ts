@@ -39,7 +39,7 @@ async function setup(page: Page, withVault = false, permissions = ['owner']) {
     { backend: 'codex' as const, status: 'verified' as const, command: 'codex --version', version: '1.2.3',
       reason: null, observation: 'codex --version\n1.2.3', evidenceSha256: 'a'.repeat(64) },
     { backend: 'grok' as const, status: 'blocked' as const, command: 'grok --version', version: null,
-      reason: 'blocked: the executor is not inside the lima guest', observation: 'blocked', evidenceSha256: 'b'.repeat(64) },
+      reason: 'native executor capability not verified', observation: 'blocked', evidenceSha256: 'b'.repeat(64) },
   ] });
   await page.route('**/api/v1/**', async (route) => {
     const browser = route.request();
@@ -1146,7 +1146,7 @@ test('running the settings checks shows what each one observed', async ({ page }
     await expect(records).toContainText('executor:codex');
     await expect(records).toContainText('ready 1.2.3');
     await expect(records).toContainText('executor:grok');
-    await expect(records).toContainText('blocked: the executor is not inside the lima guest');
+    await expect(records).toContainText('blocked native executor capability not verified');
   } finally { await fx.close(); }
 });
 
@@ -1163,7 +1163,7 @@ test('the System page shows the status of each category', async ({ page }) => {
     await expect(categories).toContainText('Recovery gate');
     await expect(categories).toContainText('Host and backup');
     await expect(categories).toContainText('ready 1.2.3');
-    await expect(categories).toContainText('blocked: the executor is not inside the lima guest');
+    await expect(categories).toContainText('blocked native executor capability not verified');
   } finally { await fx.close(); }
 });
 
