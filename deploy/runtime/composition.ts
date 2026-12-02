@@ -54,6 +54,7 @@ import { issueFirstOwnerBootstrapTicket, OWNER_DOMAIN, validateBrowserAuthority 
 import { createLocalHubPort, validateLocalHubAnswers, validateVerifiedLocalAnswerReceipts } from '@patrick/integrations/autoloop/answers';
 import { createAnswerGate } from '../../packages/domain/src/answer-gate.js';
 import { assertHubIdentity, createHubClient, PINNED_HUB_COMMIT, type HubKeys } from '@patrick/integrations/autoloop/client';
+import type { NativeWorkClaimOptions } from '@patrick/integrations/autoloop/native-work-runtime';
 import { readOptionalHubView } from '@patrick/integrations/autoloop/observer';
 import { createRecoveryBackupReader, createRecoveryOperations } from '../../packages/host/src/recovery/operations.js';
 import { assertDatabaseIntegrity, assertRecoveryBackupSource, readPinnedAutoloopRecoveryDatabase,
@@ -121,6 +122,7 @@ export type RuntimeProvisioningInput = Readonly<{
   worker?: Readonly<{
     keys: Readonly<HubKeys>;
     weeklyMaintenanceKey?: string;
+    nativeWorkKey?: string;
     backend?: NonNullable<CreateAppOptions['consultationWorker']>['backend'];
   }>;
 }>;
@@ -134,6 +136,7 @@ type NativeServicePorts = Readonly<{
   inspect: CreateAppOptions['executorProbes'];
   consultation: NonNullable<RuntimeProvisioningInput['worker']>['backend'];
   work: CreateAppOptions['nativeWork'];
+  claim?: Pick<NonNullable<CreateAppOptions['nativeWorkClaim']>, 'inspect' | 'launch'>;
 }>;
 
 type RuntimeStorageOptions = Pick<CreateAppOptions, 'databasePath' | 'credentialDirectory' | 'recoveryRuntime' | 'assertStartupAllowed' | 'openMain' | 'signal'>;
@@ -1129,6 +1132,18 @@ function nativeExecutorDoctor(input: RuntimeProvisioningInput, identity: HostIde
   };
 }
 
+function nativeWorkHub(hub: Readonly<{ origin: string; commit: string }>, keys: HubKeys): NativeWorkClaimOptions['hub'] {
+  const client = createHubClient(hub.origin, keys);
+  return {
+    async claim(id, signal) {
+      await assertHubIdentity(hub.origin, hub.commit, signal);
+      return client.claim(id, signal);
+    },
+    heartbeat: (id, run, signal) => client.heartbeat(id, run, signal),
+    result: (run, token, body, signal) => client.result(run, token, body, signal),
+  };
+}
+
 function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?: string, assertServiceSelected?: () => void,
   nativeExecutor?: NativeServicePorts): RuntimeProvisioning {
   const { registration, hostCapabilities = {}, operationalRecoveryHub, service, worker } = input;
@@ -1279,6 +1294,15 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
         mode: 'manual',
         hub: createHubClient(registrationData.operationalHub.origin, Object.freeze({ ...worker.keys })),
         backend: nativeExecutor?.consultation,
+      },
+    } : {}),
+    ...(controlledService && worker?.nativeWorkKey && registrationData.operationalHub && nativeExecutor?.claim ? {
+      nativeWorkClaim: {
+        hub: nativeWorkHub(registrationData.operationalHub, { ...worker.keys, worker: worker.nativeWorkKey }),
+        scope: { accountId: identity.accountId, domains: identity.domains },
+        assertCurrent: assertServiceSelected,
+        inspect: nativeExecutor.claim.inspect,
+        launch: nativeExecutor.claim.launch,
       },
     } : {}),
     bindRecoveryOperations(resources) {

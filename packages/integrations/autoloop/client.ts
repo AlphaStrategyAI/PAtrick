@@ -72,6 +72,7 @@ export const WEEKLY_MAINTENANCE_RULE = '周维护';
 export const WEEKLY_MAINTENANCE_WORKER = 'patrick-weekly-maintenance';
 export const CONSULTATION_GROUP = 'consultation';
 export const CONSULTATION_WORKER = 'patrick-consultation';
+export const NATIVE_WORK_WORKER = 'patrick-native-work';
 export const CONSULTATION_PARALLEL = 4;
 export const HUB_SOURCE = 'patrick';
 export const PINNED_HUB_COMMIT = '45aecbf578289cda72d1fc773dcad069bfe7778b';
@@ -101,17 +102,18 @@ export function deriveResumeEvent(
   };
 }
 
-export function hubRules(command: readonly string[], options: { notifications?: boolean; weeklyMaintenance?: boolean } = {}) {
+export function hubRules(command: readonly string[], options: { notifications?: boolean; weeklyMaintenance?: boolean; nativeWork?: boolean } = {}) {
+  const workCommand = options.nativeWork ? ['node', '-e', 'process.exit(1)'] : [...command];
   return {
     timezone: 'Asia/Shanghai',
     sources: { patrick: { name: 'PAtrick' } },
     agents: {
       probe: {
         name: 'Probe',
-        worker: 'w1',
+        worker: options.nativeWork ? NATIVE_WORK_WORKER : 'w1',
         use: 'command',
         access: 'read' as const,
-        command: [...command],
+        command: workCommand,
       },
       consultation: {
         name: 'Consultation',

@@ -8,6 +8,7 @@ import { generateOpenApi } from '@patrick/contracts';
 import type { CredentialStore } from '@patrick/host';
 import { createCredentialStore } from '@patrick/host';
 import { createManualConsultationWorker, startConsultationWorker, type ConsultationWorkerOptions } from '@patrick/integrations/autoloop/consultation-runtime';
+import { startNativeWorkWorker, type NativeWorkClaimOptions } from '@patrick/integrations/autoloop/native-work-runtime';
 import { createLocalHubPort, encodeHubAnswer, type LocalHubPort } from '@patrick/integrations/autoloop/answers';
 import type { FeishuTestOutbound } from '../../../packages/integrations/feishu/outbound.js';
 import { createSourceRegistry, type RegistryOptions } from '@patrick/integrations/sources/registry';
@@ -93,6 +94,7 @@ export type CreateAppOptions = {
   /** Backend probes used by the settings and system inspections. */
   executorProbes?: ExecutorReadinessProbe;
   nativeWork?: NativeWorkRunner;
+  nativeWorkClaim?: NativeWorkClaimOptions;
   /** The live GitHub reader. Without it the connector stays on the fixture tree. */
   githubApi?: GithubApiPort;
   /** The provider that holds the GitHub token a source references. */
@@ -402,6 +404,11 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       const worker = createSourceWorkDispatch(context().db, now, options.sourceWorkDispatch);
       workers.push(worker);
       starters.unshift(() => { worker.start(); });
+    }
+    if (options.nativeWorkClaim) {
+      const worker = startNativeWorkWorker(context().db, now, options.nativeWorkClaim);
+      workers.push(worker);
+      starters.push(worker.start);
     }
     if (options.vaultReconciliation) {
       const worker = createVaultReconciliationWorker(context().db, vaultBlobs(), options.vaultReconciliation, now, lifetime.signal);

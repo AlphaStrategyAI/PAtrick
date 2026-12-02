@@ -8,6 +8,7 @@
     "./autoloop/agent": "./autoloop/agent.ts",
     "./autoloop/client": "./autoloop/client.ts",
     "./autoloop/consultation-runtime": "./autoloop/consultation-runtime.ts",
+    "./autoloop/native-work-runtime": "./autoloop/native-work-runtime.ts",
     "./autoloop/observer": "./autoloop/observer.ts",
     "./sources/registry": "./sources/registry.ts",
     "./sources/work-dispatch": "./sources/work-dispatch.ts",
