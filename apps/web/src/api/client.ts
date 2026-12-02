@@ -1,7 +1,7 @@
 import { canonicalPayload, commandAcceptedSchema, errorBodySchema, scopeSchema } from '@patrick/contracts/envelope';
 import type { Json, Snapshot } from '@patrick/contracts/envelope';
 import { routes } from '@patrick/contracts/resources';
-import type { RouteDefinition } from '@patrick/contracts/resources';
+import type { BrowserCreationScope, RouteDefinition } from '@patrick/contracts/resources';
 import { EventTracker, readFrames, sameScope } from './events.js';
 import type { Scope, StreamEvent } from './events.js';
 import { waitForDelay } from './timing.js';
@@ -59,6 +59,15 @@ export function scopedQueryKey(scope: Scope, name: string, parameters: QueryValu
   return ['patrick', scope.account_id, scope.data_domain, scope.permission_epoch, name, parameters] as const;
 }
 
+export function verifiedIdentity(session: Snapshot<unknown>): BrowserCreationScope | undefined {
+  if (!session.data || typeof session.data !== 'object') return;
+  const data = session.data as { account_id?: unknown; caller_id?: unknown; auth_epoch?: unknown; domains?: unknown };
+  if (data.account_id !== session.scope.account_id || data.auth_epoch !== session.scope.permission_epoch ||
+      !Array.isArray(data.domains) || !data.domains.includes(session.scope.data_domain) ||
+      typeof data.caller_id !== 'string' || !data.caller_id) return;
+  return { ...session.scope, caller_id: data.caller_id };
+}
+
 export class ApiClient {
   private scope?: Scope;
   private resetScope?: Scope;
@@ -93,7 +102,7 @@ export class ApiClient {
   private async send(target: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.fetcher(target, { ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+      response = await this.fetcher(target, { credentials: 'same-origin', ...init, cache: 'no-store', redirect: 'error' });
     } catch (error) {
       if (init.signal?.aborted) throw init.signal.reason ?? error;
       throw new ClientError('UNAVAILABLE', undefined, true);
@@ -119,13 +128,13 @@ export class ApiClient {
   }
 
   private async call(route: RouteDefinition, target: string, options?: RequestOptions, body?: unknown,
-    headers?: Record<string, string>): Promise<unknown> {
+    request?: { headers?: Record<string, string>; credentials?: RequestCredentials }): Promise<unknown> {
     if (authRequired(route) && !this.scope) throw new ClientError('UNAUTHENTICATED', 401);
     const signal = this.accessSignal(options);
     signal.throwIfAborted();
     const response = await this.send(target, {
-      method: route.method, signal,
-      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+      ...request, method: route.method, signal,
+      headers: { accept: 'application/json', ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...request?.headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const payload = await response.json().catch(() => undefined);
@@ -147,7 +156,7 @@ export class ApiClient {
     const signal = this.accessSignal(options);
     const route = operation('createAuthChallenge', 'write');
     const { challenge, challenge_id } = await this.call(route, path(route, {}), { signal },
-      { rp_id: globalThis.location.hostname }, ticket === undefined ? undefined : { 'x-patrick-bootstrap': ticket }) as {
+      { rp_id: globalThis.location.hostname }, ticket === undefined ? { credentials: 'omit' } : { headers: { 'x-patrick-bootstrap': ticket } }) as {
       challenge: unknown; challenge_id: string;
     };
     const credential = ticket === undefined
@@ -159,6 +168,18 @@ export class ApiClient {
       });
     if (!(credential instanceof passkey)) throw new ClientError('UNAUTHENTICATED');
     await this.write('verifyAuth', {}, { challenge_id, credential: credential.toJSON() }, { signal });
+  }
+
+  async reauthenticateWithPasskey(callerId: string, options?: RequestOptions): Promise<void> {
+    if (!this.scope) throw new ClientError('UNAUTHENTICATED', 401);
+    const signal = this.accessSignal(options);
+    await this.signInWithPasskey(undefined, { signal });
+    const session = await this.read('getSession', {}, { signal });
+    if (verifiedIdentity(session)?.caller_id !== callerId) {
+      const error = new ClientError('FORBIDDEN', 403);
+      this.revoke({ kind: 'revoked', error });
+      throw error;
+    }
   }
 
   async read(name: string, parameters: QueryValues = {}, options?: RequestOptions): Promise<Snapshot<unknown>> {

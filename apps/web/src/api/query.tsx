@@ -2,9 +2,8 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Snapshot } from '@patrick/contracts/envelope';
-import type { BrowserCreationScope } from '@patrick/contracts/resources';
 import { createCommandJournal } from './command-journal.js';
-import { ApiClient, ClientError, scopedQueryKey } from './client.js';
+import { ApiClient, ClientError, scopedQueryKey, verifiedIdentity } from './client.js';
 import { sameScope } from './events.js';
 import { createProjectionRefresh, purgeAccountQueries, t13ProjectionMeta } from './query-cache.js';
 import type { Scope } from './events.js';
@@ -107,15 +106,6 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
     api, scope, callerId, scopeOperations, commandJournal, accessGeneration, rejectedCursor, verifying, accessError, signOut,
     recheck: () => { setVerifying(true); setAttempt((previous) => previous + 1); },
   }}>{children}</ServiceContext.Provider>;
-}
-
-function verifiedIdentity(session: Snapshot<unknown>): BrowserCreationScope | undefined {
-  if (!session.data || typeof session.data !== 'object') return;
-  const data = session.data as { account_id?: unknown; caller_id?: unknown; auth_epoch?: unknown; domains?: unknown };
-  if (data.account_id !== session.scope.account_id || data.auth_epoch !== session.scope.permission_epoch ||
-      !Array.isArray(data.domains) || !data.domains.includes(session.scope.data_domain) ||
-      typeof data.caller_id !== 'string' || !data.caller_id) return;
-  return { ...session.scope, caller_id: data.caller_id };
 }
 
 export function useService(): Service {

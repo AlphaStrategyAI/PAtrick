@@ -13,6 +13,7 @@ const terminal = ['blocked', 'conflict', 'verified'];
 
 class GitHubConflict extends Error {}
 class GitHubWriterDenied extends Error {}
+class GitHubSendNotClaimed extends Error {}
 
 export type BranchWriteAuthority = { repoId: string; rulesetId: number; appId: number };
 
@@ -25,6 +26,7 @@ type PrSnapshot = {
   pull: PullIdentity;
 };
 type JsonRecord = Record<string, unknown>;
+type ClaimSend = () => boolean;
 export type TreeEntry = { path: string; type: string; mode: string; sha: string };
 
 function validTreeMode(type: unknown, mode: unknown) {
@@ -44,7 +46,7 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
     return `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}`;
   }
 
-  async function request(path: string, method = 'GET', body?: JsonRecord, allowMissing = false) {
+  async function requestHeaders(method: string, withBody = false) {
     const headers = new Headers({ accept: 'application/vnd.github+json', 'x-github-api-version': apiVersion });
     const credential = method === 'GET' ? authorization : writeAuthorization;
     if (method !== 'GET' && (!credential || !assertWriteAllowed)) throw new Error('PUBLICATION_WRITES_DISABLED');
@@ -53,15 +55,29 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
       if (!secret.trim()) throw new Error('GITHUB_CREDENTIAL_REQUIRED');
       headers.set('authorization', `Bearer ${secret}`);
     }
-    if (body) headers.set('content-type', 'application/json');
-    if (method !== 'GET') assertWriteAllowed!();
-    const response = await fetchPort(origin + path, {
-      method, headers, body: body ? JSON.stringify(body) : undefined, redirect: 'error', signal: AbortSignal.timeout(15_000),
-    });
+    if (withBody) headers.set('content-type', 'application/json');
+    return headers;
+  }
+
+  async function sendRequest(path: string, method: string, headers: Headers, body: string | undefined,
+    allowMissing: boolean, claimSend?: ClaimSend) {
+    const options: RequestInit = { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(15_000) };
+    if (method !== 'GET') {
+      assertWriteAllowed!();
+      if (claimSend && !claimSend()) throw new GitHubSendNotClaimed();
+    }
+    const response = await fetchPort(origin + path, options);
     if (response.status === 404 && allowMissing) return null;
     if (!response.ok) throw new Error('GITHUB_REQUEST_FAILED');
     return { json: await response.json() as unknown, link: response.headers.get('link') };
   }
+
+  async function request(path: string, method = 'GET', body?: JsonRecord, allowMissing = false, claimSend?: ClaimSend) {
+    const headers = await requestHeaders(method, body !== undefined);
+    return sendRequest(path, method, headers, body ? JSON.stringify(body) : undefined, allowMissing, claimSend);
+  }
+
+  const readRequest = (path: string, allowMissing = false) => request(path, 'GET', undefined, allowMissing);
 
   async function assertRepo(target: ApprovedPrTarget) {
     const result = await request(repoPath(target));
@@ -70,12 +86,12 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
       || repo.full_name.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase()) throw new GitHubConflict('repository_identity');
   }
 
-  async function assertWriter(intent: PrIntent) {
+  async function assertWriter(intent: PrIntent, read = readRequest) {
     const { target, frozen } = intent;
     if (!authority || authority.repoId !== target.repoId || !/^patrick\/[a-f0-9]{64}$/.test(frozen.branch)
       || !Number.isSafeInteger(authority.rulesetId) || authority.rulesetId < 1
       || !Number.isSafeInteger(authority.appId) || authority.appId < 1) throw new GitHubWriterDenied('single_writer_not_configured');
-    const result = await request(`${repoPath(target)}/rulesets/${authority.rulesetId}`, 'GET', undefined, true);
+    const result = await read(`${repoPath(target)}/rulesets/${authority.rulesetId}`, true);
     if (!result) throw new GitHubWriterDenied('single_writer_ruleset_missing');
     const data = record(result.json);
     const refs = record(record(data.conditions).ref_name);
@@ -93,8 +109,8 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
     }
   }
 
-  async function readRef(target: ApprovedPrTarget, ref: string) {
-    const result = await request(`${repoPath(target)}/git/ref/heads/${refPath(ref)}`, 'GET', undefined, true);
+  async function readRef(target: ApprovedPrTarget, ref: string, read = readRequest) {
+    const result = await read(`${repoPath(target)}/git/ref/heads/${refPath(ref)}`, true);
     if (!result) return null;
     const data = record(result.json);
     const object = record(data.object);
@@ -178,45 +194,56 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
     throw new Error('GITHUB_PAGINATION_INCOMPLETE');
   }
 
-  async function createTree(target: ApprovedPrTarget, input: GitTreeWrite) {
-    const result = await request(`${repoPath(target)}/git/trees`, 'POST', input);
+  async function createTree(target: ApprovedPrTarget, input: GitTreeWrite, claimSend?: ClaimSend) {
+    const result = await request(`${repoPath(target)}/git/trees`, 'POST', input, false, claimSend);
     return sha(record(result?.json).sha);
   }
 
-  async function createCommit(target: ApprovedPrTarget, input: GitCommitWrite) {
-    const result = await request(`${repoPath(target)}/git/commits`, 'POST', input);
+  async function createCommit(target: ApprovedPrTarget, input: GitCommitWrite, claimSend?: ClaimSend) {
+    const result = await request(`${repoPath(target)}/git/commits`, 'POST', input, false, claimSend);
     return sha(record(result?.json).sha);
   }
 
   return {
     assertRepo, assertWriter, createTree, createCommit, readRef, readCommit, readCommitTree, readTree, readBlob, getPullRequest, listPullRequests,
-    async createRef(intent: PrIntent) {
-      await request(`${repoPath(intent.target)}/git/refs`, 'POST', { ref: `refs/heads/${intent.frozen.branch}`, sha: intent.frozen.headSha });
+    async createRef(intent: PrIntent, claimSend: ClaimSend) {
+      await request(`${repoPath(intent.target)}/git/refs`, 'POST',
+        { ref: `refs/heads/${intent.frozen.branch}`, sha: intent.frozen.headSha }, false, claimSend);
     },
-    async createPullRequest(intent: PrIntent) {
-      const result = await request(`${repoPath(intent.target)}/pulls`, 'POST', {
+    async prepareCreatePullRequest(intent: PrIntent) {
+      const writeHeaders = await requestHeaders('POST', true);
+      const readHeaders = await requestHeaders('GET');
+      const read: typeof readRequest = (path, allowMissing = false) =>
+        sendRequest(path, 'GET', readHeaders, undefined, allowMissing);
+      const path = `${repoPath(intent.target)}/pulls`;
+      const body = JSON.stringify({
         head: intent.frozen.branch, base: intent.frozen.baseRef, title: intent.artifact.title, body: intent.artifact.body,
       });
-      return pullIdentity(result?.json);
+      return {
+        assertWriter: () => assertWriter(intent, read),
+        readRef: (ref: string) => readRef(intent.target, ref, read),
+        send: async (claim: ClaimSend) => pullIdentity((await sendRequest(path, 'POST', writeHeaders, body, false, claim))?.json),
+      };
     },
-    async createBlob(intent: PrIntent, bytes: Uint8Array) {
+    async createBlob(intent: PrIntent, bytes: Uint8Array, claimSend: ClaimSend) {
       const result = await request(`${repoPath(intent.target)}/git/blobs`, 'POST', {
         content: Buffer.from(bytes).toString('base64'), encoding: 'base64',
-      });
+      }, false, claimSend);
       return sha(record(result?.json).sha);
     },
-    createReplacementTree: (intent: PrIntent, baseTree: string) => createTree(intent.target, {
+    createReplacementTree: (intent: PrIntent, baseTree: string, claimSend: ClaimSend) => createTree(intent.target, {
       base_tree: sha(baseTree), tree: [patchEntry(intent)],
-    }),
-    createReplacement: (intent: PrIntent, treeSha: string, parents: string[], recipe: { authoredAt: string; message: string }) => {
+    }, claimSend),
+    createReplacement: (intent: PrIntent, treeSha: string, parents: string[], recipe: { authoredAt: string; message: string },
+      claimSend: ClaimSend) => {
       const identity = { name: authorName, email: authorEmail, date: recipe.authoredAt };
       return createCommit(intent.target, { message: recipe.message, tree: sha(treeSha), parents: parents.map(sha),
-        author: identity, committer: identity });
+        author: identity, committer: identity }, claimSend);
     },
-    async updateRef(intent: PrIntent, replacement: string) {
+    async updateRef(intent: PrIntent, replacement: string, claimSend: ClaimSend) {
       await request(`${repoPath(intent.target)}/git/refs/heads/${refPath(intent.frozen.branch)}`, 'PATCH', {
         sha: sha(replacement), force: false,
-      });
+      }, false, claimSend);
     },
   };
 }
@@ -245,6 +272,7 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
         if (!publish || !allowWrites || repository.dispatchVersion(intentId, 'create_pr')) return await reconcileFirst(intent);
         return await dispatchFirst(intent);
       } catch (error) {
+        if (error instanceof GitHubSendNotClaimed) return repository.receipt(intentId);
         if (error instanceof GitHubWriterDenied) {
           return repository.mark(intentId, repository.hasDispatch(intentId) ? 'uncertain' : 'blocked', error.message);
         }
@@ -292,16 +320,16 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
     }
     if (!branchHead) {
       await github.assertWriter(intent);
-      if (!repository.claimSend(intentId, 'create_ref', frozen.headSha)) return repository.receipt(intentId);
-      await github.createRef(intent);
+      await github.createRef(intent, () => repository.claimSend(intentId, 'create_ref', frozen.headSha));
       branchHead = await github.readRef(target, frozen.branch);
     }
     if (!branchHead) return repository.mark(intentId, 'uncertain', 'branch_not_visible');
     if (branchHead !== frozen.headSha) return repository.mark(intentId, 'conflict', 'fixed_branch_conflict');
-    await github.assertWriter(intent);
-    const baseBeforePr = await github.readRef(target, frozen.baseRef);
+    const publication = await github.prepareCreatePullRequest(intent);
+    await publication.assertWriter();
+    const baseBeforePr = await publication.readRef(frozen.baseRef);
     if (!baseBeforePr) return repository.mark(intentId, 'uncertain', 'base_unavailable');
-    const headBeforePr = await github.readRef(target, frozen.branch);
+    const headBeforePr = await publication.readRef(frozen.branch);
     if (!headBeforePr) return repository.mark(intentId, 'uncertain', 'head_unavailable_at_pr_send');
     if (headBeforePr !== frozen.headSha) return repository.mark(intentId, 'conflict', 'fixed_branch_changed_at_pr_send');
     if (baseBeforePr !== artifact.baseSha) {
@@ -309,8 +337,7 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
       const result = await rebuildArtifact(intent, { number: null, headSha: branchHead, baseSha: baseBeforePr });
       return result ?? await dispatchFirst(repository.intent(intentId), false);
     }
-    if (!repository.claimSend(intentId, 'create_pr', baseBeforePr, undefined, headBeforePr)) return repository.receipt(intentId);
-    const created = await github.createPullRequest(intent);
+    const created = await publication.send(() => repository.claimSend(intentId, 'create_pr', baseBeforePr, undefined, headBeforePr));
     if (!identityMatches(created, intent)) return repository.mark(intentId, 'conflict', 'create_response_identity');
     repository.mark(intentId, 'uncertain', 'awaiting_readback', created.number);
     const observed = await readPull(repository, github, intent);
@@ -330,8 +357,8 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
       throw new GitHubConflict('approved_bytes_mismatch');
     }
     await github.assertWriter(intent);
-    if (!repository.claimSend(intentId, 'build_blob', patch.after)) return false;
-    if (await github.createBlob(intent, bytes) !== patch.after) throw new GitHubConflict('built_blob_mismatch');
+    const sent = await github.createBlob(intent, bytes, () => repository.claimSend(intentId, 'build_blob', patch.after));
+    if (sent !== patch.after) throw new GitHubConflict('built_blob_mismatch');
     return github.readBlob(target, patch.after, length);
   }
 
@@ -346,15 +373,18 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
     let builtTree = await github.readTree(target, artifact.treeSha);
     if (!builtTree) {
       await github.assertWriter(intent);
-      if (!await baseUnchanged() || !repository.claimSend(intentId, 'build_tree', artifact.treeSha)) return repository.receipt(intentId);
-      if (await github.createReplacementTree(intent, material.baseTree) !== artifact.treeSha) throw new GitHubConflict('built_tree_mismatch');
+      if (!await baseUnchanged()) return repository.receipt(intentId);
+      const sent = await github.createReplacementTree(intent, material.baseTree,
+        () => repository.claimSend(intentId, 'build_tree', artifact.treeSha));
+      if (sent !== artifact.treeSha) throw new GitHubConflict('built_tree_mismatch');
       builtTree = await github.readTree(target, artifact.treeSha);
     }
     if (!builtTree) return repository.mark(intentId, 'uncertain', 'artifact_tree_unavailable');
     if (!hasExactPatch(baseTree, builtTree, patch)) throw new GitHubConflict('built_tree_mismatch');
     await github.assertWriter(intent);
-    if (!await baseUnchanged() || !repository.claimSend(intentId, 'build_commit', artifact.headSha)) return repository.receipt(intentId);
-    const head = await github.createReplacement(intent, artifact.treeSha, [artifact.baseSha], material);
+    if (!await baseUnchanged()) return repository.receipt(intentId);
+    const head = await github.createReplacement(intent, artifact.treeSha, [artifact.baseSha], material,
+      () => repository.claimSend(intentId, 'build_commit', artifact.headSha));
     if (head !== artifact.headSha) throw new GitHubConflict('built_commit_mismatch');
     const observed = await github.readCommit(target, artifact.headSha);
     if (!observed) return repository.mark(intentId, 'uncertain', 'artifact_commit_unavailable');
@@ -401,10 +431,14 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
   ): Promise<EffectReceipt | null> {
     const { intentId, target, frozen, patch } = intent;
     const prior = repository.rebuild(intentId);
-    const pending = prior && !prior.applied_at ? prior : undefined;
+    let pending = prior && !prior.applied_at ? prior : undefined;
     if (pending && (pending.remote_number !== version.number || pending.observed_base_sha !== version.baseSha
       || (version.headSha !== pending.parent_head_sha && version.headSha !== pending.replacement_head_sha))) {
-      return repository.mark(intentId, 'conflict', 'replacement_version_changed');
+      if (!allowWrites || !repository.ownsDispatch(intentId) || version.number !== null ||
+        !repository.canRefreshPendingRebuild(intentId, pending.rebuild_id, version.headSha, version.baseSha)) {
+        return repository.mark(intentId, 'conflict', 'replacement_version_changed');
+      }
+      pending = undefined;
     }
     if (prior?.applied_at && prior.remote_number !== null) return repository.mark(intentId, 'conflict', 'branch_changed_again');
     const oldHead = pending ? pending.parent_head_sha : version.headSha;
@@ -445,10 +479,11 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
     if (!actualTree) {
       if (allowWrites && !repository.dispatchVersion(intentId, 'rebuild_tree', plan.rebuild_id)) await github.assertWriter(intent);
       if (!allowWrites || repository.dispatchVersion(intentId, 'rebuild_tree', plan.rebuild_id)
-        || !await sameVersion(oldHead) || !repository.claimSend(intentId, 'rebuild_tree', tree, plan.rebuild_id)) {
+        || !await sameVersion(oldHead)) {
         return repository.mark(intentId, 'uncertain', 'replacement_tree_not_visible');
       }
-      if (await github.createTree(target, payload.tree) !== tree) throw new GitHubConflict('replacement_tree_mismatch');
+      const sent = await github.createTree(target, payload.tree, () => repository.claimSend(intentId, 'rebuild_tree', tree, plan.rebuild_id));
+      if (sent !== tree) throw new GitHubConflict('replacement_tree_mismatch');
       actualTree = await github.readTree(target, tree);
     }
     if (!actualTree) return repository.mark(intentId, 'uncertain', 'replacement_tree_not_visible');
@@ -457,10 +492,12 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
     if (!commit) {
       if (allowWrites && !repository.dispatchVersion(intentId, 'rebuild_commit', plan.rebuild_id)) await github.assertWriter(intent);
       if (!allowWrites || repository.dispatchVersion(intentId, 'rebuild_commit', plan.rebuild_id)
-        || !await sameVersion(oldHead) || !repository.claimSend(intentId, 'rebuild_commit', replacement, plan.rebuild_id)) {
+        || !await sameVersion(oldHead)) {
         return repository.mark(intentId, 'uncertain', 'replacement_commit_not_visible');
       }
-      if (await github.createCommit(target, payload.commit) !== replacement) throw new GitHubConflict('replacement_commit_mismatch');
+      const sent = await github.createCommit(target, payload.commit,
+        () => repository.claimSend(intentId, 'rebuild_commit', replacement, plan.rebuild_id));
+      if (sent !== replacement) throw new GitHubConflict('replacement_commit_mismatch');
       commit = await github.readCommit(target, replacement);
     }
     if (!commit) return repository.mark(intentId, 'uncertain', 'replacement_commit_not_visible');
@@ -470,9 +507,9 @@ export function createPrPublisher(repository: EffectRepository, github: GitHubCl
     if (oldHead && !await sameVersion(replacement)) {
       if (allowWrites) await github.assertWriter(intent);
       if (!await sameVersion(oldHead)) return repository.mark(intentId, 'uncertain', 'version_changed_before_rebuild');
-      if (!allowWrites || !repository.claimSend(intentId, 'update_ref', oldHead, plan.rebuild_id)) return repository.receipt(intentId);
+      if (!allowWrites) return repository.receipt(intentId);
       // Fast-forward only: the existing branch tip is a parent and the observed base is an ancestor.
-      await github.updateRef(intent, replacement);
+      await github.updateRef(intent, replacement, () => repository.claimSend(intentId, 'update_ref', oldHead, plan.rebuild_id));
     }
     if (!await sameVersion(oldHead ? replacement : null)) return repository.mark(intentId, 'uncertain', 'replacement_not_visible');
     repository.activateReplacement(intentId, plan.rebuild_id, replacement, tree, version.baseSha);

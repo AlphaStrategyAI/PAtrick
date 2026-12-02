@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalPayload } from '@patrick/contracts';
 import { assertRecoveryWriteAllowed, recoveryWriteAllowed, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
 import { createStandardsApi, type JudgmentBasis } from './standards.js';
+import { isWorkScopeMandate } from './work-scope.js';
 
 export type AdmissionPrincipal = {
   account_id: string;
@@ -103,6 +104,7 @@ export type ExecutionGrant = {
   mandate_id: string;
   next_action: string;
   allowed_effects: string[];
+  delivery_plan_only?: true;
   basis_hash: string;
   phase: WorkPhase;
   collection_id: string | null;
@@ -175,6 +177,7 @@ type GrantRow = {
   mandate_id: string | null;
   next_action: string;
   allowed_effects_json: string;
+  delivery_plan_only: number;
   allowed_domains_json: string;
   readonly_tools_json: string;
   basis_hash: string | null;
@@ -371,6 +374,7 @@ export function createDelegationApi(db: SqliteDatabase, principal: AdmissionPrin
       withDomainWrite(() => {
         const mandate = requireMandate(db, input.mandate_id);
         if (mandate.account_id !== principal.account_id || mandate.data_domain !== domain) throw new Error('FORBIDDEN');
+        if (isWorkScopeMandate(db, mandate.mandate_id)) throw new Error('DENIED');
         if (input.budget_micros > mandate.budget_micros) throw new Error('UNPROCESSABLE');
         const existing = loadWork(db, input.work_id, input.generation);
         if (!existing) {
@@ -669,6 +673,11 @@ export function createDelegationApi(db: SqliteDatabase, principal: AdmissionPrin
       if (grant.subject_kind !== 'work') return false;
       if (grant.work_id !== request.work_id || grant.generation !== request.generation) return false;
       if (!grant.allowed_effects.includes(request.action)) return false;
+      const stored = db.prepare(`SELECT allowed_effects_json FROM execution_grants WHERE grant_id = ? AND subject_kind = 'work'
+        AND work_id = ? AND generation = ? AND account_id = ? AND data_domain = ? AND caller_id = ? AND delivery_plan_only = 0`)
+        .get(grant.grant_id, request.work_id, request.generation, principal.account_id, domain, principal.caller_id) as
+        { allowed_effects_json: string } | undefined;
+      if (!stored || !parseList(stored.allowed_effects_json).includes(request.action)) return false;
       return dispatchAllowed(db, principal, stamp(), {
         grantId: grant.grant_id,
         attemptId: grant.attempt_id,
@@ -780,11 +789,19 @@ function issueWorkGrantInTransaction(
   const work = requireVisibleWork(db, principal, request.work_id, request.generation);
   if (work.data_domain !== domain) throw new Error('FORBIDDEN');
   const mandate = requireMandate(db, work.mandate_id);
+  if (isWorkScopeMandate(db, mandate.mandate_id)) throw new Error('DENIED');
   const capability = requireCapability(db, principal.account_id, domain);
-  assertWorkRequest(db, request, work, mandate, capability, basis, stamped);
+  // The wrapper uses this stage name to seal the plan. Only the fixed publisher can obtain external write authority.
+  const prepareOnly = request.phase === 'delivery' && request.next_action === 'publish_pr'
+    && request.allowed_effects.length === 1 && request.allowed_effects[0] === 'publish_pr'
+    && (!parseList(mandate.actions_json).includes('publish_pr') || !parseList(mandate.effects_json).includes('publish_pr'))
+    && canPrepareDeliveryPlan(db, work, mandate);
+  assertWorkRequest(db, request, work, mandate, capability, basis, stamped, prepareOnly);
   const existing = activeWorkGrant(db, request.work_id, request.generation);
   if (existing) {
-    if (existing.attempt_id === request.attempt_id && sameWorkGrant(existing, request)) return mapWork(existing);
+    if (existing.attempt_id === request.attempt_id && sameWorkGrant(existing, request) && existing.delivery_plan_only === Number(prepareOnly)) {
+      return mapWork(existing);
+    }
     const retryReady = work.attempt_closed === 1 && work.process_tree_stopped === 1 && work.effects_reconciled === 1;
     if (existing.attempt_id === request.attempt_id || !retryReady) throw new Error('DENIED');
     db.prepare('UPDATE execution_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL').run(stamped, existing.grant_id);
@@ -799,9 +816,9 @@ function issueWorkGrantInTransaction(
     grant_id, subject_kind, account_id, data_domain, work_id, generation, request_id, parent_work_id, result_version,
     job_id, owner_id, caller_id, attempt_id, mandate_id, next_action, allowed_effects_json, allowed_domains_json,
     readonly_tools_json, basis_hash, phase, collection_id, scope_hash, permission_revision, kind, result_ref,
-    expires_at, revoked_at, schema_version, created_at
+    expires_at, revoked_at, schema_version, created_at, delivery_plan_only
   ) VALUES (
-    ?, 'work', ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, '1.0', ?
+    ?, 'work', ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, '1.0', ?, ?
   )`).run(
     grantId,
     principal.account_id,
@@ -821,6 +838,7 @@ function issueWorkGrantInTransaction(
     mandate.revision,
     request.expires_at,
     stamped,
+    Number(prepareOnly),
   );
   const swapped = existing !== undefined && existing.attempt_id !== request.attempt_id;
   if (swapped || work.control_state === 'stopped') {
@@ -847,6 +865,7 @@ function assertWorkRequest(
   capability: CapabilityRow,
   basis: JudgmentBasis,
   stamped: string,
+  prepareOnly: boolean,
 ): void {
   if (request.expires_at <= stamped) throw new Error('DENIED');
   if (work.phase !== request.phase) throw new Error('DENIED');
@@ -854,7 +873,7 @@ function assertWorkRequest(
   if (work.awaiting_answer === 1) throw new Error('DENIED');
   const mandateActions = parseList(mandate.actions_json);
   const capabilityActions = parseList(capability.actions_json);
-  if (!actionAllowed(request.next_action, mandateActions) || !actionAllowed(request.next_action, capabilityActions)) throw new Error('DENIED');
+  if ((!prepareOnly && !actionAllowed(request.next_action, mandateActions)) || !actionAllowed(request.next_action, capabilityActions)) throw new Error('DENIED');
   if (request.phase === 'collect_evidence') {
     const collectionId = request.collection_id ?? null;
     const only = collectionId ? `collect:${collectionId}` : '';
@@ -862,7 +881,9 @@ function assertWorkRequest(
     if (request.allowed_effects.length !== 1 || request.allowed_effects[0] !== only) throw new Error('DENIED');
   } else if (request.phase === 'delivery') {
     if (work.evidence_ready !== 1) throw new Error('DENIED');
-    if (request.allowed_effects.length === 0 || !subset(request.allowed_effects, parseList(mandate.effects_json))) throw new Error('DENIED');
+    if (!prepareOnly && (request.allowed_effects.length === 0 || !subset(request.allowed_effects, parseList(mandate.effects_json)))) {
+      throw new Error('DENIED');
+    }
   } else if (!subset(request.allowed_effects, parseList(mandate.effects_json))) {
     throw new Error('DENIED');
   }
@@ -889,14 +910,46 @@ function workStillDispatchable(
   if (work.phase !== grant.phase) return false;
   const mandate = db.prepare('SELECT * FROM mandates WHERE mandate_id = ?').get(grant.mandate_id) as MandateRow | undefined;
   if (!mandate || mandate.status !== 'active' || mandate.expires_at <= nowIso || mandate.scope_hash !== grant.scope_hash) return false;
+  if (isWorkScopeMandate(db, mandate.mandate_id)) return false;
   const capability = db.prepare('SELECT * FROM capability_profiles WHERE account_id = ? AND data_domain = ?').get(
     principal.account_id,
     grant.data_domain,
   ) as CapabilityRow | undefined;
   if (!capability) return false;
-  if (!actionAllowed(grant.next_action, parseList(mandate.actions_json)) || !actionAllowed(grant.next_action, parseList(capability.actions_json))) return false;
+  if (grant.delivery_plan_only === 1 ? !canPrepareDeliveryPlan(db, work, mandate)
+    : !actionAllowed(grant.next_action, parseList(mandate.actions_json))) return false;
+  if (!actionAllowed(grant.next_action, parseList(capability.actions_json))) return false;
   if (reportBlocked(db, capability)) return false;
   return !basisBlocked(db, grant.data_domain, grant.work_id, grant.generation, grant.basis_hash);
+}
+
+function canPrepareDeliveryPlan(db: SqliteDatabase, work: WorkRow, mandate: MandateRow): boolean {
+  if (work.phase !== 'delivery' || work.next_action !== 'publish_pr' || !parseList(mandate.domains_json).includes(work.data_domain)) return false;
+  const actions = parseList(mandate.actions_json);
+  if (!actions.includes('judge') && !actions.includes('publish_pr')) return false;
+  const type = db.prepare(`SELECT actions_json,effects_json,domains_json FROM mandate_types
+    WHERE type_id=? AND account_id=? AND data_domain=? AND config_version=? AND risk=?`)
+    .get(mandate.type_id, work.account_id, work.data_domain, mandate.config_version, mandate.risk) as
+    Pick<MandateRow, 'actions_json' | 'effects_json' | 'domains_json'> | undefined;
+  return !!type && parseList(type.actions_json).includes('publish_pr') && parseList(type.effects_json).includes('publish_pr')
+    && parseList(type.domains_json).includes(work.data_domain);
+}
+
+export function workCapabilityAllows(db: SqliteDatabase, accountId: string, domain: string, action: string): boolean {
+  const capability = db.prepare('SELECT * FROM capability_profiles WHERE account_id=? AND data_domain=?')
+    .get(accountId, domain) as CapabilityRow | undefined;
+  return !!capability && actionAllowed(action, parseList(capability.actions_json)) && !reportBlocked(db, capability);
+}
+
+export function projectEffectScope(db: SqliteDatabase, principal: AdmissionPrincipal, domain: string, mandateId: string,
+  action: string, resource: string): { scope: Omit<MandateInput, 'mandate_id' | 'expires_at'>; configVersion: number } | null {
+  const mandate = requireMandate(db, mandateId);
+  if (mandate.account_id !== principal.account_id || mandate.data_domain !== domain) return null;
+  const type = requireType(db, principal, domain, mandate.type_id);
+  if (type.config_version !== mandate.config_version || type.risk !== mandate.risk || !type.actions.includes(action)
+    || !type.effects.includes(action) || !type.resources.includes(resource) || !type.domains.includes(domain)) return null;
+  return { scope: { type_id: type.type_id, actions: [action], resources: [resource], effects: [action], domains: [domain],
+    risk: mandate.risk, level: mandate.level, budget_micros: 0 }, configVersion: type.config_version };
 }
 
 function consultationStillDispatchable(db: SqliteDatabase, nowIso: string, grant: GrantRow): boolean {
@@ -1100,6 +1153,7 @@ function mapWork(row: GrantRow): ExecutionGrant {
     mandate_id: row.mandate_id,
     next_action: row.next_action,
     allowed_effects: parseList(row.allowed_effects_json),
+    ...(row.delivery_plan_only === 1 ? { delivery_plan_only: true } : {}),
     basis_hash: row.basis_hash,
     phase: row.phase,
     collection_id: row.collection_id,

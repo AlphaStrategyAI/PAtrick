@@ -7,6 +7,7 @@ import { decisionPath } from '../decisions/paths.js';
 import { parseTimeline, parseWork } from './contracts.js';
 import { useT15 } from './messages.js';
 import { WorkControls } from './WorkControls.js';
+import { WorkScopeApproval } from './WorkScopeApproval.js';
 
 const activity = {
   'work.requested': 'workRequested', 'question.bound': 'questionBound', 'answer.verified': 'answerVerified',
@@ -40,6 +41,7 @@ export function WorkDetail({ workId }: { workId: string }) {
         {t.originalQuestion} {current.question_id}
       </Link>}
     </section>
+    <WorkScopeApproval workId={workId} generation={current.generation} />
     <section className="card">
       <h2>{t.timeline}</h2>
       {timeline.error && <LocalizedError code={asClientError(timeline.error).code} onRetry={() => void timeline.refetch()} />}

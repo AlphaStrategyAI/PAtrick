@@ -133,9 +133,11 @@ test('openapi-sdk-no-drift', () => {
     'GET /api/v1/vaults',
     'GET /api/v1/vaults/{id}/connection',
     'GET /api/v1/work',
+    'GET /api/v1/work-scope-proposals/{id}',
     'GET /api/v1/work/{id}',
     'GET /api/v1/work/{id}/controls',
     'GET /api/v1/work/{id}/controls/{receiptId}',
+    'GET /api/v1/work/{id}/scope-approval',
     'GET /api/v1/work/{id}/timeline',
     'PATCH /api/v1/preferences',
     'POST /api/v1/auth/challenge',
@@ -179,7 +181,9 @@ test('openapi-sdk-no-drift', () => {
     'POST /api/v1/system/operations',
     'POST /api/v1/vaults/inspections',
     'POST /api/v1/vaults/validations',
+    'POST /api/v1/work-scope-proposals/{id}/apply',
     'POST /api/v1/work/{id}/controls',
+    'POST /api/v1/work/{id}/scope-approval',
   ].sort());
   expect(MCP_TOOLS.map((tool) => tool.name)).toEqual([
     'patrick_consult',

@@ -94,5 +94,9 @@
   {
     "file": "0029_connectivity_targets.sql",
     "sha256": "aef446bc62f35222c3fbdf36ef109d8ee7b5e1e125e5bec0e7bdc2c77ee09cbf"
+  },
+  {
+    "file": "0030_work_scope_approval.sql",
+    "sha256": "ee13903d9ed6a50fdefacc1da2478a03ae9ae9c63276896b1c1ffab6d26dfd87"
   }
 ]

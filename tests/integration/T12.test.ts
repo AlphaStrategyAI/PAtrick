@@ -1,10 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { afterEach, expect, test, vi } from 'vitest';
+import { canonicalPayload, workScopeProposalSchema, workScopeViewSchema, type Json } from '@patrick/contracts';
+import { createCredentialStore } from '@patrick/host';
+import { createServiceRuntime } from '../../apps/service/src/factory.js';
+import { issueCallerSession, OWNER_DOMAIN, ORIGIN, RP_ID, WEB_CALLER } from '../../apps/service/src/auth.js';
+import { createPrDeliveryService } from '../../apps/service/src/pr-delivery.js';
+import { ApiClient } from '../../apps/web/src/api/client.js';
 import { createDelegationApi, type RunGrant } from '../../packages/domain/src/delegation.js';
 import { createStandardsApi } from '../../packages/domain/src/standards.js';
 import { createBlobStore } from '../../packages/storage/src/blob-store.js';
@@ -19,28 +26,24 @@ import {
   claimContinuation, confirmCollectedEvidence, INSERT_RESUME_SQL, recordCollectionRound, type ResumeKey,
 } from '../../packages/domain/src/work-continuation.js';
 
-// Test-only bypass for legacy state-machine assertions; this is not an admitted production reader.
-vi.mock('../../packages/integrations/sources/directory-capability.js', async (load) => {
-  const actual = await load<typeof import('../../packages/integrations/sources/directory-capability.js')>();
-  return { ...actual, assertDirectoryReaderAvailable: () => {} };
-});
-
 const NOW = '2026-11-16T12:00:00.000Z';
 const UPDATE = '2026-11-16T14:00:00.000Z';
 const NOW_FN = () => new Date(NOW);
-const DOMAIN = 'product';
+const DOMAIN = OWNER_DOMAIN;
 const GENERATION = 1;
 const TARGET = { owner: 'approved', repo: 'plans', repoId: '123', baseRef: 'main' };
 const RESOURCE = 'github:123';
 const AUTHORITY = { repoId: TARGET.repoId, rulesetId: 1234, appId: 3456 };
 const BASE = 'a'.repeat(40);
 const NEW_BASE = 'b'.repeat(40);
+const LATER_BASE = '9'.repeat(40);
 const HEAD = 'c'.repeat(40);
 const TREE = 'd'.repeat(40);
 const EDITED = 'e'.repeat(40);
 const EDITED_TREE = 'f'.repeat(40);
 const BASE_TREE = '1'.repeat(40);
 const NEXT_BASE_TREE = '2'.repeat(40);
+const LATER_BASE_TREE = '8'.repeat(40);
 const artifact = { headSha: HEAD, treeSha: TREE, baseSha: BASE, title: 'Plan for approval', body: 'Candidate plan' };
 const principal = {
   account_id: 'owner', caller_id: 'service', auth_epoch: 1,
@@ -62,11 +65,13 @@ function githubFixture() {
   let onCreate: (() => Promise<void> | void) | undefined;
   let onBaseRead: (() => Promise<void> | void) | undefined;
   const commits = new Map([[HEAD, { tree: TREE, parents: [BASE] }], [EDITED, { tree: EDITED_TREE, parents: [HEAD] }],
-    [BASE, { tree: BASE_TREE, parents: [] }], [NEW_BASE, { tree: NEXT_BASE_TREE, parents: [BASE] }]]);
+    [BASE, { tree: BASE_TREE, parents: [] }], [NEW_BASE, { tree: NEXT_BASE_TREE, parents: [BASE] }],
+    [LATER_BASE, { tree: LATER_BASE_TREE, parents: [NEW_BASE] }]]);
   type Entry = { path: string; type: string; mode: string; sha: string };
   const stable = { path: 'README.md', type: 'blob', mode: '100644', sha: '3'.repeat(40) };
   const upstream = { path: 'new-upstream.md', type: 'blob', mode: '100644', sha: '4'.repeat(40) };
-  const trees = new Map<string, Entry[]>([[BASE_TREE, [stable]], [NEXT_BASE_TREE, [stable, upstream]]]);
+  const trees = new Map<string, Entry[]>([[BASE_TREE, [stable]], [NEXT_BASE_TREE, [stable, upstream]],
+    [LATER_BASE_TREE, [stable, upstream, { ...upstream, path: 'later-upstream.md' }]]]);
   let afterRef: (() => void) | undefined;
   let planEntry: Entry | undefined;
   let replacementTree: string | undefined;
@@ -235,6 +240,7 @@ ${body.message}
       pull = { number: 17, head: HEAD, headRepo: 123, baseRepo: 123, branch, baseRef: 'main', state: 'open', merged: false, updated: NOW };
     },
     advanceBase() { base = NEW_BASE; },
+    advanceBaseAgain() { base = LATER_BASE; },
     removeBase() { baseUnavailable = true; },
     createRace(callback: () => Promise<void> | void) { onCreate = callback; },
     beforeNextBaseRead(callback: () => Promise<void> | void) { onBaseRead = callback; },
@@ -248,7 +254,7 @@ ${body.message}
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RESOURCE) {
+async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RESOURCE, approval?: 'target' | 'effect') {
   const dir = mkdtempSync(join(tmpdir(), 'patrick-t12-'));
   const location = join(dir, 'state.sqlite');
   let db = openDatabase(location);
@@ -267,7 +273,7 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
   });
   async function collect() { await registry.collectSource(source.sourceId, source.configRevision); }
   await collect();
-  const { event_id: workId } = db.prepare("SELECT event_id FROM outbox WHERE destination = 'source-work'").get() as { event_id: string };
+  let { event_id: workId } = db.prepare("SELECT event_id FROM outbox WHERE destination = 'source-work'").get() as { event_id: string };
   const delegation = () => createDelegationApi(db, principal, options);
   const standards = () => createStandardsApi(db, principal, options);
   const seeded = await standards().seedProductDataset();
@@ -277,13 +283,18 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
     actions: ['judge', 'collect', 'publish_pr'], resources: ['work', resource],
     effects: ['publish_pr'], domains: [DOMAIN], risk: 'low', level: 'L1' as const, budget_micros: 5000,
   };
-  await delegation().registerMandateType({ type_id: 'type', ...scope, config_version: 1 });
-  await delegation().openMandate({ mandate_id: 'mandate', type_id: 'type', ...scope, expires_at: '2026-11-18T00:00:00Z' });
+  await delegation().registerMandateType({ type_id: 'type', ...scope,
+    resources: approval === 'target' ? [...scope.resources, RESOURCE] : scope.resources, config_version: 1 });
+  await delegation().openMandate({ mandate_id: 'mandate', type_id: 'type', ...scope,
+    ...(approval === 'effect' ? { actions: ['judge', 'collect'], effects: [] } : {}), expires_at: '2026-11-18T00:00:00Z' });
   await delegation().setCapability({ profile_id: 'profile', level: 'L2', actions: scope.actions,
     report_id: 'report', report_version: 1, config_version: 1 });
-  await delegation().openWork({ work_id: workId, generation: GENERATION, mandate_id: 'mandate',
-    phase, next_action: phase === 'delivery' ? 'publish_pr' : 'judge', budget_micros: 5000 });
-  if (phase === 'delivery') await delegation().setWorkGate(workId, GENERATION, { evidence_ready: true });
+  async function openWork(mandate = 'mandate') {
+    await delegation().openWork({ work_id: workId, generation: GENERATION, mandate_id: mandate,
+      phase, next_action: phase === 'delivery' ? 'publish_pr' : 'judge', budget_micros: 5000 });
+    if (phase === 'delivery') await delegation().setWorkGate(workId, GENERATION, { evidence_ready: true });
+  }
+  await openWork();
   async function grant(prepareExisting = true) {
     const granted = await delegation().authorizeAction({
       work_id: workId, generation: GENERATION, attempt_id: phase, phase,
@@ -363,10 +374,36 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ result: contents, stop_re
     workId: workId, generation: GENERATION, caseId: originalCase, grant: authorization,
     artifact: { ...artifact, headSha },
   });
+  const sourceWorkIds = () => (db.prepare("SELECT event_id FROM outbox WHERE destination = 'source-work'").all() as { event_id: string }[])
+    .map(({ event_id }) => event_id);
+  let demandNumber = 0;
   return {
-    delegation, standards, github, publisher, observer, freeze, grant, prepare, runLocalPlan, repository, otherCase, workId,
+    delegation, standards, github, publisher, observer, freeze, grant, prepare, runLocalPlan, repository, otherCase,
+    get workId() { return workId; },
+    location, dir,
     get caseId() { return caseId; },
     artifactsRoot, receiptsRoot, blobs,
+    async anotherWork(mandate?: string, separateSource = false) {
+      const before = new Set(sourceWorkIds());
+      if (separateSource) {
+        const alternatePath = join(dir, 'alternate-source');
+        mkdirSync(alternatePath);
+        writeFileSync(join(alternatePath, 'demand.md'), 'Demand A');
+        const alternate = await registry.enableSource({ accountId: principal.account_id, dataDomain: DOMAIN }, {
+          type: 'directory', target: alternatePath, hasTriggerRule: true, excludes: [], frequency: 'poll', history: 'none',
+        });
+        await registry.collectSource(alternate.sourceId, alternate.configRevision);
+      } else {
+        writeFileSync(join(sourcePath, `demand-${++demandNumber}.md`), 'Demand A');
+        await collect();
+      }
+      const next = sourceWorkIds().filter((id) => !before.has(id));
+      expect(next).toHaveLength(1);
+      workId = next[0]!;
+      await openWork(mandate);
+    },
+    addCoveredMandate: () => delegation().openMandate({ ...scope, mandate_id: 'covered', type_id: 'type',
+      resources: ['work', RESOURCE], expires_at: '2026-11-18T00:00:00Z' }),
     async changeSource() { writeFileSync(demand, 'Demand B'); await collect(); },
     db: () => db,
     restart() { db.close(); db = openDatabase(location); },
@@ -685,7 +722,7 @@ test('withdrawing only the caller domain permission blocks sends but allows reco
   const early = await scene();
   const { intentId } = early.freeze(await early.grant());
   // A permission from a different data domain cannot authorize this effect.
-  early.db().prepare("INSERT INTO caller_scopes VALUES (?, ?, 'personal', 'publish_pr', NULL)").run(principal.account_id, principal.caller_id);
+  early.db().prepare("INSERT INTO caller_scopes VALUES (?, ?, 'other', 'publish_pr', NULL)").run(principal.account_id, principal.caller_id);
   early.github.beforeNextBaseRead(() => { withdraw(early); });
   expect((await early.publisher().publishPr(intentId)).status).toBe('blocked');
   expect(early.github.writes()).toEqual([]);
@@ -713,6 +750,13 @@ test('T08 rejects consultation and unapproved repo grants even if a work ID is p
   const wrong = await scene('delivery', 'github:999');
   const wrongGrant = await wrong.grant();
   expect(() => wrong.freeze(wrongGrant)).toThrow(/DENIED/);
+  const worker = createPrDeliveryService(wrong.db(), NOW_FN, {
+    accountId: principal.account_id, callerId: principal.caller_id, domain: DOMAIN, target: TARGET,
+    artifactsRoot: wrong.artifactsRoot, receiptsRoot: wrong.receiptsRoot, blobs: wrong.blobs,
+    fetch: wrong.github.fetch, liveWrites: true, branchAuthority: AUTHORITY, writeAuthorization: () => 'fixture-only',
+  });
+  await worker.pollOnce();
+  expect(worker.errors).toEqual([]);
   expect(wrong.github.writes()).toEqual([]);
 
 });
@@ -851,6 +895,453 @@ test('the production poller discovers only completed scoped delivery attempts an
   await worker.pollOnce();
   expect(fx.deliveredCount()).toBe(1);
   expect(fx.github.writes()).toEqual(['createBlob', 'createTree', 'createCommit', 'createRef', 'createPullRequest']);
+});
+
+async function scopeWorkbench(fx: Awaited<ReturnType<typeof scene>>, target = TARGET,
+  writeAuthorization: () => string | Promise<string> = () => 'fixture-only', authorization?: () => string | Promise<string>) {
+  let time = Date.parse(NOW);
+  const now = () => new Date(time);
+  const credentialDirectory = join(fx.dir, 'test-auth');
+  const credentials = createCredentialStore(credentialDirectory, now);
+  const workerConfig = {
+    accountId: principal.account_id, callerId: principal.caller_id, domain: DOMAIN, target,
+    artifactsRoot: fx.artifactsRoot, receiptsRoot: fx.receiptsRoot, fetch: fx.github.fetch, pollMs: 60_000,
+    liveWrites: true, branchAuthority: AUTHORITY, writeAuthorization, authorization,
+  };
+  const runtime = createServiceRuntime({ databasePath: fx.location, credentialDirectory, now, prDeliveryWorker: workerConfig });
+  const worker = createPrDeliveryService(fx.db(), now, { ...workerConfig, blobs: fx.blobs });
+  cleanups.unshift(() => { runtime.stop(); worker.stop(); });
+  const viewer = issueCallerSession(fx.db(), { accountId: 'owner', callerId: 'viewer', domain: DOMAIN, permissions: ['work.read'] }, now, credentials);
+  const otherDomain = issueCallerSession(fx.db(), { accountId: 'owner', callerId: 'elsewhere', domain: 'other', permissions: ['owner'] }, now, credentials);
+  const tool = issueCallerSession(fx.db(), { accountId: 'owner', callerId: 'mcp', domain: DOMAIN,
+    permissions: ['mcp:memory'] }, now, credentials);
+  const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const { x, y } = keys.publicKey.export({ format: 'jwk' });
+  const key = isoCBOR.encode(new Map<number, number | Uint8Array>([
+    [1, 2], [3, -7], [-1, 1], [-2, Buffer.from(x!, 'base64url')], [-3, Buffer.from(y!, 'base64url')],
+  ]));
+  const credentialId = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url');
+  fx.db().prepare(`INSERT INTO passkey_credentials(credential_id,account_id,public_key,counter,created_at)
+    VALUES (?, 'owner', ?, 0, ?)`).run(credentialId, Buffer.from(key), NOW);
+  fx.db().prepare(`INSERT OR IGNORE INTO caller_scopes VALUES ('owner', ?, ?, 'owner', NULL)`).run(WEB_CALLER, DOMAIN);
+  let cookie: string;
+  let counter = 0;
+  const api = new ApiClient(async (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('origin', ORIGIN);
+    headers.set('cookie', cookie);
+    return runtime.app.request(String(input), { ...init, headers });
+  });
+  async function signIn() {
+    const post = (path: string, body: unknown) => runtime.app.request(`/api/v1/auth/${path}`, {
+      method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const challenge = await post('challenge', { rp_id: RP_ID });
+    expect(challenge.status).toBe(200);
+    const { challenge_id, challenge: options } = await challenge.json() as {
+      challenge_id: string; challenge: { rpId: string; challenge: string };
+    };
+    const authenticator = Buffer.alloc(37);
+    createHash('sha256').update(options.rpId).digest().copy(authenticator);
+    authenticator[32] = 0x05;
+    authenticator.writeUInt32BE(++counter, 33);
+    const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: options.challenge, origin: ORIGIN, crossOrigin: false }));
+    const signature = sign('sha256', Buffer.concat([authenticator, createHash('sha256').update(clientData).digest()]), keys.privateKey);
+    const authenticated = await post('verify', { challenge_id, credential: {
+      id: credentialId, rawId: credentialId, type: 'public-key', clientExtensionResults: {}, response: {
+        clientDataJSON: clientData.toString('base64url'), authenticatorData: authenticator.toString('base64url'),
+        signature: signature.toString('base64url'),
+      },
+    } });
+    expect(authenticated.status).toBe(200);
+    cookie = authenticated.headers.get('set-cookie')!.split(';')[0]!;
+    const session = await api.read('getSession');
+    expect(session.data).toMatchObject({ caller_id: WEB_CALLER, scope_operations: ['owner'] });
+    api.authorize(session.scope);
+  }
+  await signIn();
+  const workPath = () => `/api/v1/work/${encodeURIComponent(fx.workId)}/scope-approval`;
+  const request = (url: string, payload?: Json, auth?: string, origin = ORIGIN) => runtime.app.request(url, {
+    headers: { ...(auth ? { authorization: auth } : { cookie }), origin, 'content-type': 'application/json' },
+    ...(payload === undefined ? {} : { method: 'POST', body: JSON.stringify(payload) }),
+  });
+  function command(payload: Json, expected_revision: number) {
+    return { payload, expected_revision, client_request_id: crypto.randomUUID(),
+      payload_hash: createHash('sha256').update(canonicalPayload(payload)).digest('hex') };
+  }
+  async function data<T>(url: string): Promise<T> {
+    const response = await request(url);
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { data: T }).data;
+  }
+  const read = async (id = fx.workId) => workScopeViewSchema.parse((await api.read('getWorkScopeApproval', { id, generation: GENERATION })).data);
+  async function stage(decision: 'once' | 'project' | 'reject', projectExpiry?: string) {
+    const current = (await read()).review!;
+    const challenge = await request('/api/v1/auth/challenge', { rp_id: RP_ID });
+    expect(challenge.status).toBe(200);
+    const { challenge_id } = await challenge.json() as { challenge_id: string };
+    const input = command({ generation: GENERATION, preview_hash: current.preview_hash, decision, challenge_id,
+      ...(projectExpiry ? { expires_at: projectExpiry } : {}) }, current.work_revision);
+    const created = await request(workPath(), input);
+    expect(created.status).toBe(202);
+    const receipt = await created.json() as { receipt_url: string; command_id: string };
+    expect(await (await request(workPath(), input)).json()).toEqual(receipt);
+    const proposal = workScopeProposalSchema.parse((await api.read('getWorkScopeProposal', { id: receipt.receipt_url.split('/').at(-1)! })).data);
+    const confirm = command({ proposal_hash: proposal.proposal_hash, challenge_id }, proposal.base_revision);
+    return { receiptUrl: receipt.receipt_url, revision: current.work_revision,
+      read: async () => workScopeProposalSchema.parse((await api.read('getWorkScopeProposal', { id: proposal.proposal_id })).data),
+      confirm: () => request(`/api/v1/control-proposals/${proposal.proposal_id}/confirm`, confirm) };
+  }
+  async function confirm(staged: Awaited<ReturnType<typeof stage>>) {
+    const response = await staged.confirm();
+    expect(response.status).toBe(202);
+    const accepted = await response.json() as { receipt_url: string; command_id: string };
+    expect(await (await staged.confirm()).json()).toEqual(accepted);
+    const { receipt_url } = accepted;
+    const receipt = await data<{ control_receipt_id: string }>(receipt_url);
+    return { receiptId: receipt.control_receipt_id, apply: command({ control_receipt_id: receipt.control_receipt_id }, staged.revision) };
+  }
+  async function prepare() {
+    const grant = await fx.grant(false);
+    const plan = await fx.runLocalPlan(grant);
+    expect(plan.receipt.classification).toBe('agent_completed');
+    await worker.pollOnce();
+    return { grant, contents: plan.contents };
+  }
+  return { read, stage, confirm, prepare, worker, request, command, workPath, viewer, otherDomain, tool, signIn,
+    advance(ms: number) { time += ms; } };
+}
+
+test('T08 applies an exact workbench approval and consumes it once across publication retries', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  const { contents } = await ui.prepare();
+  const scope = await ui.read();
+  expect(scope).toMatchObject({ state: 'awaiting_approval', review: { project_id: RESOURCE, data_domain: DOMAIN,
+    action: 'publish_pr', target: { repo_id: TARGET.repoId, base_ref: TARGET.baseRef }, base_revision: BASE,
+    content: contents, title: 'Plan for review' }, result: null });
+  expect(fx.github.writes()).toEqual([]);
+  const staged = await ui.stage('once');
+  const path = staged.receiptUrl + '/apply';
+  expect((await ui.request(path, ui.command({ control_receipt_id: 'fabricated' }, staged.revision))).status).toBe(403);
+  const { receiptId, apply } = await ui.confirm(staged);
+  expect(fx.github.writes()).toEqual([]);
+  const replies = await Promise.all([ui.request(path, apply), ui.request(path, apply)]);
+  expect(replies.map((reply) => reply.status)).toEqual([202, 202]);
+  expect(await replies[0]!.json()).toEqual(await replies[1]!.json());
+  expect(await ui.read()).toMatchObject({ state: 'approved', result: { control_receipt_id: receiptId, consumed_at: null } });
+
+  fx.github.dropNextPrResponseAfterCommit();
+  await ui.worker.pollOnce();
+  await ui.worker.pollOnce();
+  expect(fx.deliveredCount()).toBe(1);
+  expect(fx.github.writes()).toEqual(['createBlob', 'createTree', 'createCommit', 'createRef', 'createPullRequest']);
+  expect(await ui.read()).toMatchObject({ state: 'delivered', result: { control_receipt_id: receiptId, consumed_at: NOW } });
+  expect(fx.db().prepare(`SELECT DISTINCT control_receipt_id FROM effect_dispatches`).all()).toEqual([{ control_receipt_id: receiptId }]);
+  expect(fx.db().prepare(`SELECT consumed_dispatch_seq FROM work_scope_proposals WHERE control_receipt_id=?`).get(receiptId))
+    .toEqual(fx.db().prepare(`SELECT dispatch_seq AS consumed_dispatch_seq FROM effect_dispatches WHERE phase='build_blob'`).get());
+  ui.advance(12 * 60 * 60_000);
+  await ui.signIn();
+  expect(await ui.read()).toMatchObject({ state: 'delivered', result: { control_receipt_id: receiptId, consumed_at: NOW } });
+});
+
+test('T08 creates an expiring project mandate for later eligible work under the same project', async () => {
+  const fx = await scene('delivery', RESOURCE, 'effect');
+  const ui = await scopeWorkbench(fx);
+  const firstWork = fx.workId;
+  const first = await ui.prepare();
+  expect(first.grant).toMatchObject({ delivery_plan_only: true });
+  expect(await fx.delegation().authorizeBusinessEffect(first.grant,
+    { work_id: fx.workId, generation: GENERATION, action: 'publish_pr' })).toBe(false);
+  const expiry = '2026-11-16T12:15:00.000Z';
+  const staged = await ui.stage('project', expiry);
+  const { apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  const { result } = await ui.read();
+  expect(fx.db().prepare('SELECT expires_at,resources_json,effects_json,budget_micros FROM mandates WHERE mandate_id=?').get(result!.mandate_id))
+    .toEqual({ expires_at: expiry, resources_json: JSON.stringify([RESOURCE]), effects_json: '["publish_pr"]', budget_micros: 0 });
+  await expect(fx.delegation().openWork({ work_id: 'outside-project', generation: GENERATION, mandate_id: result!.mandate_id!,
+    phase: 'delivery', next_action: 'publish_pr', budget_micros: 0 })).rejects.toThrow('DENIED');
+  await fx.delegation().setWorkGate(firstWork, GENERATION, { awaiting_answer: true });
+  await fx.anotherWork();
+  await ui.prepare();
+  expect(await ui.read()).toMatchObject({ state: 'delivered', result: { mandate_id: result!.mandate_id } });
+  expect(fx.github.writes()).toEqual(['createBlob', 'createTree', 'createCommit', 'createRef', 'createPullRequest']);
+  await fx.anotherWork(undefined, true);
+  await ui.prepare();
+  expect(await ui.read()).toMatchObject({ state: 'awaiting_approval', result: null });
+  await fx.delegation().setWorkGate(firstWork, GENERATION, { awaiting_answer: false });
+  await fx.anotherWork();
+  ui.advance(16 * 60_000);
+  await ui.prepare();
+  expect(await ui.read()).toMatchObject({ state: 'awaiting_approval' });
+  expect(fx.github.calls('createPullRequest')).toBe(1);
+});
+
+test.each(['withdrawn', 'expired'] as const)('T08 sends no GitHub write when a project delegation is %s during credential lookup', async (event) => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  let entered!: () => void;
+  const entering = new Promise<void>(resolve => { entered = resolve; });
+  let resolveCredential!: (secret: string) => void;
+  const credential = new Promise<string>(resolve => { resolveCredential = resolve; });
+  const ui = await scopeWorkbench(fx, TARGET, () => {
+    entered();
+    return credential;
+  });
+  await ui.prepare();
+  const staged = await ui.stage('project', new Date(Date.parse(NOW) + 60_000).toISOString());
+  const { apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  const { result } = await ui.read();
+
+  const publishing = ui.worker.pollOnce();
+  try {
+    await entering;
+    if (event === 'withdrawn') await fx.delegation().stopMandate(result!.mandate_id!, 0);
+    else ui.advance(60_000);
+  } finally {
+    resolveCredential('fixture-only');
+    await publishing;
+  }
+  expect(fx.github.writes()).toEqual([]);
+  expect(fx.db().prepare('SELECT COUNT(*) AS n FROM effect_dispatches').get()).toEqual({ n: 0 });
+});
+
+test('T08 retries the same approval after credential lookup fails before dispatch', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  let credentialUnavailable = true;
+  const ui = await scopeWorkbench(fx, TARGET, async () => {
+    if (credentialUnavailable) throw new Error('test credential lookup lost response');
+    return 'fixture-only';
+  });
+  await ui.prepare();
+  const staged = await ui.stage('once');
+  const { receiptId, apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+  expect(await ui.read()).toMatchObject({ state: 'approved', result: { control_receipt_id: receiptId, consumed_at: null } });
+
+  credentialUnavailable = false;
+  await ui.worker.pollOnce();
+  expect(fx.github.calls('createPullRequest')).toBe(1);
+  expect(await ui.read()).toMatchObject({ state: 'delivered', result: { control_receipt_id: receiptId, consumed_at: NOW } });
+});
+
+test('T08 requires a fresh approval when the base advances during PR credential lookup', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  let entered!: () => void;
+  const entering = new Promise<void>(resolve => { entered = resolve; });
+  let resolveCredential!: (secret: string) => void;
+  const credential = new Promise<string>(resolve => { resolveCredential = resolve; });
+  const ui = await scopeWorkbench(fx, TARGET, () => {
+    if (!fx.github.calls('createRef')) return 'fixture-only';
+    entered();
+    return credential;
+  });
+  await ui.prepare();
+  const staged = await ui.stage('once');
+  const { apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+
+  const publishing = ui.worker.pollOnce();
+  try {
+    await entering;
+    fx.github.advanceBase();
+  } finally {
+    resolveCredential('fixture-only');
+    await publishing;
+  }
+  expect(fx.github.calls('createPullRequest')).toBe(0);
+  expect(fx.db().prepare("SELECT COUNT(*) AS n FROM effect_dispatches WHERE phase='create_pr'").get()).toEqual({ n: 0 });
+  expect(await ui.read()).toMatchObject({ state: 'awaiting_approval', review: { base_revision: NEW_BASE } });
+});
+
+test('T08 acquires read credentials before the final PR preflight', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  let finalBaseRead = false;
+  let credentialLookupsAfterBase = 0;
+  const ui = await scopeWorkbench(fx, TARGET, () => {
+    if (fx.github.calls('createRef')) fx.github.beforeNextBaseRead(() => { finalBaseRead = true; });
+    return 'fixture-only';
+  }, async () => {
+    if (finalBaseRead && !fx.github.calls('createPullRequest')) credentialLookupsAfterBase++;
+    return 'fixture-read';
+  });
+  await ui.prepare();
+  const staged = await ui.stage('once');
+  const { apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  await ui.worker.pollOnce();
+
+  expect(finalBaseRead).toBe(true);
+  expect(credentialLookupsAfterBase).toBe(0);
+  expect(fx.github.calls('createPullRequest')).toBe(1);
+  expect(fx.deliveredCount()).toBe(1);
+});
+
+test('T08 expires an unconfirmed project proposal at the selected deadline', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  await ui.prepare();
+  const expiry = new Date(Date.parse(NOW) + 60_000).toISOString();
+  const staged = await ui.stage('project', expiry);
+  ui.advance(60_000);
+  expect(await staged.read()).toMatchObject({ state: 'expired', authorization_expires_at: expiry });
+  expect(await ui.read()).toMatchObject({ state: 'expired', result: null });
+  expect((await staged.confirm()).status).toBe(409);
+  expect(fx.db().prepare('SELECT COUNT(*) AS count FROM control_receipts').get()).toEqual({ count: 0 });
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+});
+
+test('T08 rejects stale and unauthorized workbench approvals through the browser routes', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  await ui.prepare();
+  expect((await ui.request(ui.workPath() + '?generation=1', undefined, ui.viewer.authorization)).status).toBe(403);
+  expect((await ui.request(ui.workPath() + '?generation=1', undefined, ui.otherDomain.authorization)).status).toBe(403);
+  expect((await ui.request(ui.workPath() + '?generation=1', undefined, ui.tool.authorization)).status).toBe(403);
+  const current = (await ui.read()).review!;
+  const wrongOrigin = ui.command({ generation: GENERATION, preview_hash: current.preview_hash, decision: 'once', challenge_id: 'unused' }, current.work_revision);
+  expect((await ui.request(ui.workPath(), wrongOrigin, undefined, 'https://unrelated.example')).status).toBe(403);
+  const forged = ui.command({ generation: GENERATION, preview_hash: current.preview_hash, decision: 'once',
+    challenge_id: 'unused', capability: 'L3', resource: 'github:999' }, current.work_revision);
+  expect((await ui.request(ui.workPath(), forged)).status).toBe(422);
+  const staged = await ui.stage('once');
+  const { apply } = await ui.confirm(staged);
+  await fx.changeSource();
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(409);
+  expect(await ui.read()).toMatchObject({ state: 'stale' });
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+});
+
+test('T08 leaves expired challenges and rejected writes parked without pausing their mandate', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  const rejectedWork = fx.workId;
+  await ui.prepare();
+  expect(await ui.read()).toMatchObject({ state: 'awaiting_approval' });
+  const expired = await ui.stage('once');
+  ui.advance(6 * 60_000);
+  expect((await expired.confirm()).status).toBe(403);
+  expect(await expired.read()).toMatchObject({ state: 'expired' });
+  expect(await ui.read()).toMatchObject({ state: 'expired', result: null });
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+  await ui.signIn();
+  const denied = await ui.stage('reject');
+  const { apply } = await ui.confirm(denied);
+  expect((await ui.request(denied.receiptUrl + '/apply', apply)).status).toBe(202);
+  expect(await ui.read()).toMatchObject({ state: 'rejected' });
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+  expect(await fx.delegation().getDelegation('mandate')).toMatchObject({ status: 'active', revision: 0 });
+  await fx.anotherWork();
+  await ui.prepare();
+  expect(await ui.read()).toMatchObject({ state: 'awaiting_approval' });
+  await fx.addCoveredMandate();
+  await fx.anotherWork('covered');
+  await ui.prepare();
+  expect(await ui.read()).toMatchObject({ state: 'delivered', result: null, review: null });
+  expect(await ui.read(rejectedWork)).toMatchObject({ state: 'rejected' });
+  expect(fx.github.calls('createPullRequest')).toBe(1);
+});
+
+test('T08 requires a new exact approval after the proposed base and head change', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  await ui.prepare();
+  const before = (await ui.read()).review!;
+  const staged = await ui.stage('once');
+  const { apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  fx.github.advanceBase();
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+  const after = await ui.read();
+  expect(after).toMatchObject({ state: 'awaiting_approval', review: { base_revision: NEW_BASE } });
+  expect(after.review!.preview_hash).not.toBe(before.preview_hash);
+  const refreshed = await ui.stage('once');
+  const second = await ui.confirm(refreshed);
+  expect((await ui.request(refreshed.receiptUrl + '/apply', second.apply)).status).toBe(202);
+  await ui.worker.pollOnce();
+  expect(fx.deliveredCount()).toBe(1);
+  expect(fx.github.calls('createPullRequest')).toBe(1);
+});
+
+test('T08 replaces an unsent rebuild preview when the base advances again during approval', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  const approve = async (staged: Awaited<ReturnType<typeof ui.stage>>) => {
+    const { apply } = await ui.confirm(staged);
+    expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  };
+  await ui.prepare();
+  await approve(await ui.stage('once'));
+  fx.github.advanceBase();
+  await ui.worker.pollOnce();
+  const before = await ui.read();
+  expect(before).toMatchObject({ state: 'awaiting_approval', review: { base_revision: NEW_BASE } });
+  const old = await ui.stage('once');
+  fx.github.advanceBaseAgain();
+  await approve(old);
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+  const fresh = await ui.read();
+  expect(fresh).toMatchObject({ state: 'awaiting_approval', review: { base_revision: LATER_BASE } });
+  expect(fresh.review!.preview_hash).not.toBe(before.review!.preview_hash);
+  await approve(await ui.stage('once'));
+  await ui.worker.pollOnce();
+  expect(fx.github.calls('createPullRequest')).toBe(1);
+  expect(fx.deliveredCount()).toBe(1);
+});
+
+test('T08 reports capability withdrawal without offering owner approval', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  await ui.prepare();
+  await fx.delegation().setCapability({ profile_id: 'profile', level: 'L0', actions: ['judge'],
+    report_id: 'report', report_version: 2, config_version: 1 });
+  expect(await ui.read()).toMatchObject({ state: 'blocked', reason: 'capability_insufficient', review: null });
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+});
+
+test('T08 parks an applied one-time approval when its authorization expires before dispatch', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  await ui.prepare();
+  const staged = await ui.stage('once');
+  const { receiptId, apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+  ui.advance(12 * 60 * 60_000);
+  await ui.signIn();
+  await ui.worker.pollOnce();
+  expect(await ui.read()).toMatchObject({ state: 'expired', review: null, result: { control_receipt_id: receiptId, consumed_at: null } });
+  expect(fx.github.writes()).toEqual([]);
+});
+
+test('T08 does not reuse a one-time approval when the configured branch or sealed content changes', async () => {
+  const fx = await scene('delivery', 'github:999', 'target');
+  const ui = await scopeWorkbench(fx);
+  await ui.prepare();
+  const { review } = await ui.read();
+  const staged = await ui.stage('once');
+  const { receiptId, apply } = await ui.confirm(staged);
+  expect((await ui.request(staged.receiptUrl + '/apply', apply)).status).toBe(202);
+
+  const retargeted = await scopeWorkbench(fx, { ...TARGET, baseRef: 'next' });
+  expect(await retargeted.read()).toMatchObject({ state: 'stale', review: null });
+  await retargeted.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+
+  writeFileSync(fx.blobs.pathFor(review!.content_hash), 'different plan');
+  expect((await ui.request(ui.workPath() + '?generation=1')).status).toBe(503);
+  await ui.worker.pollOnce();
+  expect(fx.github.writes()).toEqual([]);
+  expect(await staged.read()).toMatchObject({ result: { control_receipt_id: receiptId, consumed_at: null } });
 });
 
 test('another service caller in the same domain cannot claim or block the original caller’s queued send', async () => {

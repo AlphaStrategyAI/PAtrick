@@ -26,6 +26,7 @@ import { mountConsultationRoutes } from './routes/consultations.js';
 import { mountConversationRoutes } from './routes/conversations.js';
 import { mountFeishuRoutes } from './routes/feishu.js';
 import { mountDelegationRoutes } from './routes/delegations.js';
+import { mountWorkScopeApprovalRoutes } from './routes/work-scope.js';
 import { mountEditRoutes } from './routes/edits.js';
 import { mountKnowledgeRoutes } from './routes/knowledge.js';
 import { mountStandardRoutes } from './routes/standards.js';
@@ -333,11 +334,13 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       });
     }
 
+    let prDelivery: ReturnType<typeof createPrDeliveryService> | undefined;
     if (options.prDeliveryWorker && options.databasePath) {
       const { db } = context();
       const worker = createPrDeliveryService(db, now, {
         ...options.prDeliveryWorker, blobs: createBlobStore(join(dirname(options.databasePath), 'blobs')),
       });
+      prDelivery = worker;
       workers.push(worker);
       starters.push(() => { worker.start(); });
     }
@@ -441,6 +444,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountEditRoutes(app, resources);
     mountStandardRoutes(app, resources);
     mountDelegationRoutes(app, resources);
+    mountWorkScopeApprovalRoutes(app, (accountId, domain) => prDelivery?.scopeRepository(accountId, domain) ?? null);
     if (options.workStopSupervisor) {
       const db = context().db;
       const config = options.workStopSupervisor;

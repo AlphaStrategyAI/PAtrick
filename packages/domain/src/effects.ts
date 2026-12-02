@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { canonicalPayload } from '@patrick/contracts';
+import { canonicalPayload, type workScopeReviewSchema, type workScopeViewSchema } from '@patrick/contracts';
 import { assertRecoveryWriteAllowed, appendDomainEvent, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
-import { dispatchAllowed, type AdmissionPrincipal, type ExecutionGrant, type RunGrant } from './delegation.js';
+import { dispatchAllowed, projectEffectScope, workCapabilityAllows, type AdmissionPrincipal, type ExecutionGrant, type RunGrant } from './delegation.js';
 import { createStandardsApi, type CaseOutcome } from './standards.js';
 export type { CaseOutcome } from './standards.js';
 import { deliveryEvidenceCurrent } from './work-continuation.js';
+import { publishedWorkScope, workScopeDecision, type ScopeProposal } from './work-scope.js';
 
 export type FrozenPrTarget = {
   repoId: string;
@@ -49,7 +50,10 @@ export type ApprovedPatch = { path: string; before: string | null; after: string
 export type BuildVerifier = (target: ApprovedPrTarget, context: BuildContext, candidate: BuildCandidate) => Promise<{ artifact: BuiltArtifact; patch: ApprovedPatch }>;
 type BuildRow = { build_id: string; grant_id: string; attempt_id: string; source_revision_id: string; source_config_revision: number;
   source_hash: string; basis_hash: string; repo_id: string; base_ref: string; artifact: string; patch: string };
-type BuildBasis = { root_id: string; revision_id: string; content_hash: string; config_revision: number; basis_hash: string; evidence_watermark: number; attempt_id: string; created_at: string };
+type BuildBasis = { root_id: string; source_id: string; source_target: string; revision_id: string; content_hash: string;
+  config_revision: number; basis_hash: string; evidence_watermark: number; attempt_id: string; created_at: string };
+type DeliveryGrant = { attempt_id: string; mandate_id: string; permission_revision: number; scope_hash: string;
+  work_revision: number; covered: number; expires_at: string; mandate_expires_at: string };
 type EffectStatus = 'pending' | 'blocked' | 'uncertain' | 'conflict' | 'verified';
 export type EffectReceipt = {
   intentId: string;
@@ -84,6 +88,14 @@ type ReceiptRow = {
 type DispatchPhase = 'build_blob' | 'build_tree' | 'build_commit' | 'create_ref' | 'create_pr' | 'rebuild_tree' | 'rebuild_commit' | 'update_ref';
 type RebuildRow = { rebuild_id: number; remote_number: number | null; parent_head_sha: string | null; observed_base_sha: string;
   base_tree_sha: string; replacement_tree_sha: string; replacement_head_sha: string; payload: string; applied_at: string | null };
+type ScopeView = ReturnType<typeof workScopeViewSchema.parse>;
+type ScopeBinding = {
+  intentId: string;
+  projectHash: string;
+  projectScope: NonNullable<ReturnType<typeof projectEffectScope>>['scope'];
+  review: Omit<ReturnType<typeof workScopeReviewSchema.parse>, 'content'>;
+};
+type ScopeInspection = { state: ScopeView['state']; reason: ScopeView['reason']; binding?: ScopeBinding; proposal?: ScopeProposal };
 export type GitTreeWrite = { base_tree: string; tree: Array<{ path: string; type: string; mode: string; sha: string }> };
 export type GitCommitWrite = { message: string; tree: string; parents: string[];
   author: { name: string; email: string; date: string }; committer: { name: string; email: string; date: string } };
@@ -130,30 +142,51 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
     return { intentId: intent.intent_id, effectKey: intent.effect_key, status: row.status, reason: row.reason, remoteNumber: row.remote_number, proof };
   }
 
-  function mayDispatch(workId: string, generation: number, grantId: string, stamp: string): boolean {
-    const grant = db.prepare(`SELECT g.attempt_id, m.resources_json FROM execution_grants g
+  function deliveryGrant(workId: string, generation: number, grantId: string): DeliveryGrant | undefined {
+    return db.prepare(`SELECT g.attempt_id,g.mandate_id,g.permission_revision,g.scope_hash,g.expires_at,
+      m.expires_at AS mandate_expires_at,w.revision AS work_revision,
+      (g.delivery_plan_only = 0
+        AND EXISTS (SELECT 1 FROM json_each(m.effects_json) WHERE value = @action)
+        AND EXISTS (SELECT 1 FROM json_each(m.actions_json) WHERE value = @action)
+        AND EXISTS (SELECT 1 FROM json_each(m.resources_json) WHERE value = @resource)) AS covered
+      FROM execution_grants g
       JOIN work_generations w ON w.work_id = g.work_id AND w.generation = g.generation
       JOIN mandates m ON m.mandate_id = g.mandate_id AND m.mandate_id = w.mandate_id
-      WHERE g.grant_id = ? AND g.subject_kind = 'work' AND g.account_id = ? AND g.data_domain = ? AND g.caller_id = ?
-        AND g.work_id = ? AND g.generation = ? AND g.phase = 'delivery' AND g.next_action = @action
+      WHERE g.grant_id = @grantId AND g.subject_kind = 'work' AND g.account_id = @account AND g.data_domain = @domain AND g.caller_id = @caller
+        AND g.work_id = @workId AND g.generation = @generation AND g.phase = 'delivery' AND g.next_action = @action
         AND g.permission_revision = m.revision AND g.attempt_id = w.current_attempt_id AND w.attempt_closed = 0
         AND w.account_id = g.account_id AND w.data_domain = g.data_domain AND w.next_action = @action AND w.evidence_ready = 1
+        AND w.generation = (SELECT MAX(generation) FROM work_generations WHERE work_id=w.work_id AND account_id=w.account_id AND data_domain=w.data_domain)
         AND EXISTS (SELECT 1 FROM json_each(g.allowed_effects_json) WHERE value = @action)
-        AND EXISTS (SELECT 1 FROM json_each(m.effects_json) WHERE value = @action)
         AND EXISTS (SELECT 1 FROM json_each(g.allowed_domains_json) WHERE value = g.data_domain)
-        AND EXISTS (SELECT 1 FROM json_each(m.domains_json) WHERE value = g.data_domain)`).get(
-      { action }, grantId, principal.account_id, domain, principal.caller_id, workId, generation,
-    ) as { attempt_id: string; resources_json: string } | undefined;
+        AND EXISTS (SELECT 1 FROM json_each(m.domains_json) WHERE value = g.data_domain)`).get({
+      action, resource, grantId, account: principal.account_id, domain, caller: principal.caller_id, workId, generation,
+    }) as DeliveryGrant | undefined;
+  }
+
+  function deliveryDeadline(grant: DeliveryGrant): number {
+    return Math.min(Date.parse(grant.expires_at), Date.parse(grant.mandate_expires_at));
+  }
+
+  function mayBuildOrDispatch(workId: string, generation: number, grantId: string, grant: DeliveryGrant, stamp: string): boolean {
+    if (!(deliveryDeadline(grant) > Date.parse(stamp)) || !hasCurrentIdentity()) return false;
     const permission = db.prepare(`SELECT 1 FROM caller_scopes
       WHERE account_id = ? AND caller_id = ? AND data_domain = ? AND permission = ? AND revoked_at IS NULL`)
       .get(principal.account_id, principal.caller_id, domain, action);
-    return !!grant && !!permission && hasCurrentIdentity() && (JSON.parse(grant.resources_json) as string[]).includes(resource)
+    return !!permission
       && dispatchAllowed(db, principal, stamp, { grantId, attemptId: grant.attempt_id, businessId: `work:${workId}` })
       && deliveryEvidenceCurrent(db, principal, domain, workId, generation, grant.attempt_id, stamp);
   }
 
+  function buildGrant(workId: string, generation: number, grantId: string, stamp: string) {
+    const grant = deliveryGrant(workId, generation, grantId);
+    if (grant && mayBuildOrDispatch(workId, generation, grantId, grant, stamp)
+      && (grant.covered || projectEffectScope(db, principal, domain, grant.mandate_id, action, resource))) return grant;
+  }
+
   function currentBuildBasis(workId: string, generation: number): BuildBasis | undefined {
-    return db.prepare(`SELECT w.root_id, sr.revision_id, sr.content_hash, s.config_revision, b.basis_hash, b.evidence_watermark, w.current_attempt_id AS attempt_id, w.created_at
+    return db.prepare(`SELECT w.root_id,s.source_id,s.normalized_target AS source_target,sr.revision_id,sr.content_hash,
+      s.config_revision,b.basis_hash,b.evidence_watermark,w.current_attempt_id AS attempt_id,w.created_at
       FROM work_generations w JOIN judgment_bases b ON b.work_id = w.work_id AND b.generation = w.generation
       JOIN domain_events e ON e.event_id = w.root_id AND e.account_id = w.account_id AND e.data_domain = w.data_domain
       JOIN outbox o ON o.event_id = e.event_id AND o.destination = 'source-work'
@@ -192,6 +225,56 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       && build.repo_id === target.repoId && build.base_ref === target.baseRef;
   }
 
+  function inspectScope(intent: IntentRow, stamp: string): ScopeInspection {
+    const { work_id: workId, generation, authorization_ref: grantId } = intent;
+    if (!workCapabilityAllows(db, principal.account_id, domain, action)) return { state: 'blocked', reason: 'capability_insufficient' };
+    const build = requireBuild(intent);
+    const basis = currentBuildBasis(workId, generation);
+    if (!basis || !buildCurrent(workId, generation, grantId, build) || intent.authorization_epoch !== principal.auth_epoch) {
+      return { state: 'stale', reason: null };
+    }
+    const grant = deliveryGrant(workId, generation, grantId);
+    const blocked = { state: 'blocked', reason: 'dispatch_denied' } as const;
+    if (!grant) return blocked;
+    const deadline = deliveryDeadline(grant);
+    if (!Number.isFinite(deadline)) return blocked;
+    const mayDispatch = mayBuildOrDispatch(workId, generation, grantId, grant, stamp);
+    if (grant.covered) return mayDispatch ? { state: 'authorized', reason: null } : blocked;
+
+    const project = projectEffectScope(db, principal, domain, grant.mandate_id, action, resource);
+    const patch = JSON.parse(build.patch) as ApprovedPatch;
+    if (!project || !patch.material) return { state: 'blocked', reason: 'scope_unavailable' };
+    const projectHash = hash(canonicalPayload({ account: intent.account_id, domain, caller: principal.caller_id, action, target,
+      source: [basis.source_id, basis.config_revision, basis.source_target], scope: project.scope, configuration: project.configVersion }));
+    const replacement = loadRebuild(intent.intent_id);
+    const review: Omit<ScopeBinding['review'], 'preview_hash'> = {
+      work_id: workId, generation, work_revision: grant.work_revision, action, project_id: resource, data_domain: domain,
+      source_target: basis.source_target, source_revision: basis.revision_id,
+      target: { owner: target.owner, repo: target.repo, repo_id: target.repoId, base_ref: target.baseRef, branch: intent.branch },
+      base_revision: replacement?.observed_base_sha ?? intent.expected_remote_version,
+      head_revision: replacement?.replacement_head_sha ?? intent.head_sha,
+      tree_revision: replacement?.replacement_tree_sha ?? intent.tree_sha,
+      path: patch.path, before: patch.before, after: patch.after, content_hash: patch.material.contentHash,
+      title: intent.title, body: intent.body,
+      authorization_expires_at: new Date(deadline).toISOString(),
+      additional_budget_micros: 0 as const,
+    };
+    const previewHash = hash(canonicalPayload({ review, project: projectHash, intent: intent.intent_id, epoch: intent.authorization_epoch,
+      build: build.build_id, patch: build.patch, artifact: build.artifact, payload: intent.payload_hash,
+      source_hash: basis.content_hash, basis: basis.basis_hash, evidence_watermark: basis.evidence_watermark,
+      grant: grantId, mandate: [grant.mandate_id, grant.scope_hash, grant.permission_revision],
+      replacement: replacement ? [replacement.rebuild_id, replacement.parent_head_sha, replacement.remote_number, replacement.payload] : null }));
+    const approval = workScopeDecision(db, {
+      accountId: principal.account_id, domain, intentId: intent.intent_id, previewHash, projectHash, resource,
+      typeId: project.scope.type_id, configVersion: project.configVersion, action, now: stamp,
+    });
+    if (!mayDispatch) {
+      return deadline <= Date.parse(stamp) && approval.state === 'expired' ? { ...approval, reason: null } : blocked;
+    }
+    return { ...approval, reason: null, binding: { intentId: intent.intent_id, projectHash,
+      projectScope: project.scope, review: { ...review, preview_hash: previewHash } } };
+  }
+
   function originalCase(basis: BuildBasis, stamp: string) {
     const caseId = 'work-case:' + hash(canonicalPayload([principal.account_id, domain, basis.root_id]));
     const datasetId = 'work-feedback:' + hash(canonicalPayload([principal.account_id, domain]));
@@ -222,6 +305,12 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       ORDER BY rebuild_id DESC LIMIT 1`).get(intentId) as RebuildRow | undefined;
   }
 
+  function canRefreshRebuild(intentId: string, previous: RebuildRow, head: string | null, base: string): boolean {
+    return previous.applied_at === null && previous.remote_number === null && previous.parent_head_sha === head
+      && previous.observed_base_sha !== base
+      && !db.prepare('SELECT 1 FROM effect_dispatches WHERE intent_id=? AND operation_key=?').get(intentId, String(previous.rebuild_id));
+  }
+
   function resolvedIntent(row: IntentRow): PrIntent {
     const intent = toIntent(row, requireBuild(row).patch);
     const active = loadRebuild(row.intent_id, true);
@@ -238,7 +327,7 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       const { workId, generation, grant } = input;
       const supplied = { ...input.artifact };
       assertArtifact(supplied);
-      if (!verifyBuild || grant.subject_kind !== 'work' || !mayDispatch(workId, generation, grant.grant_id, stamped())) throw new Error('DENIED');
+      if (!verifyBuild || grant.subject_kind !== 'work' || !buildGrant(workId, generation, grant.grant_id, stamped())) throw new Error('DENIED');
       const basis = currentBuildBasis(workId, generation);
       if (!basis || !basis.attempt_id || basis.attempt_id !== grant.attempt_id) throw new Error('SOURCE_NOT_CURRENT');
       const { artifact, patch } = await verifyBuild({ ...target }, {
@@ -250,7 +339,8 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
           source_revision_id: basis.revision_id, source_config_revision: basis.config_revision, source_hash: basis.content_hash,
           basis_hash: basis.basis_hash, repo_id: target.repoId, base_ref: target.baseRef,
           artifact: canonicalPayload(artifact), patch: canonicalPayload(patch) };
-        if (!mayDispatch(workId, generation, grant.grant_id, stamp) || !buildCurrent(workId, generation, grant.grant_id, candidate)) throw new Error('DENIED');
+        const current = buildGrant(workId, generation, grant.grant_id, stamp);
+        if (!current || (!current.covered && !patch.material) || !buildCurrent(workId, generation, grant.grant_id, candidate)) throw new Error('DENIED');
         assertWorkRecovery(workId, generation);
         const buildId = 'build:' + hash(canonicalPayload([workId, generation, candidate]));
         const prior = loadBuild(workId, generation);
@@ -272,7 +362,7 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       const { workId, generation } = input;
       return transaction(() => {
         const stamp = stamped();
-        if (!mayDispatch(workId, generation, grantId, stamp)) throw new Error('DENIED');
+        if (!buildGrant(workId, generation, grantId, stamp)) throw new Error('DENIED');
         const build = loadBuild(workId, generation);
         const basis = currentBuildBasis(workId, generation);
         if (!build || !basis || !buildCurrent(workId, generation, grantId, build)) throw new Error('BUILD_PROOF_REQUIRED');
@@ -315,6 +405,35 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       return readReceipt(requireIntent(intentId));
     },
 
+    workScope(workId: string, generation: number): ScopeInspection {
+      const intent = db.prepare('SELECT * FROM effect_intents WHERE work_id=? AND generation=? AND account_id=? AND data_domain=? AND action=?')
+        .get(workId, generation, principal.account_id, domain, action) as IntentRow | undefined;
+      if (!intent) {
+        const work = db.prepare(`SELECT next_action FROM work_generations WHERE work_id=? AND generation=? AND account_id=? AND data_domain=?`)
+          .get(workId, generation, principal.account_id, domain) as { next_action: string } | undefined;
+        if (work?.next_action === action && !workCapabilityAllows(db, principal.account_id, domain, action)) {
+          return { state: 'blocked', reason: 'capability_insufficient' };
+        }
+        return { state: 'none', reason: null };
+      }
+      if (!hasCurrentIdentity() || intent.repo_id !== target.repoId || intent.repo_owner !== target.owner
+        || intent.repo_name !== target.repo || intent.base_ref !== target.baseRef) return { state: 'stale', reason: null };
+      const receipt = readReceipt(intent);
+      if (receipt.status === 'verified') {
+        return { state: 'delivered', reason: null, proposal: publishedWorkScope(db, intent.intent_id) };
+      }
+      const scope = inspectScope(intent, stamped());
+      if (receipt.status === 'blocked' || receipt.status === 'conflict') {
+        return { state: scope.state === 'stale' ? 'stale' : 'blocked', reason: scope.reason ?? 'dispatch_denied' };
+      }
+      return scope;
+    },
+
+    awaitingScope(intentId: string): boolean {
+      const { state } = inspectScope(requireIntent(intentId), stamped());
+      return state === 'awaiting_approval' || state === 'rejected' || state === 'expired';
+    },
+
     ownsDispatch(intentId: string): boolean {
       return ownsDispatch(requireIntent(intentId));
     },
@@ -338,20 +457,21 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
         if ((expectedHead !== undefined && phase !== 'create_pr')
           || !ownsDispatch(intent) || (receipt.status !== 'pending' && receipt.status !== 'uncertain')) return false;
         const stamp = stamped();
-        if (intent.authorization_epoch !== principal.auth_epoch
-          || !mayDispatch(intent.work_id, intent.generation, intent.authorization_ref, stamp)
-          || !buildCurrent(intent.work_id, intent.generation, intent.authorization_ref, requireBuild(intent))) {
+        const scope = inspectScope(intent, stamp);
+        if (scope.state === 'blocked' || scope.state === 'stale') {
           const prior = db.prepare('SELECT 1 FROM effect_dispatches WHERE intent_id = ?').get(intentId);
           mark(intent, prior ? 'uncertain' : 'blocked', 'dispatch_denied');
           return false;
         }
+        if (scope.state !== 'authorized' && scope.state !== 'approved') return false;
         assertRecoveryWriteAllowed(db, requireIntent(intentId).data_domain);
         const plan = loadRebuild(intentId);
         const createPermit = db.prepare("SELECT 1 FROM effect_dispatches WHERE intent_id = ? AND phase = 'create_pr'").get(intentId);
         if (phase === 'build_blob' || phase === 'build_tree' || phase === 'build_commit') {
           const built = toIntent(intent, requireBuild(intent).patch);
           const expected = phase === 'build_blob' ? built.patch.after : phase === 'build_tree' ? built.artifact.treeSha : built.artifact.headSha;
-          if (!built.patch.material || createPermit || receipt.remoteNumber !== null || rebuildId !== undefined || expectedRemoteVersion !== expected) return false;
+          if (!built.patch.material || createPermit || receipt.remoteNumber !== null || rebuildId !== undefined || expectedRemoteVersion !== expected
+            || (scope.proposal?.decision === 'once' && plan && phase !== 'build_blob')) return false;
         } else if (phase === 'create_ref' || phase === 'create_pr') {
           const active = resolvedIntent(intent);
           const expected = phase === 'create_ref' ? active.frozen.headSha : active.artifact.baseSha;
@@ -365,11 +485,16 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
           if (phase === 'update_ref' && (plan.parent_head_sha !== expectedRemoteVersion || !plan.replacement_head_sha)) return false;
         }
         const claim = db.prepare(`INSERT INTO effect_dispatches
-          (intent_id, phase, expected_remote_version, authorization_ref, created_at, operation_key, expected_head_sha)
-          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(intent_id, phase, operation_key) DO NOTHING`).run(
+          (intent_id, phase, expected_remote_version, authorization_ref, created_at, operation_key, expected_head_sha, control_receipt_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(intent_id, phase, operation_key) DO NOTHING RETURNING dispatch_seq`).get(
           intentId, phase, expectedRemoteVersion, intent.authorization_ref, stamp, String(rebuildId ?? 'initial'), expectedHead ?? null,
-        );
-        if (claim.changes !== 1) return false;
+          scope.proposal?.control_receipt_id ?? null,
+        ) as { dispatch_seq: number } | undefined;
+        if (!claim) return false;
+        if (scope.proposal?.decision === 'once' && !scope.proposal.consumed_at) {
+          db.prepare(`UPDATE work_scope_proposals SET consumed_dispatch_seq=?,consumed_at=? WHERE proposal_id=? AND consumed_at IS NULL`)
+            .run(claim.dispatch_seq, stamp, scope.proposal.proposal_id);
+        }
         mark(intent, 'uncertain', phase, null, stamp);
         return true;
       });
@@ -403,6 +528,12 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       return loadRebuild(intentId);
     },
 
+    canRefreshPendingRebuild(intentId: string, rebuildId: number, head: string | null, base: string): boolean {
+      requireIntent(intentId);
+      const current = loadRebuild(intentId);
+      return current?.rebuild_id === rebuildId && canRefreshRebuild(intentId, current, head, base);
+    },
+
     prepareRebuild(intentId: string, input: { number: number | null; headSha: string | null; baseSha: string; baseTree: string;
       expectedTree: string; expectedHead: string; payload: RebuildPayload }): RebuildRow {
       return transaction(() => {
@@ -416,10 +547,11 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
         const encoded = canonicalPayload(input.payload);
         const previous = loadRebuild(intentId);
         if (previous && (!previous.applied_at || previous.remote_number !== null)) {
-          if (previous.remote_number !== input.number || previous.parent_head_sha !== input.headSha
-            || previous.observed_base_sha !== input.baseSha || previous.base_tree_sha !== input.baseTree || previous.replacement_tree_sha !== input.expectedTree
-            || previous.replacement_head_sha !== input.expectedHead || previous.payload !== encoded) throw new Error('CONFLICT');
-          return previous;
+          if (previous.remote_number === input.number && previous.parent_head_sha === input.headSha
+            && previous.observed_base_sha === input.baseSha && previous.base_tree_sha === input.baseTree
+            && previous.replacement_tree_sha === input.expectedTree && previous.replacement_head_sha === input.expectedHead
+            && previous.payload === encoded) return previous;
+          if (input.number !== null || !canRefreshRebuild(intentId, previous, input.headSha, input.baseSha)) throw new Error('CONFLICT');
         }
         const stamp = stamped();
         assertRecoveryWriteAllowed(db, requireIntent(intentId).data_domain);
@@ -437,7 +569,9 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
         const intent = requireIntent(intentId);
         assertRecoveryWriteAllowed(db, intent.data_domain);
         const result = db.prepare(`UPDATE effect_pr_rebuilds SET applied_at = ? WHERE rebuild_id = ? AND intent_id = ? AND applied_at IS NULL
-          AND replacement_head_sha = ? AND replacement_tree_sha = ? AND observed_base_sha = ?`).run(stamp, rebuildId, intentId, head, tree, base);
+          AND replacement_head_sha = ? AND replacement_tree_sha = ? AND observed_base_sha = ?
+          AND rebuild_id = (SELECT MAX(current.rebuild_id) FROM effect_pr_rebuilds current
+            WHERE current.intent_id = effect_pr_rebuilds.intent_id)`).run(stamp, rebuildId, intentId, head, tree, base);
         if (result.changes !== 1) throw new Error('CONFLICT');
       });
     },
@@ -459,10 +593,10 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
         const stamp = stamped();
         const sent = db.prepare("SELECT 1 FROM effect_dispatches WHERE intent_id = ? AND phase = 'create_pr'").get(intentId);
         if (!sent && !ownsDispatch(intent)) return existing;
-        if (!sent && (intent.authorization_epoch !== principal.auth_epoch
-          || !mayDispatch(intent.work_id, intent.generation, intent.authorization_ref, stamp)
-          || !buildCurrent(intent.work_id, intent.generation, intent.authorization_ref, requireBuild(intent)))) {
-          return mark(intent, 'blocked', 'dispatch_denied');
+        if (!sent) {
+          const { state } = inspectScope(intent, stamp);
+          if (state === 'blocked' || state === 'stale') return mark(intent, 'blocked', 'dispatch_denied');
+          if (state !== 'approved' && state !== 'authorized') return existing;
         }
         assertRecoveryWriteAllowed(db, requireIntent(intentId).data_domain);
         db.prepare(`UPDATE effect_receipts SET status = 'verified', reason = NULL, remote_number = ?, verified_base_sha = ?,
@@ -489,19 +623,30 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
     buildCandidatesAfter(cursor: string, limit: number): ExecutionGrant[] {
       const stamp = stamped();
       const rows = db.prepare(`SELECT g.grant_id, g.work_id, g.generation, g.attempt_id, g.mandate_id, g.basis_hash,
-          g.collection_id, g.expires_at
+          g.collection_id, g.expires_at, g.allowed_effects_json, g.delivery_plan_only
         FROM execution_grants g JOIN work_generations w ON w.work_id = g.work_id AND w.generation = g.generation
         JOIN mandates m ON m.mandate_id = g.mandate_id AND m.mandate_id = w.mandate_id
-        WHERE g.grant_id > ? AND g.account_id = ? AND g.data_domain = ? AND g.caller_id = ?
-          AND g.subject_kind = 'work' AND g.phase = 'delivery' AND g.next_action = 'publish_pr'
-          AND g.revoked_at IS NULL AND g.expires_at > ? AND g.attempt_id = w.current_attempt_id
-          AND w.account_id = g.account_id AND w.data_domain = g.data_domain AND w.next_action = 'publish_pr'
+        WHERE g.grant_id > @cursor AND g.account_id = @account AND g.data_domain = @domain AND g.caller_id = @caller
+          AND g.subject_kind = 'work' AND g.phase = 'delivery' AND g.next_action = @action
+          AND g.revoked_at IS NULL AND julianday(g.expires_at) > julianday(@stamp) AND g.attempt_id = w.current_attempt_id
+          AND w.account_id = g.account_id AND w.data_domain = g.data_domain AND w.next_action = @action
           AND w.attempt_closed = 0 AND w.evidence_ready = 1 AND w.control_state = 'running'
-          AND EXISTS (SELECT 1 FROM json_each(m.resources_json) WHERE value = ?)
+          AND EXISTS (SELECT 1 FROM json_each(g.allowed_effects_json) WHERE value = @action)
+          AND (EXISTS (SELECT 1 FROM json_each(m.resources_json) WHERE value = @resource) OR EXISTS (
+            SELECT 1 FROM mandate_types t WHERE t.type_id=m.type_id AND t.account_id=g.account_id AND t.data_domain=g.data_domain
+              AND t.config_version=m.config_version AND t.risk=m.risk
+              AND EXISTS (SELECT 1 FROM json_each(t.resources_json) WHERE value = @resource)
+              AND EXISTS (SELECT 1 FROM json_each(t.actions_json) WHERE value = @action)
+              AND EXISTS (SELECT 1 FROM json_each(t.effects_json) WHERE value = @action)
+              AND EXISTS (SELECT 1 FROM json_each(t.domains_json) WHERE value = @domain)))
           AND NOT EXISTS (SELECT 1 FROM effect_intents i WHERE i.work_id = w.work_id AND i.generation = w.generation)
-        ORDER BY g.grant_id LIMIT ?`).all(cursor, principal.account_id, domain, principal.caller_id, stamp, resource, limit) as
-        Array<Omit<ExecutionGrant, 'subject_kind' | 'phase' | 'next_action' | 'allowed_effects'>>;
-      return rows.map((row) => ({ ...row, subject_kind: 'work', phase: 'delivery', next_action: 'publish_pr', allowed_effects: ['publish_pr'] }));
+        ORDER BY g.grant_id LIMIT @limit`).all({ cursor, account: principal.account_id, domain, caller: principal.caller_id, stamp, limit, resource, action }) as
+        Array<Omit<ExecutionGrant, 'subject_kind' | 'phase' | 'next_action' | 'allowed_effects' | 'delivery_plan_only'>
+          & { allowed_effects_json: string; delivery_plan_only: number }>;
+      return rows.map(({ allowed_effects_json, delivery_plan_only, ...row }) => ({
+        ...row, subject_kind: 'work', phase: 'delivery', next_action: action, allowed_effects: JSON.parse(allowed_effects_json) as string[],
+        ...(delivery_plan_only === 1 ? { delivery_plan_only: true } : {}),
+      }));
     },
 
     pendingAfter(cursor: string, limit: number) {

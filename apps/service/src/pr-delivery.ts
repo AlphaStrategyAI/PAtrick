@@ -111,7 +111,7 @@ export function createPrDeliveryService(db: SqliteDatabase, now: () => Date, opt
     for (const item of repository.pendingAfter(cursor, batchSize)) {
       if (stopped()) return;
       try {
-        if (allowWrites) await publisher.publishPr(item.intent_id);
+        if (allowWrites && !repository.awaitingScope(item.intent_id)) await publisher.publishPr(item.intent_id);
         else await publisher.reconcilePr(item.intent_id);
       } catch (error) {
         report(error);
@@ -144,6 +144,12 @@ export function createPrDeliveryService(db: SqliteDatabase, now: () => Date, opt
   }
 
   return {
+    scopeRepository(account: string, requestedDomain: string) {
+      if (!allowWrites || stopped() || account !== accountId || requestedDomain !== domain) return null;
+      const repository = scopedRepository();
+      return repository ? { repository, readBlob: (hash: string) => options.blobs.readBlob(hash) } : null;
+    },
+
     // Private composition port for the supervisor; no model or HTTP route can stage a PR.
     async stageCompletedBuild(grant: ExecutionGrant, artifact: Pick<BuildCandidate, 'baseSha' | 'title' | 'body'>) {
       const repository = stopped() ? null : scopedRepository();

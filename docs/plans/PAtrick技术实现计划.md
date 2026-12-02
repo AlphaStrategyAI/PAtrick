@@ -1135,7 +1135,7 @@ RETURNING standard_id, active_version, revision;
 
 **交接** `authorizeAction(request: ActionRequest): Promise<ExecutionGrant>` 按 §3.3 校验，并在旧执行树停止且效果已对账后原子换 attempt。`reserveCall(input: CallReservation): Promise<BudgetReceipt>` 返回调用对应的唯一预留。`claimPaidDispatch(reservationId: string, grantId: string, attemptId: string, routeId: string): Promise<'acquired' | 'already_dispatched' | 'denied'>` 单次领取发送许可。`settleCall(reservationId: string, usage: Usage | null): Promise<BudgetReceipt>` 以唯一用量证明记账，缺证据保持 uncertain。
 
-- [ ] 接入工作台的一次许可及限期项目委托。测试同一动作重试只消耗一次许可、已授权工作不重复询问、拒绝或超时只阻住依赖步骤，以及资料域、目标、版本或待提交内容变化后旧的一次许可失效。能力不足时返回受阻原因。
+- [x] 为 PR 交付接入工作台的一次许可及限期项目委托。一次许可绑定来源、资料域、仓库、分支和待提交版本。同一动作重试复用原回执，已有授权直接按范围核验。拒绝或超时只阻住依赖步骤，能力不足时显示受阻原因。回归覆盖取凭据期间撤回、过期、基线前进，及通行密钥重新认证后旧回执失效。[审批与发布回归](../../tests/integration/T12.test.ts) · [工作台认证回归](../../tests/integration/T08-ui.test.tsx)
 
 `authorizeConsultation(requestId: string, attemptId: string): Promise<ConsultationGrant>` 读取持久咨询的身份、结果版本、范围、时限及获准额度。`authorizeMaintenance(ownerId: string, jobId: string, attemptId: string): Promise<MaintenanceGrant>` 只覆盖标准评测和界面翻译，绑定所有者、独立预算、取消和结果落盘，`allowed_effects=[]`。`RunGrant = ExecutionGrant | ConsultationGrant | MaintenanceGrant` 以 `subject_kind: 'work' | 'consultation' | 'maintenance'` 区分。签首个工作 grant 前调用 `freezeJudgmentBasis`，grant 持 `next_action`、`allowed_effects` 和冻结依据 hash。补证 grant 仅放指定采集，交付 grant 须核对 `evidence_ready`。咨询 grant 绑定 `request_id`、`result_version`、调用者、获准域和只读工具，`allowed_effects=[]`，父工作待答只阻父工作。取消、权限变化或期限到达均停止咨询后续发送。
 

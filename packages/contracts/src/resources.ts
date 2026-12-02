@@ -20,6 +20,7 @@ export const HTTP_ERROR_STATUS = {
   CONFLICT: 409,
   VALIDATION_STALE: 409,
   UNPROCESSABLE: 422,
+  RECENT_AUTHENTICATION_REQUIRED: 428,
   RATE_LIMITED: 429,
   UNAVAILABLE: 503,
 } as const;
@@ -355,6 +356,42 @@ const workControlPayload = z.strictObject({
   generation: z.number().int().nonnegative(),
 });
 
+const workScopeDecisionSchema = z.enum(['once', 'project', 'reject']);
+const workScopeHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+const workScopeTimeSchema = z.iso.datetime({ offset: true });
+const workScopeStageBinding = {
+  generation: z.number().int().nonnegative(), preview_hash: workScopeHashSchema, challenge_id: z.string().min(1),
+};
+export const workScopeStageRequest = commandEnvelope(z.discriminatedUnion('decision', [
+  z.strictObject({ ...workScopeStageBinding, decision: z.literal('once') }),
+  z.strictObject({ ...workScopeStageBinding, decision: z.literal('project'), expires_at: workScopeTimeSchema }),
+  z.strictObject({ ...workScopeStageBinding, decision: z.literal('reject') }),
+]));
+export const workScopeApplyRequest = commandEnvelope(z.strictObject({ control_receipt_id: z.string().min(1) }));
+const workScopeResultSchema = z.strictObject({
+  decision: workScopeDecisionSchema, control_receipt_id: z.string().min(1), mandate_id: z.string().nullable(),
+  applied_at: workScopeTimeSchema, consumed_at: workScopeTimeSchema.nullable(), authorization_expires_at: workScopeTimeSchema.nullable(),
+});
+export const workScopeReviewSchema = z.strictObject({
+  work_id: z.string(), generation: z.number().int().nonnegative(), work_revision: z.number().int().nonnegative(), preview_hash: workScopeHashSchema,
+  action: z.literal('publish_pr'), project_id: z.string(), data_domain: z.string(), source_target: z.string(), source_revision: z.string(),
+  target: z.strictObject({ owner: z.string(), repo: z.string(), repo_id: z.string(), base_ref: z.string(), branch: z.string() }),
+  base_revision: z.string(), head_revision: z.string(), tree_revision: z.string(), path: z.string(), before: z.string().nullable(),
+  after: z.string(), content_hash: workScopeHashSchema, title: z.string(), body: z.string(), content: z.string(),
+  authorization_expires_at: workScopeTimeSchema, additional_budget_micros: z.literal(0),
+});
+export const workScopeViewSchema = z.strictObject({
+  state: z.enum(['none', 'authorized', 'awaiting_approval', 'approved', 'rejected', 'expired', 'blocked', 'stale', 'delivered']),
+  reason: z.enum(['capability_insufficient', 'scope_unavailable', 'dispatch_denied']).nullable(),
+  review: workScopeReviewSchema.nullable(), result: workScopeResultSchema.nullable(),
+});
+export const workScopeProposalSchema = z.strictObject({
+  proposal_id: z.string(), proposal_hash: workScopeHashSchema, work_id: z.string(), generation: z.number().int().nonnegative(),
+  preview_hash: workScopeHashSchema, base_revision: z.number().int().nonnegative(), decision: workScopeDecisionSchema,
+  expires_at: workScopeTimeSchema, authorization_expires_at: workScopeTimeSchema.nullable(),
+  state: z.enum(['staged', 'expired', 'applied']), result: workScopeResultSchema.nullable(),
+});
+
 const answerPayload = z.strictObject({
   work_id: z.string().min(1),
   generation: z.number().int().nonnegative(),
@@ -539,6 +576,13 @@ export const routes: RouteDefinition[] = [
   read('getWorkControl', '/work/:id/controls', 'work.read', scopedIdSchema, workControlViewSchema),
   read('getWorkControlReceipt', '/work/:id/controls/:receiptId', 'work.control',
     scopedIdSchema.extend({ receiptId: z.string().min(1) }), workControlReceiptSchema),
+  read('getWorkScopeApproval', '/work/:id/scope-approval', 'owner',
+    scopedIdSchema.extend({ generation: z.number().int().nonnegative() }), workScopeViewSchema),
+  write('stageWorkScopeApproval', 'POST', '/work/:id/scope-approval', 'owner', workScopeStageRequest, commandAcceptedSchema,
+    [...writeErrors, 'RECENT_AUTHENTICATION_REQUIRED']),
+  read('getWorkScopeProposal', '/work-scope-proposals/:id', 'owner', scopedIdSchema, workScopeProposalSchema),
+  write('applyWorkScopeApproval', 'POST', '/work-scope-proposals/:id/apply', 'owner', workScopeApplyRequest, commandAcceptedSchema,
+    [...writeErrors, 'RECENT_AUTHENTICATION_REQUIRED']),
   command('controlWork', '/work/:id/controls', 'work.control', workControlPayload),
   read('getQuestion', '/questions/:id', 'questions.read', idSchema, z.unknown()),
   command('submitAnswer', '/questions/:id/answers', 'questions.answer', answerPayload),
