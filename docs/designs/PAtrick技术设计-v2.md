@@ -498,7 +498,7 @@ AI答案、摘要和卡片呈现按locale提供：原始业务内容、本人原
 | DSH / Harness | headless、Cordis、模型/工具/会话与公开插件口 | 核验专用 HOME/profile、PAtrick bundle 装载、请求前预算与严格 final |
 
 - Codex CLI 在 macOS 用 Seatbelt 约束模型发起的本机命令。支持权限配置的版本可定义沙箱命令的读写和网络范围。常规 `read-only` 模式仍允许读取文件，同账户可读的相邻资料可能被读取。验收须在锁定版本和后台启动配置上核对获准快照可读、相邻未授权样本被拒，以及 CLI 本体和 MCP 的实际访问边界。[C1] [C2]
-- Grok Build 终端 CLI 在 macOS 用 Seatbelt，沙箱默认关闭。后台适配器须显式启用并核验生效。`read-only` 和 `strict` 的子进程断网约束在 macOS 上不生效，模型 API 与网页工具也有各自的网络路径。宿主验收须分别验证每条已启用的路径能访问获准端点，并拒绝未授权目的地。[G1] [G2]
+- Grok Build 终端 CLI 在 macOS 用 Seatbelt，沙箱默认关闭。后台适配器在启动、续办和探针中均传入 `--sandbox strict`，并按实际后台身份核验生效。`read-only` 和 `strict` 的子进程断网约束在 macOS 上不生效，模型 API 与网页工具也有各自的网络路径。宿主验收须分别验证每条已启用的路径能访问获准端点，并拒绝未授权目的地。[G1] [G2]
 - DSH `0.2.2-rc.2` 的 `SandboxMode` 约束文件效果，网络与进程可见性超出该策略范围。其文件服务的变更围栏保留读取行为。PAtrick 按 §6.1 单独验证逐任务读边界和整棵进程树的网络边界。[H14] [H15]
 
 Codex、Grok 等已准入后端可在各自权限下通过 PAtrick 窄 MCP 直接使用 §5.2 的知识工具，无须额外安装 DSH。DSH 选用时才验证其专用 bundle。订阅 CLI 优先，按量 API 须有明确授权、金额上限与逐收费 attempt 门禁（§6.2、附录 A3）。

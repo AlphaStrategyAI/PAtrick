@@ -16,7 +16,7 @@ import {
 import { sameProcessToolCall } from '../../packages/executor/src/backends/capability.js';
 import { codexInvocation } from '../../packages/executor/src/backends/codex.js';
 import { HARNESS_TOOLS, LOCKED_DSH_VERSION, dshInvocation, writeDshOverlay } from '../../packages/executor/src/backends/dsh.js';
-import { grokInvocation, parseGrokTerminal } from '../../packages/executor/src/backends/grok.js';
+import { grokInvocation, grokProbeInvocation, parseGrokTerminal } from '../../packages/executor/src/backends/grok.js';
 import { bundleFingerprint, evidenceSha256 } from '../../packages/executor/src/hash.js';
 import { processTreeStopped, stopProcessTreeAndWait } from '../../packages/executor/src/process-tree.js';
 import { assessProbe } from '../../packages/executor/src/probe.js';
@@ -234,13 +234,17 @@ test('dsh starts from stdin in a dedicated home and the harness bundle is fixed'
     expect(codex.stdin).toBe(true);
     expect(codex.args).not.toContain('resume');
     expect(codexInvocation({ home: HOME, resumeSession: 'thread-fixture' }).args).toContain('resume');
-    const grok = grokInvocation({ home: HOME, resumeSession: null, promptFile: join(dir, 'task.txt') });
+    const promptFile = join(dir, 'task.txt');
+    const grok = grokInvocation({ home: HOME, resumeSession: null, promptFile });
     expect(grok.env.GROK_HOME).toBe(HOME);
     expect(grok.args).toContain('--output-format');
     expect(grok.args).toContain('json');
-    const resumed = grokInvocation({ home: HOME, resumeSession: 'grok-fixture', promptFile: join(dir, 'task.txt') });
+    const resumed = grokInvocation({ home: HOME, resumeSession: 'grok-fixture', promptFile });
     expect(resumed.args).toContain('--resume');
     expect(resumed.args).not.toContain('--session-id');
+    for (const invocation of [grok, resumed, grokProbeInvocation({ home: HOME, promptFile })]) {
+      expect(invocation.args.slice(0, 2)).toEqual(['--sandbox', 'strict']);
+    }
   });
   const bundle = bundleFingerprint(HARNESS);
   expect(bundle.present).toBe(true);

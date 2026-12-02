@@ -15,9 +15,10 @@ export type Invocation = {
 };
 
 const GROK_TOKENS = { input: 'input_tokens', output: 'output_tokens', cached: ['cache_read_input_tokens', 'cached_input_tokens'] } as const;
+const GROK_RESTRICTED_ARGS = ['--sandbox', 'strict', '--no-subagents'] as const;
 
 export function grokInvocation(input: { home: string; resumeSession: string | null; promptFile: string }): Invocation {
-  const args = ['--output-format', 'json', '--no-subagents'];
+  const args = [...GROK_RESTRICTED_ARGS, '--output-format', 'json'];
   if (input.resumeSession) args.push('--resume', input.resumeSession);
   else args.push('--prompt-file', input.promptFile);
   return { command: 'grok', args, env: { GROK_HOME: input.home }, stdin: false };
@@ -27,7 +28,7 @@ export function grokInvocation(input: { home: string; resumeSession: string | nu
 export function grokProbeInvocation(input: { home: string; promptFile: string }): Invocation {
   return {
     command: 'grok',
-    args: ['--output-format', 'streaming-json', '--no-subagents', '--prompt-file', input.promptFile],
+    args: [...GROK_RESTRICTED_ARGS, '--output-format', 'streaming-json', '--prompt-file', input.promptFile],
     env: { GROK_HOME: input.home },
     stdin: false,
   };
