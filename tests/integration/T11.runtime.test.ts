@@ -66,7 +66,8 @@ function backend(send: (signal: AbortSignal) => Promise<{ exitCode: number; prov
 }
 
 function nativeLane(configured: ConsultationBackend, now: () => Date,
-  prepare = async (runtime: NativeExecutorReadback) => runtime) {
+  prepare = async (runtime: NativeExecutorReadback) => runtime,
+  registerBackend = (backend: ConsultationBackend) => backend) {
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   const selection = {
     os: 'darwin', arch: 'arm64', hostId: 'registered-mac', installationId: 'install', generationId: 'generation',
@@ -88,13 +89,13 @@ function nativeLane(configured: ConsultationBackend, now: () => Date,
   const key = generateKeyPairSync('ed25519');
   const receipt = { capability, signature: sign(null, nativeExecutorCapabilityBytes(capability), key.privateKey).toString('base64') };
   const state = { available: false, checks: 0, legacyLaunches: 0, closedPreparations: 0 };
-  const legacy: ConsultationBackend = {
+  const legacy = registerBackend({
     ...configured,
     async send(input) {
       state.legacyLaunches += 1;
       return configured.send(input);
     },
-  };
+  });
   const registration = {
     desktopUid: 501, requests: [request],
     consultation: {
@@ -329,7 +330,9 @@ test('keeps a consultation queued and the budget untouched until native launch i
   }
 });
 
-test.each(['cancelled consultation', 'changed executor configuration', 'revoked MCP scope'])('refuses to launch after %s during preparation', async (reason) => {
+test.each([
+  'cancelled consultation', 'changed executor configuration', 'revoked MCP scope', 'changed fixed quote',
+])('refuses to launch after %s during preparation', async (reason) => {
   const fx = fixture();
   const hub = hubBoundary();
   let entered!: () => void;
@@ -341,13 +344,14 @@ test.each(['cancelled consultation', 'changed executor configuration', 'revoked 
     sends += 1;
     return { exitCode: 0, provedUsage: true };
   });
+  class RegisteredBackend {}
   const { state, paid } = nativeLane(provider, fx.now, async (runtime) => {
     entered();
     await unblocked;
     return reason === 'changed executor configuration'
       ? { ...runtime, configSha256: createHash('sha256').update('different config').digest('hex') }
       : runtime;
-  });
+  }, registered => reason === 'changed fixed quote' ? Object.assign(new RegisteredBackend(), registered) : registered);
   try {
     state.available = true;
     const app = fx.start(hub, paid);
@@ -364,6 +368,9 @@ test.each(['cancelled consultation', 'changed executor configuration', 'revoked 
         WHERE account_id = ? AND caller_id = ? AND data_domain = ? AND permission = 'mcp:consult' AND revoked_at IS NULL`)
         .run(NOW, owner.account_id, owner.caller_id, DOMAIN);
       expect(revoked.changes).toBe(1);
+    }
+    if (reason === 'changed fixed quote') {
+      Object.assign(provider.pricing, fixedPricing({ ...quoteTerms, chargeMicros: quoteTerms.chargeMicros + 1 }));
     }
     release();
     await expect.poll(() => hub.settled.size).toBe(1);

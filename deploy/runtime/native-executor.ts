@@ -107,13 +107,20 @@ export function bindNativeExecutor(options: {
         request.operation !== 'consult' || request.mode !== 'start' || request.backend !== backend.admission.backend ||
         request.authRouteSha256 !== nativeConsultationRouteSha256(backend) || !requests.has(canonicalize(request))) return;
 
+    const assertCurrentRoute = () => {
+      owner.validate();
+      if (!consultationBackendAdmitted(backend) || request.authRouteSha256 !== nativeConsultationRouteSha256(backend)) {
+        throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+      }
+    };
+
     return {
       ...backend,
       async preflight(signal) {
         try {
-          owner.validate();
+          assertCurrentRoute();
           const { decision } = await observe(request, signal);
-          owner.validate();
+          assertCurrentRoute();
           return decision.status === 'verified';
         } catch {
           return false;
@@ -128,14 +135,14 @@ export function bindNativeExecutor(options: {
         if (!readback) throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
         const { receipt, current } = readback;
         const { assertDispatchAllowed, ...dispatch } = input;
-        owner.validate();
+        assertCurrentRoute();
         assertDispatchAllowed();
         const prepared = await port.prepare({
           requestId: dispatch.requestId, resultVersion: dispatch.resultVersion, signal: dispatch.signal,
         }, structuredClone(current));
         try {
           input.signal.throwIfAborted();
-          owner.validate();
+          assertCurrentRoute();
           assertDispatchAllowed();
           if (verify(request, receipt, prepared.runtime).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
           return await prepared.start(dispatch);
