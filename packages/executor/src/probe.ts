@@ -1,16 +1,7 @@
-import { existsSync } from 'node:fs';
 import { versionCommand } from './backends/capability.js';
 import { LOCKED_DSH_COMMIT, LOCKED_DSH_VERSION } from './backends/dsh.js';
-import { runCommand } from './command.js';
 import { evidenceSha256 } from './hash.js';
 import type { BackendId, CommandResult, ProbeGates, ProbeRecord } from './types.js';
-
-export { runCommand } from './command.js';
-export { versionCommand } from './backends/capability.js';
-
-export function limaGuestMarkerPresent(marker = '/etc/patrick-executor-vm'): boolean {
-  return existsSync(marker);
-}
 
 export function assessProbe(
   backend: BackendId,
@@ -30,7 +21,7 @@ export function assessProbe(
   if (backend === 'dsh' && stdout !== LOCKED_DSH_VERSION) {
     lines.push(`blocked: installed version does not match locked package ${LOCKED_DSH_VERSION} (${LOCKED_DSH_COMMIT})`);
   }
-  if (!gates.isolated) lines.push('blocked: executor is not inside the lima guest');
+  if (!gates.isolated) lines.push('blocked: no executor isolation readback');
   if (!gates.liveTerminal) lines.push('blocked: no isolated terminal readback');
   if (!gates.liveToolCall) lines.push('blocked: no live harness tool call');
   for (const note of notes) {
@@ -47,13 +38,4 @@ export function assessProbe(
     observation,
     evidenceSha256: evidenceSha256(observation),
   };
-}
-
-export async function probeBackend(
-  backend: BackendId,
-  gates: ProbeGates,
-  runner: (command: string, args: string[]) => Promise<CommandResult> = runCommand,
-): Promise<ProbeRecord> {
-  const spec = versionCommand(backend);
-  return assessProbe(backend, await runner(spec.command, spec.args), gates);
 }

@@ -645,7 +645,7 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 | 集成/属性 | `npm run test:integration` | 真SQLite事务+本地HTTP/hub；并发首答、CAS、唯一键、乱序/重复/崩溃点；fast-check生成轨迹 |
 | UI端到端 | `npm run test:e2e` | Playwright Chromium/WebKit/Firefox，真实服务/认证测试器；状态、草稿、焦点、双语、SSE重连 |
 | 视觉/可访问 | `npm run test:visual`、`test:a11y` | frame映射、受控截图、键盘/axe与人工读屏；减少动效及实际循环录屏 |
-| 隔离/设备 | `npm run test:admission` | 在已安装 Mac 的执行账户下按后端和能力验证授权、出站、凭据及进程树。VPN、Vault 和发布分别在启用场景中实测，本地 RecoverySet 随核心验收 |
+| 隔离/设备 | `npm run test:admission`，以及登记 Mac 的实机验收 | 自动化测试校验隔离反例和已有回执。T09 在受测签名候选的实际后台账户下验证授权、出站、凭据与进程树，另交原生回执。VPN、Vault 和恢复按对应场景实测 |
 | 恢复/升级 | `npm run test:recovery` | 可注入崩溃窗口、恢复集缺口、撤回/新稿、远端不确定效果、schema升级与单写者 |
 
 PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑完整UI/视觉/恢复沙箱。真实模型、平台、VPN和单机恢复在获准设备上按发布候选执行并留脱敏证据。覆盖率仅作缺口线索，不能替代反例和实际身份路径；不为简单文字或token映射重复写低价值测试。
@@ -714,7 +714,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | 测试位置 | 故障注入及通过条件 |
 |---|---|
 | `tests/integration/T02.test.ts`、`tests/integration/T03.test.ts` | 旧安装已应用 0012，再合入 0011；升级只应用新 manifest 尾部。交换目标或预期版本时返回409，同目标重试返回原回执；撤权后拒绝读回。 |
-| `tests/integration/T08.test.ts`、`tests/admission/T09.test.ts` | 同一预留的两个并发领取只产生一次实际出站；在派发前后分别停机验证禁止重复收费，未知用量展示待核对。 |
+| `tests/integration/T08.test.ts`、`tests/contract/T09.test.ts` | 同一预留的两个并发领取只到达一次发送端口。派发前后分别停机，核对重试和未知用量。实机验收另读回实际出站及账单。 |
 | `tests/contract/T04.test.ts`、`tests/integration/T10.test.ts` | custom 只传 text；原生事件先到时让出 worker，读回同一答案后只允许一次续办。补证证明重放只激活一次交付。超范围 custom 生成一个后继问题，旧卡回调和扩权被拒。 |
 | `tests/integration/T08.test.ts`、`tests/integration/T11.test.ts` | 等待决策期间的咨询独立计费，咨询 grant 拒绝业务 effect，确认父工作无新增 grant、轮次和费用。 |
 | `tests/admission/T10.test.ts`、`tests/integration/T10.test.ts` | 已提交飞书答复在停用时按历史许可+现行工作授权核验，撤权反例只留审计；实测暂缓后仍能回答。 |
@@ -1187,7 +1187,7 @@ RETURNING reservation_id;
 
 ### T09 三执行器与 Harness 生产探针
 
-**文件** `packages/executor/src/wrapper.ts`、`packages/executor/src/backends/codex.ts`、`packages/executor/src/backends/grok.ts`、`packages/executor/src/backends/dsh.ts`、`packages/executor/harness/manifest.json`、`packages/executor/harness/patrick-memory.ts`、`packages/executor/harness/patrick-judgment.ts`、`packages/executor/harness/patrick-bridge.ts`、`packages/executor/src/probe.ts`、`packages/executor/src/readiness.ts`、`packages/executor/src/command.ts`、`packages/executor/src/process-tree.ts`、`tests/contract/T09.test.ts`、`tests/admission/T09.test.ts`。
+**文件** `packages/executor/src/wrapper.ts`、`packages/executor/src/backends/codex.ts`、`packages/executor/src/backends/grok.ts`、`packages/executor/src/backends/dsh.ts`、`packages/executor/harness/manifest.json`、`packages/executor/harness/patrick-memory.ts`、`packages/executor/harness/patrick-judgment.ts`、`packages/executor/harness/patrick-bridge.ts`、`packages/executor/src/native-admission.ts`、`packages/executor/src/readiness.ts`、`packages/executor/src/command.ts`、`packages/executor/src/process-tree.ts`、`tests/contract/T09.test.ts`、`tests/admission/T09-evidence.test.ts`。
 
 **交接** `runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: AttemptRuntime): Promise<RunReceipt>` 返回 `agent_completed/policy_wait/technical_failure`。工作快照绑定 `work_id/generation`、冻结 `judgment_basis`、`next_action` 与恢复阶段；续跑从原快照读取版本，并重验当前授权和撤回。咨询快照绑定自身 `request_id/result_version` 和获准证据。各 adapter 暴露 `probe(): Promise<BackendCapability>`。运行时通过显式启动端口交付终态与用量。计费桥按同一主体调用 T08 的 `reserveCall` 与 `claimPaidDispatch`，领取成功后才调用启动端口。
 
@@ -1213,7 +1213,7 @@ export function completedRun(input: {
 }
 ~~~
 
-- [x] 历史来宾内已分别观察到三后端真实终态和 Harness 工具调用。计费协议用替身核对预留、重复发送与崩溃对账。[原始来宾回执](../operations/evidence/executor-admission-guest.json)
+- [x] 历史来宾内已分别观察到三后端真实终态和 Harness 工具调用。常规准入测试直接校验归档回执的内容与摘要，计费协议用替身核对预留、重复发送与崩溃对账。[原始来宾回执](../operations/evidence/executor-admission-guest.json)
 - [x] 发布采集和最终发布按受测候选和登记身份核对原生执行回执及原始读回。仅有历史来宾回执或各后端受阻但测试正常退出时，原生准入保持待验。[原生回执合同](../operations/release-report.md#登记原生执行回执)
 - [x] 接通 `doctor` 和受监督 Service 的逐项能力读回。两者使用同一签名核验，按当前选择、后台身份、后端二进制、配置、操作、资料域和权限范围校验。缺失、过期或绑定变化时保持受阻。设置按认证账号和资料域展示获准的读回，只读查询无需启动 CLI 或消耗额度。[受监督入口](../../deploy/runtime/role-launch.ts) · [能力读回测试](../../tests/unit/T09-native-readback.test.ts)
 - [x] 接通受监督 Service 的 `consult` 回执核验与启动端口。回执绑定代次和固定付费路由。端口在领取发送许可后准备本次启动并返回实际配置。Service 重验签名范围、代次、创建咨询时使用的权限及当前计费路由与报价后才调用启动。夹具验证有效准入只派一次，缺少回执时保持排队，准备期间取消、撤权或配置与报价变化时零次模型调用。宿主端口与隔离能力按下一项实测。[咨询派工回归](../../tests/integration/T11.runtime.test.ts)

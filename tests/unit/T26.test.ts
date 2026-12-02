@@ -288,7 +288,6 @@ describe('T26 release evidence coverage', () => {
           let stdout = 'fixture command succeeded';
           if (bin === 'git') stdout = '${commit}';
           if (bin.includes('tests/admission/T21.test.ts')) stdout = argsOrOptions.env.PATRICK_T21_REGISTERED_DEVICE_ID;
-          if (bin.includes('tests/admission/T09.test.ts')) stdout = 'codex blocked; grok blocked; dsh blocked';
           return { status: 0, stdout, stderr: '' };
         };
         syncBuiltinESMExports();
@@ -322,11 +321,14 @@ describe('T26 release evidence coverage', () => {
     }
   }
 
-  it('leaves native executor admission pending with a passing guest receipt and zero-exit blocked probes', () => {
+  it('leaves native executor admission pending when the archived guest receipt passes', () => {
     withCollectionFixture((workspace, collect) => {
       const result = collect();
       expect(result.status, result.stderr).toBe(0);
       const report = JSON.parse(readFileSync(join(workspace, 'release-evidence/local/tasks/T09.json'), 'utf8'));
+      expect(report.scenarios).toContainEqual(expect.objectContaining({
+        id: 'executor-guest-evidence', status: 'passed', exitCode: 0,
+      }));
       expect(report.scenarios).toContainEqual(expect.objectContaining({
         id: executorScenarioId, status: 'pending', exitCode: -1,
       }));
