@@ -30,10 +30,12 @@ export async function promoteDarwinRelease({ repo, pinFile, artifactRoot }, gith
   const root = resolve(artifactRoot);
   const paths = assetNames.map(name => join(root, name));
   const accepted = await verifySignedDarwinAssets(pinFile, ...paths);
-  const { commit, version, assets, installedHostAcceptanceSha256, providerPilotAcceptanceSha256 } = accepted;
+  const { commit, version, assets, installedHostAcceptanceSha256, providerPilotAcceptanceSha256,
+    nativeExecutorAcceptanceSha256 } = accepted;
   await checkReleaseEvidence(join(root, 'release-evidence'), { commit,
     hostAcceptance: installedHostAcceptanceSha256 ? { receiptSha256: installedHostAcceptanceSha256, assets } : undefined,
     providerPilotAcceptance: providerPilotAcceptanceSha256 ? { receiptSha256: providerPilotAcceptanceSha256, assets } : undefined,
+    nativeExecutorAcceptance: nativeExecutorAcceptanceSha256 ? { receiptSha256: nativeExecutorAcceptanceSha256, assets } : undefined,
   });
   const sizes = await Promise.all(paths.map(async path => (await stat(path)).size));
   const tag = `v${version}`;

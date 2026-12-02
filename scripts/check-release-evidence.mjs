@@ -4,6 +4,7 @@ import { admitReadRoot, readRegularFile, RELEASE_LIMITS, sha256, validatePaths }
 import { providerPilotEvidenceFile, verifyReviewedPilotTraces } from './check-pilot-traces.mjs';
 import { releaseEvidencePlan } from './release-evidence-plan.mjs';
 import { installedHostEvidenceFile, verifyInstalledHostEvidence } from './verify-installed-host-evidence.mjs';
+import { nativeExecutorEvidenceFile, requireSameAcceptanceHost, verifyNativeExecutorEvidence } from './verify-native-executor-evidence.mjs';
 import { readDarwinAcceptancePins } from './verify-signed-darwin-assets.mjs';
 
 const commitPattern = /^[0-9a-f]{40}$/;
@@ -13,7 +14,7 @@ function fail(message) {
   throw new Error(message);
 }
 
-export async function checkReleaseEvidence(root, { commit, hostAcceptance, providerPilotAcceptance } = {}) {
+export async function checkReleaseEvidence(root, { commit, hostAcceptance, providerPilotAcceptance, nativeExecutorAcceptance } = {}) {
   const strict = commit !== undefined;
   let admission;
   if (strict) {
@@ -55,6 +56,8 @@ export async function checkReleaseEvidence(root, { commit, hostAcceptance, provi
   const incomplete = [];
   const tasks = new Set();
   let verifiedHost;
+  let installedHost;
+  let nativeExecutor;
   if (strict && manifest.versions.code !== commit) incomplete.push('manifest: candidate commit mismatch');
   let checked = 0;
   for (const taskId of manifest.tasks) {
@@ -107,7 +110,19 @@ export async function checkReleaseEvidence(root, { commit, hostAcceptance, provi
             try {
               verifiedHost ??= verifyInstalledHostEvidence(path => readEvidence(path, 'installed-host evidence'),
                 { ...hostAcceptance, commit });
-              await verifiedHost;
+              installedHost = await verifiedHost;
+            } catch (error) {
+              incomplete.push(`${label}: ${error.message}`);
+            }
+          }
+        } else if (entry?.nativeExecutorAcceptance) {
+          if (!nativeExecutorAcceptance) incomplete.push(`${label}: native executor receipt pin missing`);
+          else if (scenario.evidenceFile !== nativeExecutorEvidenceFile) {
+            incomplete.push(`${label}: evidence file is not the reviewed native executor receipt`);
+          } else {
+            try {
+              nativeExecutor = await verifyNativeExecutorEvidence(path => readEvidence(path, 'native executor evidence'),
+                { ...nativeExecutorAcceptance, commit });
             } catch (error) {
               incomplete.push(`${label}: ${error.message}`);
             }
@@ -137,6 +152,13 @@ export async function checkReleaseEvidence(root, { commit, hostAcceptance, provi
   }
 
   if (strict) {
+    if (nativeExecutor && installedHost) {
+      try {
+        requireSameAcceptanceHost(nativeExecutor.host, installedHost.host);
+      } catch (error) {
+        incomplete.push(`T09/executor-production-admission: ${error.message}`);
+      }
+    }
     for (const id of Object.keys(releaseEvidencePlan)) {
       if (!tasks.has(id)) incomplete.push(`missing release task ${id}`);
     }
@@ -155,15 +177,9 @@ if (import.meta.main) {
     if (!root || root.startsWith('-') || (strict && !commitPattern.test(commit ?? '')) ||
       (options.length !== 0 && !(strict && options.length === 2 && options[0] === '--darwin-pins' &&
         options[1] && !options[1].startsWith('-')))) fail(usage);
-    let hostAcceptance;
-    let providerPilotAcceptance;
-    if (options.length) {
-      const approved = await readDarwinAcceptancePins(options[1]);
-      if (approved.source.commit !== commit) fail('Darwin pins candidate commit mismatch');
-      hostAcceptance = approved.hostAcceptance;
-      providerPilotAcceptance = approved.providerPilotAcceptance;
-    }
-    const checked = await checkReleaseEvidence(root, { commit, hostAcceptance, providerPilotAcceptance });
+    const approved = options.length ? await readDarwinAcceptancePins(options[1]) : undefined;
+    if (approved && approved.source.commit !== commit) fail('Darwin pins candidate commit mismatch');
+    const checked = await checkReleaseEvidence(root, { ...approved, commit });
     console.log(`checked ${checked} scenario(s)${strict ? ` for candidate commit ${commit}` : ''}`);
   } catch (error) {
     console.error(error.message);

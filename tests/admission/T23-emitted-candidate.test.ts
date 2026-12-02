@@ -31,6 +31,7 @@ import { createConsultationApi } from '../../packages/domain/src/consultations.j
 import { hubRules, PINNED_HUB_COMMIT } from '../../packages/integrations/autoloop/client.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
 import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
+import { nativeExecutorEvidenceFixture } from '../support/native-executor-evidence.js';
 import { providerPilotEvidenceFixture } from '../support/pilot-trace-fixture.js';
 
 const lowSpace = vi.hoisted(() => ({ path: '' }));
@@ -3935,7 +3936,7 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     await mkdir(join(evidenceRoot, 'tasks'), { recursive: true });
     const { releaseEvidencePlan } = createRequire(import.meta.url)('../../scripts/release-evidence-plan.mjs') as {
       releaseEvidencePlan: Record<string, { scenarios: {
-        id: string; command?: string; installedHostAcceptance?: boolean; providerPilotAcceptance?: boolean;
+        id: string; command?: string; installedHostAcceptance?: boolean; providerPilotAcceptance?: boolean; nativeExecutorAcceptance?: boolean;
       }[] }>;
     };
     const commit = arm64.expected.source.commit;
@@ -3947,7 +3948,11 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     const testimony = Buffer.from('synthetic promotion test');
     await writeFile(join(evidenceRoot, 'testimony.log'), testimony);
     const observed = await verifyEmittedRuntimeCandidate(arm64.path, { staging: arm64.port, ...pins.arm64 });
+    const observedX64 = await verifyEmittedRuntimeCandidate(x64.path, { staging: x64.port, ...pins.x64 });
     const host = installedHostEvidenceFixture(evidenceRoot, {
+      sourceCommit: commit, packageSha256: observed.packageSha256, manifestSha256: observed.manifestSha256,
+    });
+    const nativeExecutor = nativeExecutorEvidenceFixture(evidenceRoot, {
       sourceCommit: commit, packageSha256: observed.packageSha256, manifestSha256: observed.manifestSha256,
     });
     const providerPilot = providerPilotEvidenceFixture(evidenceRoot, {
@@ -3957,15 +3962,20 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     async function writeReviewedReports(manifestSha256: string) {
       host.receipt.candidate.manifestSha256 = manifestSha256;
       const hostEvidence = host.save();
-      await writeFile(pinFile, JSON.stringify({ ...pins, installedHostAcceptanceSha256: hostEvidence.evidenceSha256,
-        providerPilotAcceptanceSha256: routeEvidence.evidenceSha256 }));
+      const executorEvidence = nativeExecutor.save();
+      await writeFile(pinFile, JSON.stringify({
+        arm64: { ...pins.arm64, manifestSha256: observed.manifestSha256 },
+        x64: { ...pins.x64, manifestSha256: observedX64.manifestSha256 },
+        installedHostAcceptanceSha256: hostEvidence.evidenceSha256,
+        providerPilotAcceptanceSha256: routeEvidence.evidenceSha256, nativeExecutorAcceptanceSha256: executorEvidence.evidenceSha256 }));
       for (const [task, { scenarios }] of Object.entries(releaseEvidencePlan)) {
         await writeFile(join(evidenceRoot, 'tasks', task + '.json'), JSON.stringify({
           task,
-          scenarios: scenarios.map(({ id, command, installedHostAcceptance, providerPilotAcceptance }) => ({
-            id, command: command ?? (installedHostAcceptance ? 'verifyInstalledHostEvidence' : 'verifyReviewedPilotTraces'),
+          scenarios: scenarios.map(({ id, command, installedHostAcceptance, providerPilotAcceptance, nativeExecutorAcceptance }) => ({
+            id, command: command ?? (installedHostAcceptance ? 'verifyInstalledHostEvidence'
+              : nativeExecutorAcceptance ? 'verifyNativeExecutorEvidence' : 'verifyReviewedPilotTraces'),
             versions, status: 'passed', exitCode: 0,
-            ...(installedHostAcceptance ? hostEvidence : providerPilotAcceptance ? routeEvidence
+            ...(installedHostAcceptance ? hostEvidence : providerPilotAcceptance ? routeEvidence : nativeExecutorAcceptance ? executorEvidence
               : { evidenceFile: 'testimony.log', evidenceSha256: sha256(testimony) }),
           })),
         }));
@@ -3976,7 +3986,8 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     await mkdir(scripts);
     await symlink(join(root, 'deploy'), join(dir, 'deploy'));
     for (const file of ['publish-signed-darwin-assets.mjs', 'verify-signed-darwin-assets.mjs',
-      'check-release-evidence.mjs', 'release-evidence-plan.mjs', 'verify-installed-host-evidence.mjs', 'check-pilot-traces.mjs']) {
+      'check-release-evidence.mjs', 'release-evidence-plan.mjs', 'verify-installed-host-evidence.mjs',
+      'verify-native-executor-evidence.mjs', 'check-pilot-traces.mjs']) {
       await cp(join(root, 'scripts', file), join(scripts, file));
     }
     await mkdir(join(dir, 'tests', 'support'), { recursive: true });
@@ -4035,6 +4046,30 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     expect(calls).toEqual([]);
 
     await writeReviewedReports(observed.manifestSha256);
+    const launchReadback = join(evidenceRoot, nativeExecutor.receipt.backends.codex.readbacks.actualLaunch.path);
+    const originalLaunchReadback = await readFile(launchReadback);
+    await writeFile(launchReadback, 'changed after review');
+    await expect(promote()).rejects.toThrow(/T09\/executor-production-admission: native executor readback digest mismatch/);
+    expect(calls).toEqual([]);
+    await writeFile(launchReadback, originalLaunchReadback);
+
+    const launch = nativeExecutor.receipt.backends.codex.readbacks.actualLaunch;
+    const originalLaunchPath = launch.path;
+    launch.path = 'evidence/native-executor/codex/../../../outside.json';
+    await writeReviewedReports(observed.manifestSha256);
+    await expect(promote()).rejects.toThrow(/T09\/executor-production-admission: unsafe artifact path/);
+    expect(calls).toEqual([]);
+    launch.path = originalLaunchPath;
+    await writeReviewedReports(observed.manifestSha256);
+    const outside = join(dir, 'outside.json');
+    await writeFile(outside, originalLaunchReadback);
+    await rm(launchReadback);
+    await symlink(outside, launchReadback);
+    await expect(promote()).rejects.toThrow(/T09\/executor-production-admission: native executor evidence: invalid or oversized regular file/);
+    expect(calls).toEqual([]);
+    await rm(launchReadback);
+    await writeFile(launchReadback, originalLaunchReadback);
+
     const providerReadback = join(providerPilot.directory, 'route-0', 'pr.json');
     const originalReadback = await readFile(providerReadback);
     await writeFile(providerReadback, '{}');

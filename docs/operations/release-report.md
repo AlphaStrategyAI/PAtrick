@@ -73,6 +73,16 @@ node scripts/verify-signed-darwin-assets.mjs "$trusted_pins" "$arm64_envelope" "
 
 审核员逐项核对原始读回、登记的安装身份和本机签名资产，再将回执原始字节的 SHA-256 写入独立维护的 `trusted-pins.json` 顶层字段 `installedHostAcceptanceSha256`。采集器将通过摘要核验的回执和读回复制到发布证据目录。发布程序用实际完成验签的包和清单摘要再次核对本机回执，再开始 GitHub 发布操作。[采集与复核命令](维护手册.md#发布复核)
 
+### 登记原生执行回执
+
+T09 实测后，将脱敏回执放在 `evidence/native-executor-acceptance.json`。`format` 填 `patrick-native-executor-acceptance-v1`，`observedAt` 填观察时间。`host` 和 `candidate` 沿用上节的身份字段。`host` 还要绑定 T27 同一桌面身份的 `desktopUid`，以及整机重启前后的 `bootBeforeSha256` 和 `bootAfterSha256`。同批发布的安装、恢复、Vault 和原生执行回执必须来自同一登记实例。
+
+`backends` 按 `codex`、`grok`、`dsh` 各登记一项。完成实测的项填 `status: verified`，记录实际非管理员 `uid`、`gid`、后端 `version`、数据 `generation`、认证 `route`、`operation` 和 `dataDomain`。记录 `binarySha256`、`profileSha256`、`configSha256`、`policySha256`、`fileScopeSha256`、`destinationScopeSha256`，分别绑定二进制、专用配置目录、配置、宿主策略、文件范围和网络目的地。
+
+每项 `readbacks` 附 `actualLaunch`、`terminalAndTool`、`fileBoundary`、`networkBoundary`、`processTreeStop`、`usage`。Codex 加 `restartAndContinue`，Grok 加 `sandboxPolicy`，DSH 加 `headlessProfile`。每条记录都使用不同的文件和内容摘要，以 `{ path, sha256 }` 指向 `evidence/native-executor/<backend>/` 内的文件。`actualLaunch` 使用 JSON，记录 `backend`、已登记账户 `registered` 和实际进程 `process`；两项都包含 `uid`、`gid` 和 `administrator: false`。执行 UID 必须区别于 Service 和桌面 UID。审核时核对获准快照、输出与网络可用，非授权访问被拒，取消后的整棵进程树已停。用量未提供时在实测记录中保留 `unknown`。
+
+审核员核对原始读回和实际受测签名包后，将回执原始字节的 SHA-256 写入独立 `trusted-pins.json` 的 `nativeExecutorAcceptanceSha256`，并在两组架构记录中填写与 `expected`、`policy` 同级的 `manifestSha256`。采集和严格检查使用独立审核的清单摘要。发布前再次验签并按实际包与清单摘要复核。仅有历史来宾回执、安装版本或测试退出码时，原生准入保持待验。[采集命令](维护手册.md#发布复核)
+
 ### 从验收产物发布
 
 在受保护的签名和验收流程中，用 `actions/upload-artifact@v4` 上传已审核的发布目录，并保留其 `artifact-id` 和所属运行 ID。目录根包含 `patrick-darwin-arm64.signed.json`、`patrick-darwin-x64.signed.json` 和 `release-evidence/`。证据目录使用 `manifest.json`、`tasks/` 和清单引用的脱敏原始证据。此仓库公开，上传前须完成证据脱敏并核验可公开范围。

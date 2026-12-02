@@ -73,6 +73,7 @@ const policy = { keys: [{ id: keyId, publicKey }], executionReportSha256: report
 const receipt = await verifyEmittedRuntimeCandidate(outputPath, { staging, expected, policy });
 assert.equal(receipt.packageSha256, packed.packageSha256);
 chmodSync(outputPath, 0o600);
-writeFileSync(join(output, 'pins.json'), JSON.stringify({ expected, policy }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+writeFileSync(join(output, 'pins.json'), JSON.stringify({ expected, policy, manifestSha256: receipt.manifestSha256 }, null, 2) + '\n',
+  { flag: 'wx', mode: 0o600 });
 console.log(JSON.stringify({ outputPath, sourceCommit: approvedCommit, target: receipt.target,
   packageSha256: packed.packageSha256, manifestSha256: packed.manifestSha256, verifiedFiles: receipt.materials.length }));

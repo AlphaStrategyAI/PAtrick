@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { admitReadRoot } from '../../deploy/lib/release.mjs';
 import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
+import { nativeExecutorEvidenceFixture } from '../support/native-executor-evidence.js';
 import { providerPilotEvidenceFixture } from '../support/pilot-trace-fixture.js';
 
 const script = new URL('../../scripts/summarize-pilot.mjs', import.meta.url);
@@ -35,6 +36,10 @@ describe('T26 release evidence coverage', () => {
   type Evidence = Pick<Scenario, 'evidenceFile' | 'evidenceSha256'>;
   const digest = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
   const packageDigests = { arm64: 'b'.repeat(64), x64: 'd'.repeat(64) };
+  const executorScenarioId = 'executor-production-admission';
+  const executorScenario = (report: Scenario[]) => report.find(row => row.id === executorScenarioId)!;
+  const reviewedExecutor = (directory: string) => nativeExecutorEvidenceFixture(directory,
+    { sourceCommit: commit, packageSha256: packageDigests.arm64, manifestSha256: 'c'.repeat(64) });
   const providerScenarioId = 'provider-backed-work-routes';
   const providerScenario = (report: Scenario[]) => report.find(row => row.id === providerScenarioId)!;
   const reviewedPilot = (directory: string) => providerPilotEvidenceFixture(directory, { sourceCommit: commit, packages: { ...packageDigests } });
@@ -73,31 +78,34 @@ describe('T26 release evidence coverage', () => {
     const host = installedHostEvidenceFixture(directory,
       { sourceCommit: commit, packageSha256: packageDigests.arm64, manifestSha256: 'c'.repeat(64) });
     const pinsPath = join(directory, '..', 'trusted-pins.json');
-    function approve(reports?: Record<string, Scenario[]>, packageSha256 = packageDigests.arm64, pilot?: Evidence) {
+    function approve(reports?: Record<string, Scenario[]>, packageSha256 = packageDigests.arm64, pilot?: Evidence, executor?: Evidence) {
       const { evidenceFile, evidenceSha256 } = host.save();
       const asset = (arch: string, sha256: string) => ({
         expected: { profile: 'deployment-complete', target: { os: 'darwin', arch }, version: '0.0.0',
           schema: { min: 1, max: 1 }, source: { kind: 'commit', commit }, packageSha256: sha256 },
         policy: {},
+        manifestSha256: (arch === 'arm64' ? 'c' : 'e').repeat(64),
       });
       writeFileSync(pinsPath, JSON.stringify({
         arm64: asset('arm64', packageSha256), x64: asset('x64', packageDigests.x64), installedHostAcceptanceSha256: evidenceSha256,
         ...(pilot && { providerPilotAcceptanceSha256: pilot.evidenceSha256 }),
+        ...(executor && { nativeExecutorAcceptanceSha256: executor.evidenceSha256 }),
       }));
       if (reports) {
         for (const [task, id] of installedHostScenarios) {
           Object.assign(reports[task].find(row => row.id === id)!, { evidenceFile, evidenceSha256 });
         }
         if (pilot) Object.assign(providerScenario(reports.T25), pilot);
+        if (executor) Object.assign(executorScenario(reports.T09), executor);
       }
       return ['--darwin-pins', pinsPath];
     }
     return { ...host, approve };
   }
 
-  it('accepts installed-host and provider observations reviewed against the exact signed candidate', () => {
+  it('accepts installed-host, executor, and provider observations reviewed against the exact signed candidate', () => {
     const { release } = coverage((_manifest, reports, directory) =>
-      reviewedHost(directory).approve(reports, undefined, reviewedPilot(directory).save()));
+      reviewedHost(directory).approve(reports, undefined, reviewedPilot(directory).save(), reviewedExecutor(directory).save()));
     expect(release.status, release.stderr).toBe(0);
   });
 
@@ -106,6 +114,66 @@ describe('T26 release evidence coverage', () => {
     expect(inventory.status, inventory.stderr).toBe(0);
     expect(release.status).toBe(1);
     expect(release.stderr).toContain('T25/provider-backed-work-routes: provider-pilot receipt pin missing');
+  });
+
+  it('rejects an executor report marked passed with only a generic log', () => {
+    const { inventory, release } = coverage();
+    expect(inventory.status, inventory.stderr).toBe(0);
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain(`T09/${executorScenarioId}: native executor receipt pin missing`);
+  });
+
+  it.each([
+    ['against a different signed package', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.candidate.packageSha256 = 'e'.repeat(64);
+    }, 'native executor candidate mismatch'],
+    ['against a different signed manifest', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.candidate.manifestSha256 = 'e'.repeat(64);
+    }, 'native executor candidate mismatch'],
+    ['on a different Mac', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.host.deviceId = 'another-device';
+    }, 'native executor and installed-host identities differ'],
+    ['with all executors blocked', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      for (const backend of Object.values(receipt.backends)) backend.status = 'blocked';
+    }, 'native executor codex not verified'],
+    ['without an observed reboot', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.host.bootAfterSha256 = receipt.host.bootBeforeSha256;
+    }, 'native executor reboot not observed'],
+    ['outside the executor account', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.backends.codex.uid = receipt.host.serviceUid;
+    }, 'invalid native executor codex capability binding'],
+    ['under the owner desktop account', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.backends.codex.uid = receipt.host.desktopUid;
+    }, 'invalid native executor codex capability binding'],
+    ['with a desktop UID that differs from the T27 observation', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.host.desktopUid = 502;
+    }, 'native executor and installed-host identities differ'],
+    ['when the observed process GID differs from the registration', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.backends.codex.gid = 408;
+    }, 'native executor codex launch identity mismatch'],
+    ['with the same record offered for launch and confinement', (receipt: ReturnType<typeof reviewedExecutor>['receipt']) => {
+      receipt.backends.codex.readbacks.fileBoundary = receipt.backends.codex.readbacks.actualLaunch;
+    }, 'invalid native executor readback codex/fileBoundary'],
+  ] as const)('rejects a reviewed native executor receipt %s', (_reason, change, error) => {
+    const { release } = coverage((_manifest, reports, directory) => {
+      const executor = reviewedExecutor(directory);
+      change(executor.receipt);
+      return reviewedHost(directory).approve(reports, undefined, reviewedPilot(directory).save(), executor.save());
+    });
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain(`T09/${executorScenarioId}: ${error}`);
+  });
+
+  it('rejects duplicated native executor readback bytes under a second path', () => {
+    const { release } = coverage((_manifest, reports, directory) => {
+      const executor = reviewedExecutor(directory);
+      const { actualLaunch, fileBoundary } = executor.receipt.backends.codex.readbacks;
+      copyFileSync(join(directory, actualLaunch.path), join(directory, fileBoundary.path));
+      fileBoundary.sha256 = actualLaunch.sha256;
+      return reviewedHost(directory).approve(reports, undefined, reviewedPilot(directory).save(), executor.save());
+    });
+    expect(release.status).toBe(1);
+    expect(release.stderr).toContain(`T09/${executorScenarioId}: duplicate native executor readback digest`);
   });
 
   it('rejects provider routes from a different signed pair even when their receipt was pinned', () => {
@@ -220,6 +288,7 @@ describe('T26 release evidence coverage', () => {
           let stdout = 'fixture command succeeded';
           if (bin === 'git') stdout = '${commit}';
           if (bin.includes('tests/admission/T21.test.ts')) stdout = argsOrOptions.env.PATRICK_T21_REGISTERED_DEVICE_ID;
+          if (bin.includes('tests/admission/T09.test.ts')) stdout = 'codex blocked; grok blocked; dsh blocked';
           return { status: 0, stdout, stderr: '' };
         };
         syncBuiltinESMExports();
@@ -227,20 +296,22 @@ describe('T26 release evidence coverage', () => {
         process.env.PATRICK_T21_REGISTERED_DEVICE_ID = 'other-device';
         process.env.PATRICK_T21_LIVE_EVIDENCE = 'unused-fixture.json';
         process.env.PATRICK_T25_REVIEWED_TRACES = './reviewed-bundle/evidence/provider-pilot/receipt.json';
-        process.argv = ['node', 'collector', 'local', '--only', 'T21,T22,T23,T25,T27', ...process.argv.slice(1)];
+        process.argv = ['node', 'collector', 'local', '--only', 'T09,T21,T22,T23,T25,T27', ...process.argv.slice(1)];
         await import('./scripts/collect-release-evidence.mjs');
       `, '--', ...args], { cwd: temporary, encoding: 'utf8' });
     }
     try {
-      for (const directory of ['scripts', 'tests/support', 'fixtures', 'packages/storage/migrations']) {
+      for (const directory of ['scripts', 'tests/support', 'fixtures', 'packages/storage/migrations', 'docs/operations/evidence']) {
         mkdirSync(join(temporary, directory), { recursive: true });
       }
       symlinkSync(fileURLToPath(new URL('../../deploy', import.meta.url)), join(temporary, 'deploy'), 'dir');
       for (const file of ['collect-release-evidence.mjs', 'release-evidence-plan.mjs', 'check-pilot-traces.mjs',
-        'verify-signed-darwin-assets.mjs', 'verify-installed-host-evidence.mjs']) {
+        'verify-signed-darwin-assets.mjs', 'verify-installed-host-evidence.mjs', 'verify-native-executor-evidence.mjs']) {
         copyFileSync(new URL(`../../scripts/${file}`, import.meta.url), join(temporary, 'scripts', file));
       }
       copyFileSync(new URL('../support/pilot-trace.ts', import.meta.url), join(temporary, 'tests/support/pilot-trace.ts'));
+      copyFileSync(new URL('../../docs/operations/evidence/executor-admission-guest.json', import.meta.url),
+        join(temporary, 'docs/operations/evidence/executor-admission-guest.json'));
       for (const file of ['design-inputs.lock.json', 'upstream.lock.json', 'package-lock.json',
         'packages/storage/migrations/manifest.json']) {
         writeFileSync(join(temporary, file), '[]');
@@ -250,6 +321,62 @@ describe('T26 release evidence coverage', () => {
       rmSync(temporary, { recursive: true, force: true });
     }
   }
+
+  it('leaves native executor admission pending with a passing guest receipt and zero-exit blocked probes', () => {
+    withCollectionFixture((workspace, collect) => {
+      const result = collect();
+      expect(result.status, result.stderr).toBe(0);
+      const report = JSON.parse(readFileSync(join(workspace, 'release-evidence/local/tasks/T09.json'), 'utf8'));
+      expect(report.scenarios).toContainEqual(expect.objectContaining({
+        id: executorScenarioId, status: 'pending', exitCode: -1,
+      }));
+    });
+  });
+
+  it('collects only reviewed native executor evidence and preserves it when a readback changes', () => {
+    withCollectionFixture((workspace, collect) => {
+      const bundle = join(workspace, 'reviewed-bundle');
+      const executor = reviewedExecutor(bundle);
+      const evidence = executor.save();
+      const args = [...reviewedHost(bundle).approve(undefined, undefined, undefined, evidence), '--native-executor-evidence', bundle];
+      const result = collect(...args);
+      expect(result.status, result.stderr).toBe(0);
+      const output = join(workspace, 'release-evidence/local');
+      const { scenarios } = JSON.parse(readFileSync(join(output, 'tasks/T09.json'), 'utf8'));
+      expect(executorScenario(scenarios)).toMatchObject({ status: 'passed', exitCode: 0, ...evidence });
+      const { path } = executor.receipt.backends.grok.readbacks.networkBoundary;
+      const original = readFileSync(join(bundle, path));
+      expect(readFileSync(join(output, path))).toEqual(original);
+
+      writeFileSync(join(bundle, path), 'changed after review');
+      const changed = collect(...args);
+      expect(changed.status).toBe(1);
+      expect(changed.stderr).toContain('native executor readback digest mismatch (grok/networkBoundary)');
+      expect(readFileSync(join(output, path))).toEqual(original);
+    });
+  });
+
+  it.each(['traversal', 'symlink'] as const)('refuses a native executor readback using %s during collection', (defect) => {
+    withCollectionFixture((workspace, collect) => {
+      const bundle = join(workspace, 'reviewed-bundle');
+      const executor = reviewedExecutor(bundle);
+      const readback = executor.receipt.backends.grok.readbacks.networkBoundary;
+      if (defect === 'traversal') {
+        readback.path = 'evidence/native-executor/grok/../../../outside.log';
+      } else {
+        const path = join(bundle, readback.path);
+        const outside = join(workspace, 'outside.log');
+        copyFileSync(path, outside);
+        rmSync(path);
+        symlinkSync(outside, path);
+      }
+      const args = reviewedHost(bundle).approve(undefined, undefined, undefined, executor.save());
+      const rejected = collect(...args, '--native-executor-evidence', bundle);
+      expect(rejected.status).toBe(1);
+      expect(rejected.stderr).toContain(defect === 'traversal' ? 'unsafe artifact path' : 'invalid or oversized regular file');
+      expect(existsSync(join(workspace, 'release-evidence/local'))).toBe(false);
+    });
+  });
 
   it('blocks target acceptance even when stale install paths exist and fixture commands succeed', () => {
     withCollectionFixture((workspace, collect) => {

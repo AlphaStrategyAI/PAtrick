@@ -732,11 +732,11 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 §10 的复选框记录各步骤的实施和验收状态。剩余步骤在取得对应的真实验收证据后勾选。本地测试结果和实机证据分别记录。
 
-截至 `f78a36c2`，设置的默认探测器检查 CLI 版本与来宾标记，wrapper 继承父进程环境。发布采集器的 `executor-production-admission` 仍接受旧来宾回执。该场景的历史通过记录覆盖当时的来宾。原生执行须从登记 Mac 的实际启动入口重新取证。零 CLI 工作台的验收独立于这项检查。[设置探测](../../packages/executor/src/readiness.ts) · [发布采集器](../../scripts/release-evidence-plan.mjs)
+设置的默认探测器仍检查 CLI 版本与来宾标记，wrapper 仍继承父进程环境。发布采集和最终发布已要求 `executor-production-admission` 对应独立审核的原生执行回执。原生执行须从登记 Mac 的实际启动入口重新取证。零 CLI 工作台的验收独立于这项检查。[设置探测](../../packages/executor/src/readiness.ts) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
-| T09 Mac 原生后端准入 | 首验 Codex 的实际后台登录、工具、文件与网络边界、取消和重启。Grok Build、DSH 在各自的身份与能力上复验。[历史来宾回执](../operations/evidence/executor-admission-guest.json) | 原生准入待实现及实测，旧回执仅覆盖来宾 |
+| T09 Mac 原生后端准入 | 首验 Codex 的实际后台登录、工具、文件与网络边界、取消和重启。Grok Build、DSH 在各自的身份与能力上复验。[历史来宾回执](../operations/evidence/executor-admission-guest.json) | `T09/executor-production-admission` pending，等待与受测包绑定的原生回执 |
 | T21 刷新发布时的网络证据 | 2026-12-01 在登记的 MacBook Pro 完成两种启动顺序及企业 DNS 准入，原始观察保留在本机。[网络实测记录](../operations/network-report.md#2026-12-01-实机验收) | `T21/registered-device-vpn-admission` 在发布采集时须使用同一登记主机最近一小时的两种启动顺序、DNS 与重连读回 |
 | T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
 | T23 在目标机下载并安装候选包 | `2b11aad5` 的双架构包已用专用发布密钥签出并通过联合验签。登记 Mac 上的 `arm64` 包通过隔离系统域初装和现有 `d7f1043` 实例的实际升级预览。写者围栏返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`，待核验会话早于本次整机开机。携带固定 Node 的单入口发行、零 CLI 的本人登录、首次 Codex 任务、整机重启、正式数据升级及卸载保留待验收。[双架构签名及宿主预检回执](../operations/evidence/t23-signed-darwin-2b11aad5.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`2b11aad5`），`T23/empty-host-install-and-upgrade` blocked |
@@ -1212,7 +1212,8 @@ export function completedRun(input: {
 ~~~
 
 - [x] 历史来宾内已分别观察到三后端真实终态和 Harness 工具调用。计费协议用替身核对预留、重复发送与崩溃对账。[原始来宾回执](../operations/evidence/executor-admission-guest.json)
-- [ ] 由 `runSupervisedServiceRole` 经控制器选定的宿主登记向 Service 提供逐项能力回执。`doctor`、设置、派工和续办共用核验规则。覆盖实际 UID/GID、安装代次、后端二进制、配置、资料域或目的地变化及过期时的拒绝。只读查询不消耗模型额度。发布采集器按受测候选与操作核对原生回执。为“仅有来宾回执”和“所有后端都受阻但测试正常退出”分别加入回归，两种情形均须保留原生准入待验状态。[受监督入口](../../deploy/runtime/role-launch.ts) · [设置检查](../../apps/service/src/settings/inspections.ts)
+- [x] 发布采集和最终发布按受测候选和登记身份核对原生执行回执及原始读回。仅有历史来宾回执或各后端受阻但测试正常退出时，原生准入保持待验。[原生回执合同](../operations/release-report.md#登记原生执行回执)
+- [ ] 由 `runSupervisedServiceRole` 经控制器选定的宿主登记向 Service 提供逐项能力回执。`doctor`、设置、派工和续办共用核验规则。覆盖实际 UID/GID、安装代次、后端二进制、配置、资料域或目的地变化及过期时的拒绝。只读查询不消耗模型额度。[受监督入口](../../deploy/runtime/role-launch.ts) · [设置检查](../../apps/service/src/settings/inspections.ts)
 - [ ] 启动器按 §6.1 传入白名单环境，并以专用账户运行 CLI、MCP 工具及其子进程。先验 Codex 能读一份获准快照、通过随包工具生成方案且无法读取相邻样本或写到输出目录外。取消后核实整棵树已停，重启后用原授权范围复验。
 - [ ] 分别验 Grok 的显式沙箱及宿主出站控制、DSH 锁定 headless 配置和工具装载。以获准目的地成功及未授权公网、内网和本机服务被拒的读回验证网络边界。每个后端独立记录终态、用量、权限及能力缺项。
 

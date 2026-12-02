@@ -14,6 +14,7 @@ import { admitReadRoot, readRegularFile, RELEASE_LIMITS } from '../deploy/lib/re
 import { providerPilotEvidenceFile, verifyReviewedPilotTraces } from './check-pilot-traces.mjs';
 import { productCoverage, releaseEvidencePlan } from './release-evidence-plan.mjs';
 import { installedHostEvidenceFile, verifyInstalledHostEvidence } from './verify-installed-host-evidence.mjs';
+import { nativeExecutorEvidenceFile, requireSameAcceptanceHost, verifyNativeExecutorEvidence } from './verify-native-executor-evidence.mjs';
 import { readDarwinAcceptancePins } from './verify-signed-darwin-assets.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -53,13 +54,6 @@ function evaluatePrecondition(precondition) {
       const document = readJson(join(root, precondition.file));
       const actual = precondition.path.split('.').reduce((value, key) => value?.[key], document);
       return actual === precondition.value;
-    }
-    case 'json-entries-incomplete': {
-      // The real capability is missing unless every recorded entry says so.
-      const document = readJson(join(root, precondition.file));
-      const items = document[precondition.collection];
-      if (!Array.isArray(items) || items.length === 0) return true;
-      return !items.every((item) => item[precondition.field] === precondition.value);
     }
     default:
       throw new Error(`unknown precondition type: ${precondition.type}`);
@@ -111,26 +105,25 @@ function versionContext() {
 function parseArguments(argv) {
   const { values, positionals } = parseArgs({
     args: argv, allowPositionals: true,
-    options: { only: { type: 'string' }, 'darwin-pins': { type: 'string' }, 'installed-host-evidence': { type: 'string' } },
+    options: { only: { type: 'string' }, 'darwin-pins': { type: 'string' }, 'installed-host-evidence': { type: 'string' },
+      'native-executor-evidence': { type: 'string' } },
   });
   const [release] = positionals;
-  const { 'darwin-pins': darwinPins, 'installed-host-evidence': installedHostEvidence } = values;
+  const { 'darwin-pins': darwinPins, 'installed-host-evidence': installedHostEvidence,
+    'native-executor-evidence': nativeExecutorEvidence } = values;
   if (positionals.length !== 1 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(release) || darwinPins === '' ||
-    (installedHostEvidence !== undefined && !(darwinPins && installedHostEvidence))) {
+    [installedHostEvidence, nativeExecutorEvidence].some(path => path !== undefined && !(darwinPins && path))) {
     throw new Error('usage: node scripts/collect-release-evidence.mjs <release-id> [--only T00,T01] ' +
-      '[--darwin-pins <file> [--installed-host-evidence <dir>]]');
+      '[--darwin-pins <file> [--installed-host-evidence <dir>] [--native-executor-evidence <dir>]]');
   }
   const only = (values.only ?? '').split(',').map(value => value.trim()).filter(Boolean);
-  return { release, only, darwinPins, installedHostEvidence };
+  return { release, only, darwinPins, installedHostEvidence, nativeExecutorEvidence };
 }
 
-async function readReviewedInstalledHost(installedHostEvidence, hostAcceptance, commit) {
-  if (!installedHostEvidence) return;
-  if (!hostAcceptance) throw new Error('installed-host receipt pin missing');
-  const directory = resolve(installedHostEvidence);
+function bundleReader(path) {
+  const directory = resolve(path);
   const admission = admitReadRoot(directory, { allowAncestorEntriesChange: true });
-  return verifyInstalledHostEvidence(path => readRegularFile(join(directory, path), RELEASE_LIMITS.artifactBytes, admission),
-    { ...hostAcceptance, commit });
+  return relative => readRegularFile(join(directory, relative), RELEASE_LIMITS.artifactBytes, admission);
 }
 
 const options = parseArguments(process.argv.slice(2));
@@ -141,7 +134,13 @@ const tasks = Object.keys(releaseEvidencePlan)
   .sort();
 const approved = options.darwinPins ? await readDarwinAcceptancePins(options.darwinPins) : undefined;
 if (approved && approved.source.commit !== versions.code) throw new Error('Darwin pins candidate commit mismatch');
-const installedHost = await readReviewedInstalledHost(options.installedHostEvidence, approved?.hostAcceptance, versions.code);
+const installedHost = options.installedHostEvidence
+  ? await verifyInstalledHostEvidence(bundleReader(options.installedHostEvidence), { ...approved?.hostAcceptance, commit: versions.code })
+  : undefined;
+const nativeExecutor = options.nativeExecutorEvidence
+  ? await verifyNativeExecutorEvidence(bundleReader(options.nativeExecutorEvidence), { ...approved?.nativeExecutorAcceptance, commit: versions.code })
+  : undefined;
+if (installedHost && nativeExecutor) requireSameAcceptanceHost(nativeExecutor.host, installedHost.host);
 const pilotTracePath = process.env.PATRICK_T25_REVIEWED_TRACES;
 const providerPilot = tasks.includes('T25') && pilotTracePath && approved?.providerPilotAcceptance
   ? await verifyReviewedPilotTraces(pilotTracePath, { ...approved.providerPilotAcceptance, commit: versions.code })
@@ -170,6 +169,9 @@ if (installedHost && tasks.some(task => releaseEvidencePlan[task].scenarios.some
 if (providerPilot) {
   for (const [path, bytes] of providerPilot) writeEvidence(path, bytes);
 }
+if (nativeExecutor && tasks.includes('T09')) {
+  for (const [path, bytes] of nativeExecutor.files) writeEvidence(path, bytes);
+}
 
 const summary = { scenarios: 0, passed: 0, failed: 0, blocked: 0, pending: 0 };
 const collectedTasks = [];
@@ -181,9 +183,11 @@ for (const task of tasks) {
     process.stdout.write(`${task}/${scenario.id} … `);
     const hostReceipt = scenario.installedHostAcceptance && installedHost?.files.get(installedHostEvidenceFile);
     const pilotReceipt = scenario.providerPilotAcceptance && providerPilot?.get(providerPilotEvidenceFile);
-    const receipt = hostReceipt || pilotReceipt;
+    const executorReceipt = scenario.nativeExecutorAcceptance && nativeExecutor?.files.get(nativeExecutorEvidenceFile);
+    const receipt = hostReceipt || pilotReceipt || executorReceipt;
     const missingCommand = !scenario.command && !receipt;
-    const blocked = (missingCommand && !scenario.providerPilotAcceptance) || evaluatePrecondition(scenario.blockedBy);
+    const blocked = (missingCommand && !scenario.providerPilotAcceptance && !scenario.nativeExecutorAcceptance) ||
+      evaluatePrecondition(scenario.blockedBy);
     const pending = !blocked && (missingCommand || evaluatePrecondition(scenario.pendingBy));
     const skip = missingCommand || (blocked && scenario.skipWhenBlocked) || (pending && scenario.skipWhenPending);
     const blockedReason = scenario.blockedReason ?? 'prerequisite missing';
@@ -197,13 +201,14 @@ for (const task of tasks) {
     summary.scenarios += 1;
     summary[status] += 1;
 
-    const evidenceFile = hostReceipt ? installedHostEvidenceFile : pilotReceipt ? providerPilotEvidenceFile
+    const evidenceFile = hostReceipt ? installedHostEvidenceFile : pilotReceipt ? providerPilotEvidenceFile : executorReceipt ? nativeExecutorEvidenceFile
       : join('evidence', task, `${scenario.id}.log`);
     if (!receipt) writeEvidence(evidenceFile, run.output);
 
     const record = {
       id: scenario.id,
-      command: scenario.command ?? (hostReceipt ? 'verifyInstalledHostEvidence' : pilotReceipt ? 'verifyReviewedPilotTraces' : 'unavailable'),
+      command: scenario.command ?? (hostReceipt ? 'verifyInstalledHostEvidence' : pilotReceipt ? 'verifyReviewedPilotTraces'
+        : executorReceipt ? 'verifyNativeExecutorEvidence' : 'unavailable'),
       kind: scenario.kind,
       exitCode: run.exitCode,
       status,

@@ -22,7 +22,8 @@ export async function readDarwinAcceptancePins(pinsPath) {
   const pins = JSON.parse(await readInput(pinsPath, RELEASE_LIMITS.artifactBytes));
   const hasHostPin = !!pins && Object.hasOwn(pins, 'installedHostAcceptanceSha256');
   const hasPilotPin = !!pins && Object.hasOwn(pins, 'providerPilotAcceptanceSha256');
-  requireCondition(pins && Object.keys(pins).length === architectures.length + Number(hasHostPin) + Number(hasPilotPin) &&
+  const hasExecutorPin = !!pins && Object.hasOwn(pins, 'nativeExecutorAcceptanceSha256');
+  requireCondition(pins && Object.keys(pins).length === architectures.length + Number(hasHostPin) + Number(hasPilotPin) + Number(hasExecutorPin) &&
     architectures.every(arch => Object.hasOwn(pins, arch)), 'expected deployment pins for exactly arm64 and x64');
   for (const arch of architectures) {
     const { expected, policy } = pins[arch] ?? {};
@@ -35,13 +36,19 @@ export async function readDarwinAcceptancePins(pinsPath) {
     canonicalize(schema) === canonicalize(pins.x64.expected.schema), 'both deployment pins must describe one release');
   let hostAcceptance;
   let providerPilotAcceptance;
-  if (hasHostPin || hasPilotPin) {
+  let nativeExecutorAcceptance;
+  if (hasHostPin || hasPilotPin || hasExecutorPin) {
     const assets = {};
     for (const arch of architectures) {
       const { packageSha256 } = pins[arch].expected;
+      const { manifestSha256 } = pins[arch];
       requireCondition(typeof packageSha256 === 'string' && /^[0-9a-f]{64}$/.test(packageSha256),
         `reviewed acceptance requires the exact ${arch} package digest`);
-      assets[arch] = { packageSha256 };
+      if (hasExecutorPin || manifestSha256 !== undefined) {
+        requireCondition(typeof manifestSha256 === 'string' && /^[0-9a-f]{64}$/.test(manifestSha256),
+          `reviewed acceptance requires the exact ${arch} manifest digest`);
+      }
+      assets[arch] = { packageSha256, manifestSha256 };
     }
     if (hasHostPin) {
       const receiptSha256 = pins.installedHostAcceptanceSha256;
@@ -55,13 +62,20 @@ export async function readDarwinAcceptancePins(pinsPath) {
         'invalid provider-pilot receipt pin');
       providerPilotAcceptance = { receiptSha256, assets };
     }
+    if (hasExecutorPin) {
+      const receiptSha256 = pins.nativeExecutorAcceptanceSha256;
+      requireCondition(typeof receiptSha256 === 'string' && /^[0-9a-f]{64}$/.test(receiptSha256),
+        'invalid native executor receipt pin');
+      nativeExecutorAcceptance = { receiptSha256, assets };
+    }
   }
-  return { pins, source, version, hostAcceptance, providerPilotAcceptance };
+  return { pins, source, version, hostAcceptance, providerPilotAcceptance, nativeExecutorAcceptance };
 }
 
 export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
   const assets = [arm64Path, x64Path];
-  const { pins, source, version, hostAcceptance, providerPilotAcceptance } = await readDarwinAcceptancePins(pinsPath);
+  const { pins, source, version, hostAcceptance, providerPilotAcceptance, nativeExecutorAcceptance } =
+    await readDarwinAcceptancePins(pinsPath);
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'patrick-signed-assets-'));
   const staging = { withExclusiveReadRoot: read => read(directory) };
   const receipts = {};
@@ -74,6 +88,8 @@ export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
         const { expected, policy } = pins[arch];
         const checked = await verifyEmittedRuntimeCandidate(staged, { staging, expected, policy });
         const { packageSha256, manifestSha256, materialSha256, inventorySha256, nativeSha256 } = checked;
+        requireCondition(pins[arch].manifestSha256 === undefined || pins[arch].manifestSha256 === manifestSha256,
+          'signed manifest differs from reviewed digest');
         receipts[arch] = { packageSha256, manifestSha256, materialSha256, inventorySha256, nativeSha256 };
       } catch (error) {
         throw new Error(`${arch}: ${error.message}`, { cause: error });
@@ -84,7 +100,8 @@ export async function verifySignedDarwinAssets(pinsPath, arm64Path, x64Path) {
   }
   return { status: 'verified-signed-darwin-assets', commit: source.commit, version, assets: receipts,
     ...(hostAcceptance && { installedHostAcceptanceSha256: hostAcceptance.receiptSha256 }),
-    ...(providerPilotAcceptance && { providerPilotAcceptanceSha256: providerPilotAcceptance.receiptSha256 }) };
+    ...(providerPilotAcceptance && { providerPilotAcceptanceSha256: providerPilotAcceptance.receiptSha256 }),
+    ...(nativeExecutorAcceptance && { nativeExecutorAcceptanceSha256: nativeExecutorAcceptance.receiptSha256 }) };
 }
 
 if (import.meta.main) {
