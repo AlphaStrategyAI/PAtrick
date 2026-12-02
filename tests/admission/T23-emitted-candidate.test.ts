@@ -3992,13 +3992,14 @@ runTest('verifies both signed Darwin assets against independent release pins and
   }
 }, 30_000);
 
-runTest('promotes only the reviewed Darwin pair after draft readback and safely re-verifies the published release', async () => {
+runTest('promotes the reviewed Darwin pair and universal installer after draft and published readback', async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'darwin-promotion-'));
   try {
     const arm64 = await offlineSignedFixture(join(dir, 'arm64'), 'arm64', 'deployment-complete');
     const x64 = await offlineSignedFixture(join(dir, 'x64'), 'x64', 'deployment-complete');
     const pinFile = join(dir, 'pins.json');
-    const paths = [join(dir, 'patrick-darwin-arm64.signed.json'), join(dir, 'patrick-darwin-x64.signed.json')];
+    const paths = ['patrick-darwin-arm64.signed.json', 'patrick-darwin-x64.signed.json',
+      'patrick-darwin-universal.tar.gz'].map(name => join(dir, name));
     await cp(arm64.path, paths[0]);
     await cp(x64.path, paths[1]);
     const pins = {
@@ -4014,6 +4015,26 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     };
     const commit = arm64.expected.source.commit;
     const version = arm64.expected.version;
+    const bundle = join(dir, 'bundle');
+    const entry = Buffer.from('universal installer fixture');
+    const targets = Object.fromEntries(await Promise.all(['arm64', 'x64'].map(async (arch, index) => {
+      await mkdir(join(bundle, arch), { recursive: true });
+      const runtime = await readFile(paths[index]);
+      await writeFile(join(bundle, arch, 'runtime.signed.json'), runtime);
+      return [arch, { members: { 'runtime.signed.json': { sha256: sha256(runtime), bytes: runtime.length } } }];
+    })));
+    const installerManifest = bytes({
+      format: 'patrick-darwin-installer-v1', sourceCommit: commit, version, schema: arm64.expected.schema,
+      keySha256: sha256(Buffer.from(keys.publicKey.export({ format: 'jwk' }).x!, 'base64url')),
+      entrySha256: sha256(entry), targets,
+    });
+    await writeFile(join(bundle, 'patrick-install'), entry, { mode: 0o555 });
+    await writeFile(join(bundle, 'install-manifest.json'), installerManifest);
+    await writeFile(join(bundle, 'install-manifest.ed25519'), sign(null, installerManifest, keys.privateKey));
+    child(['-czf', paths[2], '-C', dir, 'bundle'], dir, '/usr/bin/tar');
+    const reviewedArchive = await readFile(paths[2]);
+    const installer = { archiveSha256: sha256(reviewedArchive), manifestSha256: sha256(installerManifest),
+      entrySha256: sha256(entry), publicKey };
     const tag = `v${version}`;
     const versions = { code: commit, node: process.version };
     const manifest = join(evidenceRoot, 'manifest.json');
@@ -4032,13 +4053,14 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
       sourceCommit: commit, packages: { arm64: observed.packageSha256, x64: x64.expected.packageSha256 },
     });
     const routeEvidence = providerPilot.save();
-    async function writeReviewedReports(manifestSha256: string) {
+    async function writeReviewedReports(manifestSha256: string, installerPin = installer) {
       host.receipt.candidate.manifestSha256 = manifestSha256;
       const hostEvidence = host.save();
       const executorEvidence = nativeExecutor.save();
       await writeFile(pinFile, JSON.stringify({
         arm64: { ...pins.arm64, manifestSha256: observed.manifestSha256 },
         x64: { ...pins.x64, manifestSha256: observedX64.manifestSha256 },
+        installer: installerPin,
         installedHostAcceptanceSha256: hostEvidence.evidenceSha256,
         providerPilotAcceptanceSha256: routeEvidence.evidenceSha256, nativeExecutorAcceptanceSha256: executorEvidence.evidenceSha256 }));
       for (const [task, { scenarios }] of Object.entries(releaseEvidencePlan)) {
@@ -4077,7 +4099,7 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     })));
     let release: { id: number; tag_name: string; draft: boolean; target_commitish: string; assets: typeof assets } | undefined;
     let tagCommit: string | undefined;
-    let badReadback = true;
+    let corruptReadback: number | undefined = 1;
     async function github(args: string[], output?: string) {
       const [command, action, endpoint] = args;
       calls.push(args.join(' '));
@@ -4100,7 +4122,7 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
       }
       if (output && endpoint?.startsWith(`repos/${repo}/releases/assets/`)) {
         const index = assets.findIndex(asset => endpoint.endsWith('/' + asset.id));
-        if (badReadback && index === 1) await writeFile(output, 'changed draft bytes');
+        if (corruptReadback === index) await writeFile(output, 'changed readback bytes');
         else await cp(paths[index], output);
         return '';
       }
@@ -4119,6 +4141,30 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     expect(calls).toEqual([]);
 
     await writeReviewedReports(observed.manifestSha256);
+    const reviewedPins = await readFile(pinFile);
+    const pinsWithoutInstaller = JSON.parse(reviewedPins.toString());
+    delete pinsWithoutInstaller.installer;
+    await writeFile(pinFile, JSON.stringify(pinsWithoutInstaller));
+    await expect(promote()).rejects.toThrow(/reviewed universal installer pin is required/);
+    expect(calls).toEqual([]);
+    await writeReviewedReports(observed.manifestSha256, { ...installer, archiveSha256: '0'.repeat(64) });
+    await expect(promote()).rejects.toThrow(/installer archive digest mismatch/);
+    expect(calls).toEqual([]);
+    const wrongPublicKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }).toString();
+    await writeReviewedReports(observed.manifestSha256, { ...installer, publicKey: wrongPublicKey });
+    await expect(promote()).rejects.toThrow(/installer signature verification failed/);
+    expect(calls).toEqual([]);
+    const bundledRuntime = join(bundle, 'arm64', 'runtime.signed.json');
+    const alteredRuntime = await readFile(bundledRuntime);
+    alteredRuntime[0] ^= 1;
+    await writeFile(bundledRuntime, alteredRuntime);
+    child(['-czf', paths[2], '-C', dir, 'bundle'], dir, '/usr/bin/tar');
+    await writeReviewedReports(observed.manifestSha256, { ...installer, archiveSha256: sha256(await readFile(paths[2])) });
+    await expect(promote()).rejects.toThrow(/installer arm64 runtime differs from the accepted envelope/);
+    expect(calls).toEqual([]);
+    await writeFile(paths[2], reviewedArchive);
+    await writeFile(pinFile, reviewedPins);
+
     const launchReadback = join(evidenceRoot, nativeExecutor.receipt.backends.codex.readbacks.actualLaunch.path);
     const originalLaunchReadback = await readFile(launchReadback);
     await writeFile(launchReadback, 'changed after review');
@@ -4163,14 +4209,23 @@ runTest('promotes only the reviewed Darwin pair after draft readback and safely 
     await expect(promote()).rejects.toThrow(/draft readback.*finished package digest mismatch/);
     expect(release?.draft).toBe(true);
     expect(calls.some(call => call.includes('PATCH'))).toBe(false);
-    badReadback = false;
-    await expect(promote()).resolves.toMatchObject({ status: 'published', commit, tag });
+    corruptReadback = 2;
+    await expect(promote()).rejects.toThrow(/draft readback.*installer archive digest mismatch/);
+    expect(release?.draft).toBe(true);
+    expect(calls.some(call => call.includes('PATCH'))).toBe(false);
+    corruptReadback = undefined;
+    await expect(promote()).resolves.toMatchObject({
+      status: 'published', commit, tag, installer: { archiveSha256: installer.archiveSha256 },
+    });
     expect(release?.draft).toBe(false);
     expect(calls.filter(call => call.startsWith('release create'))).toHaveLength(1);
     expect(calls.filter(call => call.startsWith('release upload'))).toHaveLength(1);
     expect(calls.filter(call => call.includes('PATCH'))).toHaveLength(1);
     const patch = calls.findIndex(call => call.includes('PATCH'));
-    expect(calls.slice(patch + 1).filter(call => call.includes('/releases/assets/'))).toHaveLength(2);
+    expect(calls.slice(patch + 1).filter(call => call.includes('/releases/assets/'))).toHaveLength(3);
+    corruptReadback = 2;
+    await expect(promote()).rejects.toThrow(/published readback.*installer archive digest mismatch/);
+    corruptReadback = undefined;
     await expect(promote()).resolves.toMatchObject({ status: 'published', commit, tag });
     expect(calls.filter(call => call.includes('PATCH'))).toHaveLength(1);
   } finally {

@@ -489,7 +489,7 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 
 `patrick init / doctor / install / start / stop / backup / restore / upgrade / uninstall` 为固定维护入口。一个签名安装入口根据本机原生架构选择 `arm64` 或 `x64`。包内含锁定的 Node、匹配其 ABI 的 SQLite 原生模块、Web 产物、Autoloop、宿主控制器和本机 HTTPS 所需组件。清单和 SBOM 按架构绑定各组件摘要。Homebrew、npm、Xcode 和源码编译属于构建环境，普通安装使用随包运行时。Lima、来宾镜像与虚拟机启动器从当前发行物、预检、运行诊断与回退路径移除。
 
-T23以锁定版本在 macOS arm64 与 x64 分别构建候选包，使用 GitHub Actions 构建产物交给 T25 验收。每份安装包附目标 OS/架构、提交 SHA、SHA-256、签名和 SBOM。Linux用于 CI。T26将同一批通过验收的字节上传到指定版本的 GitHub Release，安装器和升级器下载明确版本后按签名清单校验；候选包验收后保留原摘要至发布。构建和 PR 测试只读仓库，签名及发布权限限独立的发布作业。[Actions 构建产物](https://docs.github.com/en/actions/tutorials/store-and-share-data) · [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
+T23以锁定版本在 macOS arm64 与 x64 分别构建候选包，使用 GitHub Actions 构建产物交给 T25 验收。每份安装包附目标 OS/架构、提交 SHA、SHA-256、签名和 SBOM。Linux用于 CI。T26将统一安装归档及其中两份已验收的签名运行时上传到指定版本的 GitHub Release。安装器和升级器下载明确版本后按签名清单校验，候选包验收后保留原摘要至发布。构建和 PR 测试只读仓库，签名及发布权限限独立的发布作业。[Actions 构建产物](https://docs.github.com/en/actions/tutorials/store-and-share-data) · [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
 
 1. 安装入口只用系统已有组件验签，核对所选架构、各载荷的大小和摘要、磁盘及目录权限。管理员在可信本机入口确认后，安装器启动随包的 Node，登记实例和后台账户，初始化数据库、本地 RecoverySet 所需配置、launchd 及固定同源 HTTPS。
 2. 本人通过可信本机引导绑定通行密钥。零模型 CLI 时也能登录工作台，查看服务状态和配置值的来源，登记获准的本地资料。
@@ -1753,7 +1753,8 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 从构建 `46458336586` 下载提交 `30f90f28` 的双架构候选，复验原生宿主控制器及四项签名前执行记录。演练包通过联合验签，拒绝不匹配的签名、包摘要和架构。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json)
 - [x] 使用本机专用发布密钥签出构建 `46597554415` 的双架构候选，绑定提交 `2b11aad5`。复核归档、执行记录和宿主控制器，再对留存的签名包做联合验签。[双架构发布签名回执](../operations/evidence/t23-signed-darwin-2b11aad5.json)
 - [x] 实现通用 `patrick-install`。系统框架先验签并选架构，再以签名清单和 SBOM 核对运行时。`verify` 返回核验结果，`stage` 交付已校验的候选、安装 pins 和材料目录。`tests/admission/T23-signed-installer.test.mjs` 的 11 项测试使用测试签名与 Mach-O 结构夹具，覆盖通用入口验签、架构选择、拦截不完整或不匹配的载荷，以及签出前核对两种架构。[统一安装入口](../operations/release-report.md#统一安装入口)
-- [x] 对 `e2fd3be7` 的双架构实际载荷签出通用入口。归档解包后复验入口签名，拒绝改动签名和错架构载荷，并在 `arm64` 上读回随包 Node、SQLite ABI、首装 CLI、Autoloop 闭包和控制器。Web 材料已纳入签名包，回环 HTTPS、可信分发、系统登记和激活仍按下一项验收。[通用入口读回](../operations/evidence/t23-signed-universal-installer-e2fd3be7.json)
+- [x] 对 `e2fd3be7` 的双架构实际载荷签出通用入口。归档解包后复验入口签名，拒绝改动签名和错架构载荷，并在 `arm64` 上读回随包 Node、SQLite ABI、首装 CLI、Autoloop 闭包和控制器。[通用入口读回](../operations/evidence/t23-signed-universal-installer-e2fd3be7.json)
+- [ ] 从可信分发渠道下载同一签名归档，核对独立登记的入口、清单、归档和两份签名包摘要。从系统自带环境启动本机架构载荷并读回 Node、SQLite ABI、Web、Autoloop、控制器和本机 HTTPS。Intel 载荷在对应架构的托管准入环境验证。系统登记和激活按本节后续步骤验收。
 - [x] 从 `scripts/pack-release.mjs` 和 `deploy/lib/deployment-templates.mjs` 退役来宾配方及启动器，首装预览只按发行与数据目录计算容量。使用退役前签出、独立固定摘要的包验证历史读回。用原操作 ID 回归旧签名计划已完成及已发布却丢失响应两种情况，核对读回或补记回执后发布次数不变。新签名、首装或后继发布拒绝旧清单，新的操作按新布局预览并批准。[兼容验证](../operations/release-report.md#历史来宾清单读回)
 - [x] 受保护的宿主 CLI 可按登记的 Service 数据根和后继包生成升级预览。签名夹具复验 Service 停止时仍能核对原代次和原生后继包，发现登记的数据根或遗留目录不符时阻止预览，并保全原选择和数据库。[升级入口](../operations/恢复与升级.md#升级与回退)
 - [x] 经批准的宿主停机可在两把写者锁和安装租约内处理前次开机的 Service 活跃记录。核对会话对应的签名代次、文件时间、已卸载的登记作业和 Service 账户进程，保全原始记录后才签出停机回执。签名停机夹具验证归档顺序及回执重取，登记 Mac 的实际停机与后继代次切换仍按下一项取证。[停机与升级](../operations/恢复与升级.md#升级与回退)
@@ -1862,7 +1863,8 @@ export function automaticCompletion(finalFacts) {
 - [x] 将 T22、T23、T27 的单机实测回执和逐项读回接入采集和发布准入。完整复核绑定独立审核的回执摘要，发布前将回执内的包及清单摘要与实际验签结果比对。[回执合同](../operations/release-report.md#登记单机实测回执)
 - [x] 将冻结质量门槛、最近周维护的用时、隔离恢复及升级/回退计时和发布问题处置接入 T26 采集。条件未达到时保留样本和失败原因，实际计时与试点结果另行验收。[试点复核入口](../operations/维护手册.md#发布复核)
 - [x] 接入固定版 Autoloop 每周维护规则和 Service 专用 worker。由 Hub 所有者视图读回登记范围的标准、委托、候选升级、来源、网络与备份摘要，保留未观测项。运行 `npm exec -- vitest run tests/integration/T26-weekly-maintenance.test.ts` 验证固定 Hub 的调度、范围和回执。[周维护流程](../operations/维护手册.md#每周维护)
-- [ ] 重跑 T26并校验真实发布证据清单。预期全部任务有对应证据，P0/P1 已处置，P2 有处理责任和期限；unknown 及样本局限可见。完成每周维护与隔离恢复计时后，从 T23工作流发布 T25已验收的双架构候选包。发布前后的两份包都按[签名资产复验流程](../operations/release-report.md#复验已签名的-darwin-资产)核对摘要和签名。提交 `docs: record pilot evidence and operating procedures`。
+- [x] 发布作业接收经独立批准的统一安装归档及两份签名运行时，从归档内复核入口、签名清单和两份 envelope，草稿和发布后的读回均使用同一验收文件。[发布复核](../operations/release-report.md#从验收产物发布)
+- [ ] 重跑 T26并校验真实发布证据清单。预期全部任务有对应证据，P0/P1 已处置，P2 有处理责任和期限，unknown 及样本局限可见。完成每周维护与隔离恢复计时后，从 T23工作流发布统一安装归档及 T25已验收的双架构候选包。发布前后的三份资产都按[签名资产复验流程](../operations/release-report.md#复验已签名的-darwin-资产)核对摘要和签名。提交 `docs: record pilot evidence and operating procedures`。
 
 ### T28 中英文 README
 

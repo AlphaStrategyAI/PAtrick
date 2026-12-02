@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { checkReleaseEvidence } from './check-release-evidence.mjs';
 import { verifySignedDarwinAssets } from './verify-signed-darwin-assets.mjs';
 
-const assetNames = ['patrick-darwin-arm64.signed.json', 'patrick-darwin-x64.signed.json'];
+const assetNames = ['patrick-darwin-arm64.signed.json', 'patrick-darwin-x64.signed.json', 'patrick-darwin-universal.tar.gz'];
 const commitPattern = /^[0-9a-f]{40}$/;
 
 function requireCondition(condition, message) {
@@ -99,7 +99,7 @@ export async function promoteDarwinRelease({ repo, pinFile, artifactRoot }, gith
   let release = await readRelease();
   if (!release) {
     await github(['release', 'create', tag, '--repo', repo, '--draft', '--target', commit,
-      '--title', `PAtrick ${version}`, '--notes', 'Accepted PAtrick macOS deployment packages.',
+      '--title', `PAtrick ${version}`, '--notes', 'Download patrick-darwin-universal.tar.gz to install on macOS. The two signed runtime envelopes are also provided for verification and upgrades.',
       ...(version.includes('-') ? ['--prerelease'] : [])]);
     release = await readRelease();
     requireCondition(release?.draft, 'draft release could not be read back');

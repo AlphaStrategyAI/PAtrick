@@ -68,11 +68,14 @@ node scripts/sign-runtime-candidate.mjs "$work" "$materials" "$signing_input" \
 
 将 T25 接受的 `deployment-complete` 包的 `expected` 和 `policy` 分别保存到可信目录下的 `trusted-pins.json`。文件顶层含 `arm64` 和 `x64`，每个架构对应一组 `expected` 和 `policy`。两组预期绑定同一提交的源码身份、版本和 schema 范围。`expected` 包含最终签名 envelope 的 `packageSha256`，`policy` 包含可信 Ed25519 公钥、执行报告和必验记录的 SHA-256。
 
+在同一验收文件的 `installer` 中登记独立核准的 `archiveSha256`、`manifestSha256`、`entrySha256` 和安装入口的 Ed25519 `publicKey`（PEM）。归档名为 `patrick-darwin-universal.tar.gz`，顶层 `bundle/` 包含入口、清单、分离签名及两个架构目录。使用签名与本机读回时留存的归档字节。
+
 ```sh
-node scripts/verify-signed-darwin-assets.mjs "$trusted_pins" "$arm64_envelope" "$x64_envelope"
+node scripts/verify-signed-darwin-assets.mjs "$trusted_pins" \
+  "$arm64_envelope" "$x64_envelope" "$universal_archive"
 ```
 
-发布前对待上传包运行一次，发布后对重新下载的两份资产使用同一份验收文件复验。输入文件须位于物理路径下。两份包都通过后才输出提交、版本和每个架构的包、清单、材料、库存与原生模块摘要。任一包或信任材料不匹配时退出非零。发布决策还需核对 T26 的完整试点及任务证据。
+发布前对待上传材料运行一次，发布后对重新下载的三份资产使用同一份验收文件复验。输入文件须位于物理路径下。复验核对归档摘要、外层签名、入口摘要及归档内两份 envelope 的精确字节，再输出提交、版本和各资产摘要。省略归档参数可复验历史的双架构运行时。T26 正式发布需要三份资产和完整试点证据。
 
 ### 登记单机实测回执
 
@@ -103,7 +106,7 @@ T09 实测后，将脱敏回执放在 `evidence/native-executor-acceptance.json`
 
 ### 从验收产物发布
 
-在受保护的签名和验收流程中，用 `actions/upload-artifact@v4` 上传已审核的发布目录，并保留其 `artifact-id` 和所属运行 ID。目录根包含 `patrick-darwin-arm64.signed.json`、`patrick-darwin-x64.signed.json` 和 `release-evidence/`。证据目录使用 `manifest.json`、`tasks/` 和清单引用的脱敏原始证据。此仓库公开，上传前须完成证据脱敏并核验可公开范围。
+在受保护的签名和验收流程中，用 `actions/upload-artifact@v4` 上传已审核的发布目录，并保留其 `artifact-id` 和所属运行 ID。目录根包含 `patrick-darwin-arm64.signed.json`、`patrick-darwin-x64.signed.json`、`patrick-darwin-universal.tar.gz` 和 `release-evidence/`。证据目录使用 `manifest.json`、`tasks/` 和清单引用的脱敏原始证据。此仓库公开，上传前须完成证据脱敏并核验可公开范围。
 
 在 GitHub 的 `darwin-release` 环境中登记 `PATRICK_DARWIN_PROMOTION_ARTIFACT_ID` 和 `PATRICK_DARWIN_ACCEPTANCE_PINS`，分别保存审核后的产物 ID 和上节所述双架构验收 JSON。手动运行 `release-darwin.yml` 时填入该产物所属的 `promotion_run_id`。作业按登记的产物 ID 下载输入，用签名包的提交 SHA 核对完整证据，再按包版本建立 `v<version>` Release 草稿。留空时运行候选构建。
 
@@ -111,7 +114,7 @@ GitHub 要求默认分支包含该工作流文件才能手动触发。受保护�
 
 发布作业默认使用 `GITHUB_TOKEN`。若候选相对默认分支修改了 `.github/workflows/`，GitHub 要求发布令牌额外具备 `Workflows: write` 权限。这种情况下通过同一环境的 `PATRICK_DARWIN_RELEASE_TOKEN` 引用已获准的仓库发布令牌。
 
-作业从草稿下载两个资产并复验，通过后才发布。随后重新下载已发布资产，核对版本标签的提交、包摘要和签名，并将复验回执写入作业日志。重跑时会复核同版本的草稿或已发布资产，草稿中缺失的预期文件可以补传。发现资产不符时作业失败，已有资产保留供核查。
+作业从草稿下载三份资产并复验，通过后才发布。随后重新下载已发布资产，核对版本标签的提交、安装归档及两份运行时的摘要和签名，并将复验回执写入作业日志。重跑时会复核同版本的草稿或已发布资产，草稿中缺失的预期文件可以补传。发现资产不符时作业失败，已有资产保留供核查。
 
 ## 双架构构建与产物读回
 
