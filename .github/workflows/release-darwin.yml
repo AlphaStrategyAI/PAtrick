@@ -19,6 +19,7 @@ on:
       - 'scripts/observe-runtime-execution.mjs'
       - 'scripts/runtime-execution-scenario.mjs'
       - 'scripts/pack-release.mjs'
+      - 'scripts/pack-darwin-installer.mjs'
       - 'scripts/check-release-evidence.mjs'
       - 'scripts/check-pilot-traces.mjs'
       - 'scripts/collect-release-evidence.mjs'
@@ -31,6 +32,7 @@ on:
       - 'tests/admission/T23-controlled-role-launch.test.ts'
       - 'tests/admission/T23-emitted-candidate.test.ts'
       - 'tests/admission/T23-host-registry.test.ts'
+      - 'tests/admission/T23-signed-installer.test.mjs'
       - 'tests/admission/T27-apfs-identity.test.ts'
       - 'tests/admission/T27-native-access.test.ts'
       - 'tests/support/pilot-trace.ts'
@@ -51,6 +53,7 @@ on:
       - 'scripts/observe-runtime-execution.mjs'
       - 'scripts/runtime-execution-scenario.mjs'
       - 'scripts/pack-release.mjs'
+      - 'scripts/pack-darwin-installer.mjs'
       - 'scripts/check-release-evidence.mjs'
       - 'scripts/check-pilot-traces.mjs'
       - 'scripts/collect-release-evidence.mjs'
@@ -63,6 +66,7 @@ on:
       - 'tests/admission/T23-controlled-role-launch.test.ts'
       - 'tests/admission/T23-emitted-candidate.test.ts'
       - 'tests/admission/T23-host-registry.test.ts'
+      - 'tests/admission/T23-signed-installer.test.mjs'
       - 'tests/admission/T27-apfs-identity.test.ts'
       - 'tests/admission/T27-native-access.test.ts'
       - 'tests/support/pilot-trace.ts'
@@ -322,6 +326,16 @@ jobs:
         with:
           name: patrick-darwin-${{ matrix.arch }}-unsigned-signing-input
           path: ${{ runner.temp }}/patrick-unsigned-signing-input/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Verify system installer admission and archive locked upstream inputs
+        run: |
+          node node_modules/vitest/vitest.mjs run tests/admission/T23-signed-installer.test.mjs --maxWorkers 1
+          node scripts/pack-darwin-installer.mjs fetch-archives "$TARGET_ARCH" "$RUNNER_TEMP/patrick-installer-inputs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patrick-darwin-${{ matrix.arch }}-installer-upstream-inputs
+          path: ${{ runner.temp }}/patrick-installer-inputs/
           if-no-files-found: error
           retention-days: 90
 

@@ -276,7 +276,19 @@ Service 监督入口启动时，通过登记端点发送随机值，并要求接
 
 初装入口可从已核验的 `runtime/cli.mjs` 载入 `createFirstInstallCli(registration)`，注入宿主身份、发布信任材料和签名操作登记。该入口在服务数据库建立前即可预览、发布和读取已批准的签名包，并准备首个数据代次。后续代次选择及服务启动仍各自需要登记和验收。
 
-同一入口的 `roleLifecycleOperations` 支持已登记 Mac 的 `start` 和 `stop`。root 控制器使用 `roleLifecyclePlanSha256` 绑定命令、安装身份、当前签名选择和 `launchd` 作业文件的物理身份与摘要，再通过 `createDarwinRoleLifecycleEnrollment` 登记操作。启动按依赖顺序加载系统域作业，并在租约外调用宿主登记的只读探针，核对 Service、Hub、Worker 对同一代次和进程的就绪状态。写入启动观察前再次核对签名选择和进程。
+### 统一安装入口
+
+§6.2 安装材料使用一个通用 `patrick-install`。入口内置受审的 Ed25519 公钥，只用 macOS 的系统框架验签。它自动选择本机架构，在启动随包 Node 前核对所选材料的大小、SHA-256、发行提交、schema 和原生 Mach-O。签名清单逐架构绑定 Node、Caddy、控制器、许可证、安装引导及原候选的精确字节。外层 SBOM 绑定内层 SBOM、SQLite 的模块 ABI 和摘要。官方归档由构建端按固定摘要读取。[Node 26.13.0](https://github.com/nodejs/nodejs.org/blob/main/apps/site/pages/en/blog/release/v26.13.0.md) · [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)
+
+`node scripts/pack-darwin-installer.mjs prepare <inputs> <review.json> <new-draft>` 生成两架构草稿和待独立审签的清单摘要。每个 `<inputs>/<arch>` 需要当前已验收的 `runtime.signed.json`、`patrick-host-controller` 和 `fetch-archives` 取得的官方归档。`review.json` 提供既有双架构验收 `runtimePinsPath`、独立的 `installerPublicKeyPath`、按架构审核的 `controllerSha256`。两个路径字段相对于该文件解析。受保护签名端对核准的 `install-manifest.json` 生成 64 字节 Ed25519 分离签名。`seal <draft> <approved-manifest-sha256> <public-key> <signature>` 复核签名、入口和两架构材料后写入签名文件。
+
+从可信交付渠道核对 `patrick-install` 的 `entrySha256` 后，可运行 `patrick-install verify <bundle>` 或 `patrick-install stage <bundle> <new-private-path>`。暂存检查实际 Node/SQLite ABI、Caddy 版本、原生控制器及所签 CLI，并原子交付经过校验的候选、公开安装 pins 和材料目录。可信宿主可用其中的 Node 路径和摘要、`controllers/<sha256>/patrick-host-controller`、`pins.json` 和签名模板构造 `InstallPreviewEnrollment`，将原候选纳入登记的 `packages/<sha256>.json`。宿主继续提供身份、目录凭据、TLS 及操作授权。系统域登记、激活及最终分发验收仍走各自的发布门禁。
+
+2026-12-02，`arm64` Mac 以系统路径 `/usr/bin:/bin` 暂存演练包，启动随包 Node `v26.13.0` 并加载 SQLite `3.53.2`。候选来自 `45545c86`，包 SHA-256 为 `24f39986811afbf0a3a0b3c42a1f10f90e1a07a7b79166b0aa4334f3e983ad97`。同一候选返回 `INSTALL_BOOTSTRAP_PREVIEW`，回环 HTTPS 获得 `200`，错误 Host 返回 `421`，未信任 CA 的连接被拒。演练使用测试签名、临时目录和 Intel 结构夹具。正式双架构载荷、可信分发、真实系统登记和本人首登仍待验收。
+
+### 已登记实例的启停
+
+已安装的 `patrick` 维护入口通过 `roleLifecycleOperations` 支持已登记 Mac 的 `start` 和 `stop`。root 控制器使用 `roleLifecyclePlanSha256` 绑定命令、安装身份、当前签名选择和 `launchd` 作业文件的物理身份与摘要，再通过 `createDarwinRoleLifecycleEnrollment` 登记操作。启动按依赖顺序加载系统域作业，并在租约外调用宿主登记的只读探针，核对 Service、Hub、Worker 对同一代次和进程的就绪状态。写入启动观察前再次核对签名选择和进程。
 
 停机先按依赖顺序从系统域卸载入口和角色作业，由监督进程完成排空。控制器释放安装租约后等待 Service 和 Hub 的写者锁，再按恢复与升级的锁顺序重新取得安装租约。它核对原签名代次仍有效且角色未重载，然后卸载监督作业并写入停机观察。Service 活跃会话仍在、锁无法取得或有角色被并发启动时，操作保持未确认。磁盘上的作业定义供 `launchd` 在重启时加载。开发测试使用临时清单、真实签名日志及模拟的 `launchd`、选代和锁端口验证这些场景。系统域验收需要在已登记的 Mac 安装当前候选并配置宿主就绪探针。
 

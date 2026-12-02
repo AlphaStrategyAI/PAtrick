@@ -1709,7 +1709,7 @@ export async function installMissingTemplate(stagedPath, destination) {
 
 ### T23 总安装器和升级
 
-**文件** `.github/workflows/release-darwin.yml`、`scripts/pack-release.mjs`、`deploy/cli/patrick.mjs`、`deploy/lib/release.mjs`、`deploy/Caddyfile`、`deploy/launchd/com.patrick.service.plist`、`deploy/launchd/com.patrick.autoloop-hub.plist`、`deploy/launchd/com.patrick.autoloop-worker.plist`、`tests/admission/T23.test.ts`、`scripts/build-runtime.mjs`、`deploy/runtime/install-preview.ts`。
+**文件** `.github/workflows/release-darwin.yml`、`scripts/pack-release.mjs`、`scripts/pack-darwin-installer.mjs`、`deploy/installer/`、`deploy/cli/patrick.mjs`、`deploy/lib/release.mjs`、`deploy/Caddyfile`、`deploy/launchd/com.patrick.service.plist`、`deploy/launchd/com.patrick.autoloop-hub.plist`、`deploy/launchd/com.patrick.autoloop-worker.plist`、`tests/admission/T23.test.ts`、`tests/admission/T23-signed-installer.test.mjs`、`scripts/build-runtime.mjs`、`deploy/runtime/install-preview.ts`。
 
 **交接** `patrick init / doctor / install / start / stop / backup / restore / upgrade / uninstall` 接入 T03 的安全登记和 T22 的本地恢复，按所选功能调用 T21/T27。`canRestoreOldRelease(input): boolean` 供升级失败路径选择停留/回退。doctor 使用同一域、设备身份及连接回执。
 
@@ -1732,7 +1732,8 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 接通已登记宿主的 `start` 与 `stop`。签名操作绑定本机安装实例、当前代次选择和 `launchd` 文件清单。启动确认三角色就绪。停机和卸载由监督进程完成排空，按恢复与升级的顺序取得两把写者锁及安装租约，再核对代次与作业状态。定向测试使用临时清单及故障注入验证锁顺序、并发重载、持久活跃会话和签名回执重取。[启停登记与运行证据](../operations/release-report.md)
 - [x] 从构建 `46458336586` 下载提交 `30f90f28` 的双架构候选，复验原生宿主控制器及四项签名前执行记录。演练包通过联合验签，拒绝不匹配的签名、包摘要和架构。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json)
 - [x] 使用本机专用发布密钥签出构建 `46597554415` 的双架构候选，绑定提交 `2b11aad5`。复核归档、执行记录和宿主控制器，再对留存的签名包做联合验签。[双架构发布签名回执](../operations/evidence/t23-signed-darwin-2b11aad5.json)
-- [ ] 构建 §6.2 的单一安装入口和双架构完整运行时。用同一发行版本的签名清单与 SBOM 绑定 Node 二进制、匹配 ABI 的 SQLite 模块、Web、Autoloop、宿主及 HTTPS 组件的精确字节。在无预装 Node 的环境从签名入口验证正确载荷可启动，缺组件、摘要不符或错架构均在启动前拦截。
+- [x] 实现通用 `patrick-install`。系统框架先验签并选架构，再以签名清单和 SBOM 核对运行时。`verify` 返回核验结果，`stage` 交付已校验的候选、安装 pins 和材料目录。`tests/admission/T23-signed-installer.test.mjs` 的 11 项测试使用测试签名与 Mach-O 结构夹具，覆盖通用入口验签、架构选择、拦截不完整或不匹配的载荷，以及签出前核对两种架构。[统一安装入口](../operations/release-report.md#统一安装入口)
+- [ ] 对同一发行版本的 `arm64` 和 `x64` 实际载荷完成正式签名与可信分发核验。从系统自带环境启动对应载荷，记录入口与签名包摘要、Node 和 SQLite ABI、Web、Autoloop、控制器及 HTTPS 读回。可信宿主继续提供系统登记、TLS 与首装授权，按下方步骤完成系统域安装及激活。
 - [x] 从 `scripts/pack-release.mjs` 和 `deploy/lib/deployment-templates.mjs` 退役来宾配方及启动器，首装预览只按发行与数据目录计算容量。使用退役前签出、独立固定摘要的包验证历史读回。用原操作 ID 回归旧签名计划已完成及已发布却丢失响应两种情况，核对读回或补记回执后发布次数不变。新签名、首装或后继发布拒绝旧清单，新的操作按新布局预览并批准。[兼容验证](../operations/release-report.md#历史来宾清单读回)
 - [ ] 保持旧代次为 current，从登记的宿主升级入口验签原生后继包，再完成切换。验证登记过的旧目录内容保全，失踪或同名替换时迁移受阻。复验已安装实例的诊断和同机恢复，读回两库、本人原稿和本机 RecoverySet。旧来宾登录、配方或通过回执不授予新的执行权限，CLI 派工以 T09 的宿主准入为准。
 - [ ] 在无开发工具链、无虚拟机、无 CLI、无外部集成的登记 Mac 从签名入口安装。凭本人通行密钥登录，查看状态、配置来源。随后仅授权 Codex 和一份样例资料，生成可查看的方案并证实拒读相邻资料。整机重启后复核登录、三角色和原范围，继续运行。重复安装可重取结果，升级保护新写入，卸载保留本人数据。将受测候选的确切摘要交 T25。
