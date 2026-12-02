@@ -69,14 +69,20 @@ test('honors an enrolled loopback-only Caddy listener without altering previous 
   expect(() => renderDeploymentTemplates(sources, invalid)).toThrow('invalid deployment Caddy listener');
 });
 
-function fixture() {
+function fixture(legacyGuest = false) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-t23-'));
   temporary.push(root);
   const source = join(root, 'source');
-  mkdirSync(join(source, 'deploy/lima'), { recursive: true });
+  mkdirSync(join(source, 'deploy'), { recursive: true });
   writeFileSync(join(source, 'package.json'), '{"name":"fixture","version":"1.2.3"}\n');
   writeFileSync(join(source, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
-  writeFileSync(join(source, 'deploy/lima/executor.yaml'), 'arch: default\n');
+  writeFileSync(join(source, 'deploy/Caddyfile'), 'localhost\n');
+  if (legacyGuest) {
+    mkdirSync(join(source, 'deploy/lima'));
+    mkdirSync(join(source, 'scripts'));
+    writeFileSync(join(source, 'deploy/lima/executor.yaml'), 'arch: default\n');
+    writeFileSync(join(source, 'scripts/start-executor-vm.mjs'), '// retired launcher\n');
+  }
   const git = (...args: string[]) => execFileSync('git', args, { cwd: source, encoding: 'utf8' }).trim();
   git('init', '-q'); git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
@@ -108,12 +114,20 @@ describe('T23 finite release candidates', () => {
     await packRelease(f.options);
     expect(readFileSync(f.output).equals(first)).toBe(true);
     const bundle = signed(f);
-    expect(bundle.manifest.artifacts.filter((a: { path: string }) => a.path === 'source/deploy/lima/executor.yaml')).toHaveLength(1);
+    expect(bundle.manifest.artifacts.filter((a: { path: string }) => a.path === 'source/deploy/Caddyfile')).toHaveLength(1);
     const verified = await verifyRelease(f.output, { readRoot: f.root, policy: f.policy, expected: f.expected });
     expect(verified.status).toBe('verified-candidate');
     expect(verified.installable).toBe(false);
     expect(() => requireInstallableRelease(verified)).toThrow(/runtime-unavailable/);
     expect(() => requireInstallableRelease({ installable: true })).toThrow(/unverified/);
+  });
+  it('omits retired guest files even when packaging a source tree that still contains them', async () => {
+    const f = fixture(true);
+    await packRelease(f.options);
+    const bundle = signed(f);
+    for (const table of [bundle.manifest.inputs, bundle.manifest.artifacts, bundle.files]) {
+      expect(table.some((r: { path: string }) => /deploy\/lima\/|start-executor-vm/.test(r.path))).toBe(false);
+    }
   });
   it('rejects unsigned, untrusted and substituted candidate bytes', async () => {
     const f = fixture();
@@ -249,13 +263,13 @@ describe('T23 finite release candidates', () => {
   it('keeps the explicit commit tree when replacement refs are present', async () => {
     const f = fixture();
     const git = (...args: string[]) => execFileSync('git', args, { cwd: f.source, encoding: 'utf8' }).trim();
-    writeFileSync(join(f.source, 'deploy/lima/executor.yaml'), 'replacement tree');
+    writeFileSync(join(f.source, 'deploy/Caddyfile'), 'replacement tree');
     git('add', '.');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'replacement');
     git('replace', f.options.commit, git('rev-parse', 'HEAD'));
     await packRelease(f.options);
     const bundle = JSON.parse(readFileSync(f.output, 'utf8'));
-    expect(Buffer.from(bundle.files.find((file: { path: string }) => file.path === 'source/deploy/lima/executor.yaml').content, 'base64').toString()).toBe('arch: default\n');
+    expect(Buffer.from(bundle.files.find((file: { path: string }) => file.path === 'source/deploy/Caddyfile').content, 'base64').toString()).toBe('localhost\n');
   });
   it('ignores inherited repository redirection', async () => {
     const f = fixture(); const other = fixture();

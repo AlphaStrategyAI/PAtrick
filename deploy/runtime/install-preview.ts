@@ -11,10 +11,11 @@ import { openDatabase } from '@patrick/storage';
 import { autoloopHubDatabase, autoloopHubDirectory, flatAutoloopHubDatabase, legacyHubDatabase, serviceDataDirectory,
   type GenerationNode, type InstalledGeneration } from './lifecycle-generation.js';
 import { projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
-import { renderDeploymentTemplates, deploymentPaths, type DeploymentRegistration } from '../lib/deployment-templates.mjs';
+import { renderDeploymentTemplates, deploymentPaths, legacyGuestTemplate, type DeploymentRegistration } from '../lib/deployment-templates.mjs';
 import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import {
-  createInstalledRootOwner, deriveRuntimeStaging, leased, verifyEmittedRuntimeCandidate, stageVerifiedEmittedRuntime, publishStagedDeployment, withPublishedDeployment,
+  createInstalledRootOwner, deriveRuntimeStaging, leased, requireCurrentRuntimeInventory, verifyEmittedRuntimeCandidate,
+  stageVerifiedEmittedRuntime, publishStagedDeployment, withPublishedDeployment,
   type AdmittedDeployment, type ExclusiveRuntimeStaging, type RuntimeLease, type EmittedReleaseExpectation, type EmittedReleaseTrustPolicy,
 } from '../lib/emitted-release.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS, sha256 } from '../lib/release.mjs';
@@ -22,8 +23,8 @@ import { autoloopKernelSha256, loadAutoloopKernel } from './autoloop-kernel.js';
 import { createLifecycleJournal, createLifecycleJournalReader, installedLifecycleVolume, lifecycleRecordName,
   type LifecycleRegistration, type LifecycleRequest, type LifecycleStatus } from './lifecycle-journal.ts';
 
-const stores = ['packages', 'releases', 'data', 'history', 'lima'] as const;
-const budgets = ['releases', 'data', 'lima'] as const;
+const stores = ['packages', 'releases', 'data', 'history'] as const;
+const budgets = ['releases', 'data'] as const;
 type Store = typeof stores[number];
 type Budget = typeof budgets[number];
 type Stage = 'REGISTRATION' | 'HOST' | 'LAYOUT' | 'PACKAGE' | 'CAPACITY' | 'DEPLOYMENT' | 'SESSION' | 'LEASE';
@@ -35,11 +36,11 @@ type RoleOwner = Readonly<{ uid: number; gid: number }>;
  * digest, RP and deployment configuration before the endpoint exists. */
 export type InstallPreviewEnrollment = {
   installationId: string; releaseId: string; identity: HostIdentity; hostname: string; uid: number;
-  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode>;
+  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode> & { lima?: GenerationNode };
   volume?: InstalledVolumeEnrollment;
   owner?: ExclusiveRuntimeStaging; ownerLockNode?: GenerationNode;
   node: { path: string; sha256: string }; expected: EmittedReleaseExpectation; policy: EmittedReleaseTrustPolicy;
-  targetSchema: number; reserveBytes: Record<Budget, number>;
+  targetSchema: number; reserveBytes: Record<Budget, number> & { lima?: number };
   firstGenerationId?: string;
   hubOwner?: RoleOwner;
   serviceOwner?: RoleOwner;
@@ -99,7 +100,10 @@ function exactDirectory(path: string, expected: readonly string[]) {
 function layout(e: AdmittedInstallEnrollment, root: string, empty: boolean, history: readonly string[] = []) {
   requireFact(root === e.root && e.deployment.instanceRoot === root);
   physical(root, e.rootNode, e.uid, e.volumeProof);
-  if (empty) exactDirectory(root, stores);
+  // Preserve the registered directory without walking its contents.
+  const retired = e.stores.lima;
+  if (retired !== undefined) physical(join(root, 'lima'), retired, e.uid, e.volumeProof);
+  if (empty) exactDirectory(root, retired === undefined ? stores : [...stores, 'lima']);
   for (const name of stores) {
     const path = join(root, name);
     physical(path, e.stores[name], e.uid, e.volumeProof);
@@ -130,7 +134,7 @@ function capacity(e: InstallPreviewEnrollment, materialBytes: bigint, checkAvail
     return { device: e.stores[role].device, required: BigInt(reserve) + (role === 'releases' ? materialBytes : 0n),
       available: disk.bsize * disk.bavail };
   };
-  return budgetInstallVolume({ releases: read('releases'), data: read('data'), lima: read('lima') }, checkAvailable);
+  return budgetInstallVolume({ releases: read('releases'), data: read('data') }, checkAvailable);
 }
 function nativeHost(e: InstallPreviewEnrollment) {
   requireFact(process.platform === 'darwin' && e.expected.target.os === process.platform &&
@@ -355,6 +359,7 @@ async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: Runtime
   const archive = join(e.root, 'packages', e.expected.packageSha256 + '.json');
   const artifact = stat(archive);
   const receipt = await verifyEmittedRuntimeCandidate(archive, { staging, expected: e.expected, policy: e.policy });
+  if (options.empty) requireCurrentRuntimeInventory(receipt);
   guard();
   const materialBytes = receipt.materials.reduce((total, file) => total + BigInt(file.bytes), 0n);
   reportStage('CAPACITY');
@@ -409,15 +414,27 @@ async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: Runtime
   identity.domains.sort();
   const { installationId, releaseId } = e;
   requireFact(e.firstGenerationId === undefined || id(e.firstGenerationId));
-  const planSha256 = digest({ format: 'patrick-first-install-preview-v2', installationId, releaseId,
-    identity, uid: e.uid, hostname: e.hostname, node: e.node, root: e.root, rootNode: e.rootNode, stores: e.stores,
+  const plan = { installationId, releaseId, identity, uid: e.uid, hostname: e.hostname, node: e.node, root: e.root, rootNode: e.rootNode,
     policy: e.policy, expected: e.expected, manifestSha256: receipt.manifestSha256, targetSchema: e.targetSchema,
-    reserveBytes: e.reserveBytes, volumes, deployment: e.deployment, renderedSha256: digest(rendered), descriptors,
+    deployment: e.deployment, renderedSha256: digest(rendered),
     required: bootstrapRequirements, tls: e.tls,
     ...(e.ownerLockNode === undefined ? {} : { ownerLockNode: e.ownerLockNode }),
     ...(e.hubOwner === undefined ? {} : { hubOwner: e.hubOwner }),
     ...(e.serviceOwner === undefined ? {} : { serviceOwner: e.serviceOwner }),
-    ...(e.firstGenerationId === undefined ? {} : { firstGenerationId: e.firstGenerationId, autoloopKernelSha256 }) });
+    ...(e.firstGenerationId === undefined ? {} : { firstGenerationId: e.firstGenerationId, autoloopKernelSha256 }) };
+  const planSha256 = digest({ format: 'patrick-first-install-preview-v3', ...plan,
+    stores: Object.fromEntries(stores.map(name => [name, e.stores[name]])),
+    reserveBytes: { releases: e.reserveBytes.releases, data: e.reserveBytes.data }, volumes, descriptors });
+  // Called only by journal evidence readback inside the verified published tree.
+  function publishedLegacyPlanSha256() {
+    const reserve = e.reserveBytes.lima;
+    const guest = receipt.materials.find(file => file.path === legacyGuestTemplate.path);
+    requireFact(guest && e.stores.lima?.device === e.stores.releases.device &&
+      reserve !== undefined && Number.isSafeInteger(reserve) && reserve > 0);
+    const requiredBytes = String(BigInt(volumes[0]!.requiredBytes) + BigInt(reserve));
+    return digest({ format: 'patrick-first-install-preview-v2', ...plan, stores: e.stores, reserveBytes: e.reserveBytes,
+      volumes: [{ roles: [...budgets, 'lima'], requiredBytes }], descriptors: [...descriptors, guest] });
+  }
   const confirm = () => {
     reportStage('LAYOUT');
     layout(e, lease.root, options.empty, options.history);
@@ -441,7 +458,7 @@ async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: Runtime
     activeSchema: e.expected.activeSchema, targetSchema: e.targetSchema, volumes,
     ...(e.firstGenerationId === undefined ? {} : { firstGenerationId: e.firstGenerationId }),
     activationAuthorized: false, delegationAuthorized: false };
-  return { local, staging, receipt, confirm, confirmLaunchPath };
+  return { local, staging, receipt, confirm, confirmLaunchPath, publishedLegacyPlanSha256 };
 }
 
 export function installReleaseApproval(input: Pick<LocalPlan, 'installationId' | 'releaseId' | 'planSha256'>, operationId: string) {
@@ -500,7 +517,7 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
       let reconciling = false;
       async function inspect(empty: boolean, records?: readonly string[]) {
         const checked = await inspectLeasedInstall(e, lease, guard, () => {}, { empty, history: records, publication, checkAvailable: empty });
-        requireFact(checked.local.planSha256 === planSha256);
+        if (empty) requireFact(checked.local.planSha256 === planSha256);
         return checked;
       }
       const volume = installedLifecycleVolume(e, history);
@@ -516,9 +533,12 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
         evidence: { version: 'install-release-v1', async observe(subject, expectedId) {
           guard();
           requireFact(expectedId === evidenceId);
-          const { receipt, staging, confirmLaunchPath } = material ??= await inspect(false);
+          const checked = material ??= await inspect(false);
+          const { receipt, staging, confirmLaunchPath } = checked;
           return await withPublishedDeployment(receipt, { staging, releasesRoot, hubGroup, serviceGroup }, async () => {
+            layout(e, lease.root, false);
             confirmLaunchPath();
+            requireFact(checked.local.planSha256 === planSha256 || checked.publishedLegacyPlanSha256() === planSha256);
             if (reconciling) {
               requireFact(!lstatSync(destination, { throwIfNoEntry: false }));
               exactDirectory(releasesRoot, [receipt.packageSha256]);
@@ -536,6 +556,8 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
       if (action === 'prepare-generation') {
         requireFact(previous.status === 'completed' && prepare);
         const checked = material ?? await inspect(false);
+        requireFact(checked.local.planSha256 === planSha256);
+        requireCurrentRuntimeInventory(checked.receipt);
         return withPublishedDeployment(checked.receipt, { staging: checked.staging, releasesRoot, hubGroup, serviceGroup }, async release => {
           checked.confirm();
           return prepare(e, release, guard);

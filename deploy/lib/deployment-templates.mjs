@@ -2,14 +2,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 
 // This table belongs to the trusted builder/verifier. A new template revision
-// needs review here as well as in the five material files.
+// needs review here as well as in the material files.
 export const deploymentPaths = Object.freeze({
   caddy: 'deploy/Caddyfile',
   service: 'deploy/launchd/com.patrick.service.plist',
   hub: 'deploy/launchd/com.patrick.autoloop-hub.plist',
   worker: 'deploy/launchd/com.patrick.autoloop-worker.plist',
-  lima: 'deploy/lima/executor.yaml',
 });
+// Retained for signed inventories 2–5 and their published install receipts.
+export const legacyGuestTemplate = Object.freeze({ path: 'deploy/lima/executor.yaml', role: 'lima-executor-template',
+  sha256: '1e54d49f3f691d9735f837a7b9c91caae286f6822e51f5f798a93926b4f44a13' });
 export const servicePreflight = Object.freeze({
   source: 'deploy/host-controller/service-bootstrap.ts',
   path: 'runtime/service-bootstrap-v1.mts',
@@ -66,13 +68,13 @@ const templates = new Map([
   [deploymentPaths.service, ['service-launchd-template', '4a1abcdf6623764e61d673295935df6c495a5461af2012b177a1ca166bb3d332']],
   [deploymentPaths.hub, ['hub-launchd-template', '57502d907c6d1c90c3c384d6ac46a2e15febdd7367583c3e1c315b1c2cf8a322']],
   [deploymentPaths.worker, ['worker-launchd-template', '72ef5cac63d4e326f0fc25b135eefd94c1dca4d57b9b1e404541e1dc12ce9d5d']],
-  [deploymentPaths.lima, ['lima-executor-template', '1e54d49f3f691d9735f837a7b9c91caae286f6822e51f5f798a93926b4f44a13']],
   [servicePreflight.path, ['service-bootstrap', servicePreflight.sha256]],
   ...Object.entries(autoloopHub.files).map(([path, digest]) => [autoloopHub.root + '/' + path, ['autoloop-hub-source', digest]]),
   ...Object.entries(vaultKit).map(([path, digest]) =>
     [vaultKitRoot + path, [path === 'manifest.json' ? 'vault-kit-manifest' : 'vault-kit-asset', digest]]),
 ]);
 const byDigest = new Map([...templates].map(([path, [, digest]]) => [digest, path]));
+byDigest.set(legacyGuestTemplate.sha256, legacyGuestTemplate.path);
 const jobs = ['service', 'hub', 'worker'];
 
 export const nativeProfile = 'deployment-complete-native-v3';
@@ -106,10 +108,18 @@ const hashValue = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(va
 const byteCount = value => Number.isSafeInteger(value) && value > 0 && value <= 16 * 1024 * 1024;
 function requireDirectory(value) { if (!value) throw new Error('RUNTIME_DIRECTORY_MATERIAL_INVALID'); }
 export function completeProfile(profile) { return profile === 'deployment-complete' || profile === nativeProfile; }
+// Oldest first: the original inventory, the Vault kit, then the host-only deployment.
+const inventoryVersions = Object.freeze({
+  'runtime-only': Object.freeze([1]),
+  'deployment-complete': Object.freeze([2, 4, 6]),
+  [nativeProfile]: Object.freeze([3, 5, 7]),
+});
+export function supportedInventoryVersions(profile) {
+  return inventoryVersions[releaseProfile(profile)];
+}
 export function inventoryVersion(profile, legacy = false) {
-  if (profile === nativeProfile) return legacy ? 3 : 5;
-  if (profile === 'deployment-complete') return legacy ? 2 : 4;
-  return 1;
+  const versions = supportedInventoryVersions(profile);
+  return legacy ? versions[0] : versions.at(-1);
 }
 
 // Only normalized relative arguments reach the private compile directory. The

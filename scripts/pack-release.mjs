@@ -38,7 +38,8 @@ export async function packRelease({ sourceRoot, commit, version, arch, schema, o
     const match = /^(\d+) (\w+) ([a-f0-9]{40})\t(.+)$/.exec(line);
     if (!match) throw new Error('invalid git tree');
     return { mode: match[1], type: match[2], gitBlob: match[3], path: match[4] };
-  }).filter(entry => roots.some(root => root.endsWith('/') ? entry.path.startsWith(root) : entry.path === root)).sort((a, b) => a.path < b.path ? -1 : 1);
+  }).filter(({ path }) => !path.startsWith('deploy/lima/') && path !== 'scripts/start-executor-vm.mjs'
+    && roots.some(root => root.endsWith('/') ? path.startsWith(root) : path === root)).sort((a, b) => a.path < b.path ? -1 : 1);
   validatePaths(entries.map(entry => entry.path));
   const files = [];
   const artifacts = [];
@@ -59,7 +60,7 @@ export async function packRelease({ sourceRoot, commit, version, arch, schema, o
     add(`source/${entry.path}`, bytes, entry.mode);
     inputs.push({ path: entry.path, gitBlob: entry.gitBlob, bytes: bytes.length, sha256: sha256(bytes), mode: entry.mode });
   }
-  for (const required of ['package.json', 'package-lock.json', 'deploy/lima/executor.yaml']) if (!inputs.some(input => input.path === required)) throw new Error(`missing locked input ${required}`);
+  for (const required of ['package.json', 'package-lock.json']) if (!inputs.some(input => input.path === required)) throw new Error(`missing locked input ${required}`);
   const packageFile = files.find(file => file.path === 'source/package.json');
   if (JSON.parse(Buffer.from(packageFile.content, 'base64').toString('utf8')).version !== version) throw new Error('locked package version mismatch');
   const lockFile = files.find(file => file.path === 'source/package-lock.json');

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { accessSync, chmodSync, constants, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -266,23 +266,7 @@ test('dsh starts from stdin in a dedicated home and the harness bundle is fixed'
   }, { workId: 'work-1', generation: 2 })).rejects.toThrow('BASIS_MISMATCH');
 });
 
-test('the lima definition is the only executor yaml', () => {
-  expect(globSync('**/executor.yaml', { cwd: ROOT })).toEqual(['deploy/lima/executor.yaml']);
-  const script = readFileSync(join(ROOT, 'scripts/start-executor-vm.mjs'), 'utf8');
-  expect(script).toContain('deploy/lima/executor.yaml');
-  const yaml = readFileSync(join(ROOT, 'deploy/lima/executor.yaml'), 'utf8');
-  expect(yaml).toMatch(/^mounts:\s*\[\]/m);
-  expect(yaml).not.toMatch(/location:\s*"~"/);
-  expect(yaml).toContain('loadDotSSHPubKeys: false');
-  expect(yaml).toContain('/etc/patrick-executor-vm');
-  expect(yaml).toContain('node_version=26.13.0');
-  expect(yaml).toContain('https://nodejs.org/dist/v${node_version}/${node_dist}.tar.xz');
-  expect(yaml).toContain('406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92');
-  expect(yaml).toContain('d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997');
-  expect(yaml).toContain('/usr/local/bin');
-  expect(yaml).toContain('/usr/bin/node');
-  expect(script).toContain('delete');
-  expect(script).toContain('--force');
+test('the executor wrapper uses the registered backend invocation and shared parsers', () => {
   const wrapper = readFileSync(join(ROOT, 'packages/executor/src/wrapper.ts'), 'utf8');
   expect(wrapper).toContain('dshInvocation');
   expect(wrapper).toContain('findExecutable');

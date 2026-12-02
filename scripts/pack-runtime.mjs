@@ -28,6 +28,7 @@ async function snapshot(input, evidence, expectedMaterialSha256) {
     const { identity, materialSha256, sbom } = result;
     compareTree(tree, identity.materials);
     if (!observations) return freeze({ ...identity, materialSha256 });
+    check(result.currentInventory, 'current runtime inventory required');
     check(expectedMaterialSha256 === materialSha256, 'pre-evidence material identity mismatch');
     files.set(paths.sbom, sbom);
     budget.files++;

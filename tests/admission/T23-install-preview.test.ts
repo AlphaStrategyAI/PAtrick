@@ -17,7 +17,7 @@ import { deploymentPaths } from '../../deploy/lib/deployment-templates.mjs';
 import { deriveRuntimeStaging, leased } from '../../deploy/lib/emitted-release.mjs';
 import { sha256 } from '../../deploy/lib/release.mjs';
 
-// Narrow OS fault: emulate an independent device number for only the enrolled Lima
+// Narrow OS fault: emulate an independent device number for only the enrolled data
 // mount. All space, inode, file, package, TLS and other host reads remain real.
 const simulatedMount = vi.hoisted(() => ({ path: '', device: 0n }));
 vi.mock('node:fs', async importOriginal => {
@@ -38,18 +38,18 @@ test('requires an independent first-install registration', async () => {
 });
 
 test('refuses distinct APFS volumes sharing 100 bytes when each role fits its volume', () => {
-  const rows = { releases: { device: '1', required: 10n, available: 100n },
-    data: { device: '1', required: 50n, available: 100n }, lima: { device: '2', required: 50n, available: 100n } };
+  const rows = { releases: { device: '1', required: 50n, available: 100n },
+    data: { device: '2', required: 50n, available: 100n } };
   expect(() => budgetInstallVolume(rows)).toThrow();
-  expect(() => budgetInstallVolume({ ...rows, lima: { ...rows.lima, required: 1n } })).toThrow();
-  expect(budgetInstallVolume({ ...rows, lima: { device: '1', required: 40n, available: 100n } }))
-    .toEqual([{ roles: ['releases', 'data', 'lima'], requiredBytes: '100' }]);
+  expect(() => budgetInstallVolume({ ...rows, data: { ...rows.data, required: 1n } })).toThrow();
+  expect(budgetInstallVolume({ ...rows, data: { ...rows.data, device: '1' } }))
+    .toEqual([{ roles: ['releases', 'data'], requiredBytes: '100' }]);
 });
 
 const fixturePath = process.env.PATRICK_TEST_SIGNED_INSTALL_FIXTURE;
 const fixturePinsSha256 = '842a7aa93d2dfb478458ea74562c5581c638aeabef72d1540819303ee23fb69a';
 const repo = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
-const storeNames = ['packages', 'releases', 'data', 'history', 'lima'] as const;
+const storeNames = ['packages', 'releases', 'data', 'history'] as const;
 async function pin(path: string) {
   const s = await lstat(path, { bigint: true });
   return { device: String(s.dev), inode: String(s.ino), birthtimeNs: String(s.birthtimeNs) };
@@ -126,8 +126,8 @@ describe.skipIf(!fixturePath)('independently registered signed Darwin installati
       identity: { accountId: 'owner', scopeId: 'workspace', deviceId: 'device', domains: ['personal'], configRevision: 'r1' },
       node: { path: node, sha256: sha256(await readFile(node)) }, root, rootNode: await pin(root),
       stores: { releases: await pin(join(root, 'releases')), packages: await pin(join(root, 'packages')),
-        data: await pin(join(root, 'data')), history: await pin(join(root, 'history')), lima: await pin(join(root, 'lima')) },
-      reserveBytes: { releases: 1000000, data: 2000000, lima: 3000000 }, targetSchema: 2,
+        data: await pin(join(root, 'data')), history: await pin(join(root, 'history')) },
+      reserveBytes: { releases: 1000000, data: 2000000 }, targetSchema: 2,
       owner: { async withExclusiveReadRoot(read) {
         if (held) throw new Error('duplicate exclusive acquisition');
         held = true; trace.push('acquire');
@@ -384,7 +384,6 @@ describe.skipIf(!fixturePath)('independently registered signed Darwin installati
     class BudgetRegistration {
       releases = e.reserveBytes.releases;
       data = e.reserveBytes.data;
-      lima = e.reserveBytes.lima;
     }
     const reserveBytes = new BudgetRegistration();
     let revise = false;
@@ -524,7 +523,7 @@ describe.skipIf(!fixturePath)('independently registered signed Darwin installati
     trace.length = 0;
     const first = await preview();
     expect(first).toMatchObject({ status: 'preview', packageSha256: e.expected.packageSha256,
-      activeSchema: 1, targetSchema: 2, volumes: [{ roles: ['releases', 'data', 'lima'] }] });
+      activeSchema: 1, targetSchema: 2, volumes: [{ roles: ['releases', 'data'] }] });
     expect(trace).toEqual(['acquire', 'release']);
     expect(JSON.stringify(first)).not.toContain(e.root);
     expect(JSON.stringify(first)).not.toContain(token);
@@ -547,10 +546,10 @@ describe.skipIf(!fixturePath)('independently registered signed Darwin installati
     const each = Number(available * 3n / 5n);
     expect(BigInt(each)).toBeLessThan(available);
     expect(BigInt(each) * 2n).toBeGreaterThan(available);
-    simulatedMount.path = join(e.root, 'lima');
-    simulatedMount.device = BigInt(e.stores.lima.device) + 1n;
-    selected = { ...e, stores: { ...e.stores, lima: { ...e.stores.lima, device: String(simulatedMount.device) } },
-      reserveBytes: { releases: 1, data: each, lima: each } };
+    simulatedMount.path = join(e.root, 'data');
+    simulatedMount.device = BigInt(e.stores.data.device) + 1n;
+    selected = { ...e, stores: { ...e.stores, data: { ...e.stores.data, device: String(simulatedMount.device) } },
+      reserveBytes: { releases: each, data: each } };
     try { expect(await preview()).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_CAPACITY' }); }
     finally { simulatedMount.path = ''; selected = e; }
   });
@@ -560,8 +559,8 @@ describe.skipIf(!fixturePath)('independently registered signed Darwin installati
     const disk = await statfs(e.root, { bigint: true });
     const halfPlus = Number(disk.bavail * disk.bsize / 2n + 512n * 1024n * 1024n);
     const cases: [InstallPreviewEnrollment, string][] = [
-      [{ ...e, reserveBytes: { releases: 1, data: halfPlus, lima: halfPlus } }, 'CAPACITY'],
-      [{ ...e, reserveBytes: { ...e.reserveBytes, lima: Number.MAX_SAFE_INTEGER } }, 'CAPACITY'],
+      [{ ...e, reserveBytes: { releases: halfPlus, data: halfPlus } }, 'CAPACITY'],
+      [{ ...e, reserveBytes: { ...e.reserveBytes, data: Number.MAX_SAFE_INTEGER } }, 'CAPACITY'],
       [{ ...e, expected: { ...e.expected, target: { ...e.expected.target, arch: 'x64' } } }, 'HOST'],
       [{ ...e, expected: { ...e.expected, profile: 'runtime-only' } }, 'REGISTRATION'],
       [{ ...e, policy: { ...e.policy, keys: [{ id: 'fixture', publicKey: otherKey }] } }, 'PACKAGE'],
@@ -589,9 +588,9 @@ describe.skipIf(!fixturePath)('independently registered signed Darwin installati
   test('rechecks registration after authenticated TLS and refuses loss of lease acknowledgement', async () => {
     during = () => { selected = { ...e }; };
     try { expect((await observe()).status).toBe('blocked'); } finally { selected = e; during = undefined; }
-    const original = join(e.root, 'lima');
+    const original = join(e.root, 'data');
     const foreign = join(temporary, 'empty-foreign');
-    const saved = join(temporary, 'enrolled-lima');
+    const saved = join(temporary, 'enrolled-data');
     await mkdir(foreign, { mode: 0o700 });
     during = () => { renameSync(original, saved); renameSync(foreign, original); };
     try { expect(await observe()).toMatchObject({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' }); }

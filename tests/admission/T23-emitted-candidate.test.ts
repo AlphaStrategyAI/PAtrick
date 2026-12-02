@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, sign, verify as verifySignature } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { watch } from 'node:fs';
@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, test as runTest, vi } from 'vite
 import { applyHostRegistry, planHostRegistry } from '../../deploy/host/registry.js';
 import { canonicalize, RELEASE_LIMITS, sha256, verifyRelease } from '../../deploy/lib/release.mjs';
 import { createInstalledRootOwner, leased, publishStagedDeployment, readEmittedWriteOutcome, stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate, withPublishedDeployment, withStagedDeployment, withStagedEmittedRuntime } from '../../deploy/lib/emitted-release.mjs';
-import { autoloopHub, checkDirectoryAuthority, checkDirectoryDefinition, directoryCommands, deploymentPaths, deploymentRole, directoryIdentity, releaseProfile, renderDeploymentTemplates, vaultKitPaths } from '../../deploy/lib/deployment-templates.mjs';
+import { autoloopHub, checkDirectoryAuthority, checkDirectoryDefinition, directoryCommands, deploymentPaths, directoryIdentity, releaseProfile, renderDeploymentTemplates, vaultKitPaths } from '../../deploy/lib/deployment-templates.mjs';
 import type { EmittedReleaseExpectation, NativeByteReleaseExpectation, EmittedReleaseTrustPolicy, ExclusiveRuntimeStaging, VerifiedEmittedRuntimeCandidate } from '../../deploy/lib/emitted-release.mjs';
 import { inspectEmittedRuntimeMaterial, prepareEmittedRuntimeCandidate, packEmittedRuntimeCandidate } from '../../scripts/pack-runtime.mjs';
 import type { EmittedMaterialInput, ExplicitEvidenceInput, PreparedEmittedRuntimeCandidate } from '../../scripts/pack-runtime.mjs';
@@ -26,10 +26,14 @@ import { createFirstInstallCli, createInstalledCli } from '../../deploy/runtime/
 import { createRuntimeProvisioning, ownerBootstrapControlEndpoint, prepareFirstInstallGeneration, requestInstalledOwnerBootstrap, runInstalledRuntimeRole, startSelectedHubRole, startSelectedRuntimeRole, type RuntimeProvisioningInput } from '../../deploy/runtime/composition.js';
 import { installReleaseApproval, previewFirstInstall, runFirstInstallRelease, type InstallPreviewEnrollment, type InstallReleaseEnrollment } from '../../deploy/runtime/install-preview.js';
 import { createGenerationStore, reserveServiceWriter, type GenerationEnrollment, type GenerationNode, type InstalledGeneration } from '../../deploy/runtime/lifecycle-generation.js';
+import { autoloopKernelSha256 } from '../../deploy/runtime/autoloop-kernel.js';
+import { createLifecycleJournal } from '../../deploy/runtime/lifecycle-journal.js';
 import { startHubProcess, type HubProcess } from '../../deploy/runtime/hub-process.js';
 import { createConsultationApi } from '../../packages/domain/src/consultations.js';
 import { hubRules, PINNED_HUB_COMMIT } from '../../packages/integrations/autoloop/client.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
+import { offlineEmittedMaterial, offlineSignedFixture } from '../support/emitted-runtime-fixture.js';
+import { readLegacyRuntimeFixture } from '../support/legacy-runtime-fixture.js';
 import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
 import { nativeExecutorEvidenceFixture } from '../support/native-executor-evidence.js';
 import { providerPilotEvidenceFixture } from '../support/pilot-trace-fixture.js';
@@ -563,10 +567,9 @@ test('requires an independent complete profile pin and the genuine deployment st
     service: ['deploy/launchd/com.patrick.service.plist', 'service-launchd-template'],
     hub: ['deploy/launchd/com.patrick.autoloop-hub.plist', 'hub-launchd-template'],
     worker: ['deploy/launchd/com.patrick.autoloop-worker.plist', 'worker-launchd-template'],
-    lima: ['deploy/lima/executor.yaml', 'lima-executor-template'],
   } as const;
   const templates = checked.materials.filter(row => row.path.startsWith('deploy/'));
-  expect(templates).toHaveLength(5);
+  expect(templates).toHaveLength(4);
   const destination = join(dir, 'stage');
   const token = await stageVerifiedEmittedRuntime(checked, { staging, destination });
   const v1 = await verify();
@@ -806,7 +809,7 @@ async function firstInstallFixture(name: string, onTestFinished: (cleanup: () =>
   } else {
     await mkdir(instanceRoot, { mode: 0o700 });
   }
-  const stores = ['packages', 'releases', 'data', 'history', 'lima'] as const;
+  const stores = ['packages', 'releases', 'data', 'history'] as const;
   const pin = async (path: string) => {
     const info = await lstat(path, { bigint: true });
     return { device: String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs) };
@@ -854,7 +857,7 @@ async function firstInstallFixture(name: string, onTestFinished: (cleanup: () =>
     installationId: 'first-install', releaseId: 'release', identity, hostname: captureHost, uid, root: instanceRoot,
     firstGenerationId: 'first-generation',
     rootNode: await pin(instanceRoot), stores: Object.fromEntries(storePins), node: { path: node, sha256: sha256(await readFile(node)) },
-    expected, policy, targetSchema: expected.activeSchema, reserveBytes: { releases: 1000, data: 1000, lima: 1000 },
+    expected, policy, targetSchema: expected.activeSchema, reserveBytes: { releases: 1000, data: 1000 },
     ...(hubOwner ? { hubOwner } : {}),
     ...(serviceOwner ? { serviceOwner } : {}),
     deployment: { ...registration, ...(await (installController ??= buildInstallController())),
@@ -910,6 +913,150 @@ async function firstInstallFixture(name: string, onTestFinished: (cleanup: () =>
     dropAcknowledgement() { loseAck = true; }, requestCount: () => requests };
 }
 
+test('previews the native installation while preserving a retired enrolled directory', async ({ onTestFinished }) => {
+  const { enrollment, instanceRoot, pin, planSha256 } = await firstInstallFixture('retired-store', onTestFinished);
+  const retired = join(instanceRoot, 'lima');
+  await mkdir(retired, { mode: 0o700 });
+  await writeFile(join(retired, 'existing-data'), 'preserve');
+  expect(await previewFirstInstall(() => enrollment, 'release')).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' });
+  const legacy = { ...enrollment, stores: { ...enrollment.stores, lima: await pin(retired) },
+    reserveBytes: { ...enrollment.reserveBytes, lima: Number.MAX_SAFE_INTEGER } };
+  const preview = () => previewFirstInstall(() => legacy, 'release');
+  expect(await preview()).toMatchObject({ status: 'preview', planSha256, volumes: [{ roles: ['releases', 'data'] }] });
+  const saved = join(dirname(instanceRoot), 'retired-store-saved');
+  await rename(retired, saved);
+  try {
+    expect(await preview()).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' });
+    await mkdir(retired, { mode: 0o700 });
+    expect(await preview()).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' });
+    expect(await readFile(join(saved, 'existing-data'), 'utf8')).toBe('preserve');
+  } finally {
+    await rm(retired, { recursive: true, force: true });
+    await rename(saved, retired);
+  }
+}, darwinInstallTimeoutMs);
+
+test.skipIf(process.arch !== 'arm64' || process.version !== 'v26.13.1')(
+  'reads back a published v2 install after acknowledgement loss without admitting a legacy write', async ({ onTestFinished }) => {
+    const fixture = await firstInstallFixture('legacy-install-cli', onTestFinished);
+    const { instanceRoot, enrollment, operation, operationId, installOperations, journal, approve, run, cli,
+      signer, records, published, dropAcknowledgement } = fixture;
+    const legacy = readLegacyRuntimeFixture();
+    const history = join(instanceRoot, 'history');
+    const retired = join(instanceRoot, 'lima');
+    const releasesRoot = fixture.releaseStore;
+    await mkdir(retired, { mode: 0o700 });
+    await writeFile(join(retired, 'original'), 'preserved');
+    enrollment.stores.lima = await fixture.pin(retired);
+    enrollment.reserveBytes.lima = 1000;
+    await unlink(join(instanceRoot, 'packages', fixture.expected.packageSha256 + '.json'));
+    const path = join(instanceRoot, 'packages', legacy.expected.packageSha256 + '.json');
+    await writeFile(path, legacy.archive);
+    enrollment.expected = legacy.expected;
+    enrollment.policy = legacy.policy;
+    const receipt = await verifyEmittedRuntimeCandidate(path, {
+      expected: legacy.expected, policy: legacy.policy, staging: enrollment.owner!,
+    });
+
+    // The v2 preview fields and deployment ordering are fixed by the retired installer.
+    const templates = { caddy: Buffer.from(enrollment.templates.caddy), service: Buffer.from(enrollment.templates.service),
+      hub: Buffer.from(enrollment.templates.hub), worker: Buffer.from(enrollment.templates.worker) };
+    const common = {
+      installationId: enrollment.installationId, releaseId: enrollment.releaseId, identity: enrollment.identity,
+      uid: enrollment.uid, hostname: enrollment.hostname, node: enrollment.node, root: enrollment.root,
+      rootNode: enrollment.rootNode, policy: enrollment.policy, expected: enrollment.expected,
+      manifestSha256: receipt.manifestSha256, targetSchema: enrollment.targetSchema, deployment: enrollment.deployment,
+      renderedSha256: sha256(bytes(renderDeploymentTemplates(templates, enrollment.deployment))),
+      required: ['schema-bootstrap', 'fixed-origin-tls', 'owner-passkey', 'authenticated-session'], tls: enrollment.tls,
+      firstGenerationId: enrollment.firstGenerationId, autoloopKernelSha256,
+    };
+    const descriptors = Object.values(deploymentPaths).map(path => receipt.materials.find(row => row.path === path)!);
+    const limaDescriptor = receipt.materials.find(row => row.path === 'deploy/lima/executor.yaml')!;
+    const { packages, releases, data, history: historyPin } = enrollment.stores;
+    const stores = { packages, releases, data, history: historyPin };
+    const { lima: limaReserve, ...reserveBytes } = enrollment.reserveBytes;
+    const needed = receipt.materials.reduce((total, row) => total + row.bytes, reserveBytes.releases + reserveBytes.data);
+    const planSha256 = sha256(bytes({ ...common, format: 'patrick-first-install-preview-v2',
+      stores: enrollment.stores, reserveBytes: enrollment.reserveBytes, descriptors: [...descriptors, limaDescriptor],
+      volumes: [{ roles: ['releases', 'data', 'lima'], requiredBytes: String(needed + limaReserve!) }] }));
+    const newPlanForOldPackage = sha256(bytes({ ...common, format: 'patrick-first-install-preview-v3',
+      stores, reserveBytes, descriptors, volumes: [{ roles: ['releases', 'data'], requiredBytes: String(needed) }] }));
+    const signedRecords: string[] = [];
+    const operationSigner = async (payload: Uint8Array) => {
+      signedRecords.push(JSON.parse(Buffer.from(payload).toString()).kind);
+      return signer.signJournal(payload);
+    };
+    function enroll(plan: string) {
+      installOperations[operationId] = { ...operation, planSha256: plan, approval: approve(plan), signJournal: operationSigner };
+    }
+    expect(await cli.run(fixture.args)).toMatchObject({ status: 'blocked', code: 'INSTALL_PREVIEW_PACKAGE' });
+    for (const plan of [planSha256, newPlanForOldPackage]) {
+      enroll(plan);
+      expect(await run('execute')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
+      expect(await records()).toEqual([]);
+      expect(await readdir(releasesRoot)).toEqual([]);
+      expect(signedRecords).toEqual([]);
+    }
+
+    const request = { operationId, command: 'install' as const, targetId: 'release', planSha256, expectedGeneration: null };
+    const historyNode = await lstat(history);
+    const oldRegistration = {
+      root: { path: history, device: historyNode.dev, inode: historyNode.ino },
+      identity: { ...enrollment.identity, installationId: enrollment.installationId },
+      plan: { command: request.command, targetId: request.targetId, planSha256, expectedGeneration: null,
+        nextGeneration: null, releaseSha256: legacy.expected.packageSha256 },
+      authority: { keyId: operation.journalKeyId, async verify(payload: Uint8Array, signature: string) {
+        return verifySignature(null, payload, journal.publicKey, Buffer.from(signature, 'base64'));
+      } },
+      evidence: { version: 'install-release-v1', async observe(): Promise<never> { throw new Error('fixture seeds only the claim'); } },
+    };
+    const oldJournal = createLifecycleJournal(() => oldRegistration, { sign: signer.signJournal });
+    enroll(planSha256);
+    await oldJournal.reserve(request);
+    expect(await run('execute')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
+    expect(await records()).toHaveLength(1);
+    expect((await oldJournal.claim(request)).status).toBe('claimed');
+    expect(await run('execute')).toMatchObject({ status: 'uncertain', code: 'LIFECYCLE_OUTCOME_UNCERTAIN' });
+    expect(await records()).toHaveLength(2);
+    expect(await readdir(releasesRoot)).toEqual([]);
+    expect(signedRecords).toEqual([]);
+
+    // Recreate the already-published tree from the retained archive under the temporary fixture owner.
+    const destination = join(history, '.previously-published');
+    await stageVerifiedEmittedRuntime(receipt, { staging: enrollment.owner!, destination });
+    const publishedLegacy = join(releasesRoot, legacy.expected.packageSha256);
+    await rename(destination, publishedLegacy);
+    const publishedNode = await fixture.pin(publishedLegacy);
+    const caddy = join(publishedLegacy, deploymentPaths.caddy);
+    const caddyBytes = await readFile(caddy);
+    await writeFile(caddy, 'changed publication');
+    expect(await run('execute')).toMatchObject({ status: 'uncertain', code: 'LIFECYCLE_OUTCOME_UNCERTAIN' });
+    expect(await records()).toHaveLength(2);
+    expect(signedRecords).toEqual([]);
+    await writeFile(caddy, caddyBytes);
+
+    dropAcknowledgement();
+    expect(await run('execute')).toMatchObject({ status: 'uncertain', code: 'LIFECYCLE_OUTCOME_UNCERTAIN' });
+    const completed = await run('readback');
+    expect(completed).toMatchObject({ status: 'completed', code: 'INSTALL_RELEASE_PUBLISHED' });
+    expect((await run('execute')).lifecycleReceipt).toEqual(completed.lifecycleReceipt);
+    expect(signedRecords).toEqual(['terminal']);
+    expect(await fixture.pin(publishedLegacy)).toEqual(publishedNode);
+    expect(await readdir(releasesRoot)).toEqual([legacy.expected.packageSha256]);
+    expect(await lstat(published).catch(() => undefined)).toBeUndefined();
+    expect(await records()).toHaveLength(3);
+    installOperations[operationId] = { ...operation, planSha256, generation: { id: 'first-generation' } };
+    expect((await run('readback')).lifecycleReceipt).toEqual(completed.lifecycleReceipt);
+    expect(await run('prepare-generation')).toMatchObject({ status: 'blocked', code: 'INSTALL_GENERATION_ADMISSION_FAILED' });
+    expect(await readdir(join(instanceRoot, 'data'))).toEqual([]);
+
+    const saved = join(dirname(instanceRoot), 'legacy-install-cli-saved');
+    await rename(retired, saved);
+    expect(await run('readback')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
+    await mkdir(retired, { mode: 0o700 });
+    expect(await run('readback')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
+    expect(await readFile(join(saved, 'original'), 'utf8')).toBe('preserved');
+  }, darwinInstallTimeoutMs);
 test('keeps a verified Node binary admitted when an ancestor gains an unrelated entry', async ({ onTestFinished }) => {
   const { enrollment } = await firstInstallFixture('node-ancestor-entry', onTestFinished);
   nodeAncestorChange.path = dirname(dirname(enrollment.node.path));
@@ -1885,7 +2032,7 @@ test('first-install CLI publishes only the approved release and reads back the s
   expect(await readdir(releaseStore)).toEqual([expected.packageSha256]);
   expect((await lstat(published)).ino).toBe(publishedInode);
   expect(await readdir(join(instanceRoot, 'data'))).toEqual([]);
-  expect(await readdir(join(instanceRoot, 'lima'))).toEqual([]);
+  expect(await readdir(instanceRoot)).not.toContain('lima');
   expect(await records()).toHaveLength(3);
 
   const prepare = (kernelPath: string | undefined, operationName = operationId, publication: InstallReleaseEnrollment = operation) =>
@@ -3416,11 +3563,10 @@ test('rejects a genuine source receipt at the emitted stage gate', async () => {
   const source = join(temporary, 'source-fixture');
   const out = join(temporary, 'source-release.json');
   const evidenceDir = join(temporary, 'source-evidence');
-  await mkdir(join(source,'deploy/lima'), {recursive:true});
+  await mkdir(source, {recursive:true});
   await mkdir(evidenceDir);
   await writeFile(join(source,'package.json'), JSON.stringify({name:'fixture',version:'1.2.3'}));
   await writeFile(join(source,'package-lock.json'), JSON.stringify({lockfileVersion:3,packages:{}}));
-  await writeFile(join(source,'deploy/lima/executor.yaml'), 'arch: default\n');
   const git = (argv: string[]) => child(argv,source,'/usr/bin/git');
   git(['init','-q']); git(['add','.']); git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','source fixture']);
   const commit = git(['rev-parse','HEAD']).trim();
@@ -3528,11 +3674,11 @@ async function signedVariant(path: string, omitEntry: boolean, requestedNodes?: 
       for (const map of [runtime,payload,descriptors]) map.delete(caddy);
     }
     if (['alias', 'extra', 'under-web'].includes(variant)) {
-      const path = variant === 'alias' ? 'deploy/caddyfile' : variant === 'extra' ? 'deploy/lima/second.yaml' : 'web/fonts/shadow.txt';
-      runtime.set(path, put(path, await readFile(join(root, 'deploy/lima/executor.yaml')), variant === 'under-web' ? 'web-asset' : 'lima-executor-template'));
+      const path = variant === 'alias' ? 'deploy/caddyfile' : variant === 'extra' ? 'deploy/launchd/other.plist' : 'web/fonts/shadow.txt';
+      runtime.set(path, put(path, payload.get(deploymentPaths.service)!, variant === 'under-web' ? 'web-asset' : 'service-launchd-template'));
     }
     if (variant === 'role' || variant === 'mode') {
-      const row = { ...originalRow, ...(variant === 'role' ? { role: 'lima-executor-template' } : { mode: '100755' }) };
+      const row = { ...originalRow, ...(variant === 'role' ? { role: 'service-launchd-template' } : { mode: '100755' }) };
       runtime.set(caddy, row);
       descriptors.set(caddy, row);
     }
@@ -3718,107 +3864,6 @@ for (const operation of ['pack','stage'] as const) {
 
 });
 
-// Portable format/authority fixture. None of the material or scenario labels
-// here represent execution. Only the native suite above measures target behavior.
-async function offlineSignedFixture(dir: string, arch: 'arm64' | 'x64', profile?: 'deployment-complete',
-  kit?: 'complete' | 'partial' | 'changed' | 'unknown-path' | 'missing') {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const port: ExclusiveRuntimeStaging = {withExclusiveReadRoot: work => work(dir)};
-  const tree = join(dir,'tree');
-  const files: Array<{path:string;role:string;mode:string;bytes:number;sha256:string}> = [];
-  async function put(path:string, role:string, data:Buffer, mode=0o644) {
-    await mkdir(dirname(join(tree,path)),{recursive:true,mode:0o700});
-    await writeFile(join(tree,path),data,{mode});
-    files.push({path,role,mode:'100'+mode.toString(8),bytes:data.length,sha256:sha256(data)});
-  }
-  const fixtureCode = Buffer.from('throw Error("offline fixture was executed");');
-  const sourceLock = JSON.parse(await readFile(join(root,'package-lock.json'),'utf8'));
-  const packages = ['better-sqlite3','bindings','file-uri-to-path'].map(name=>({name,version:sourceLock.packages['node_modules/'+name].version as string}));
-  for (const [index,{name,version}] of packages.entries()) {
-    const prefix = 'node_modules/'+name+'/';
-    await put(prefix+'package.json','runtime-package-metadata',bytes({name,version,main:['lib/index.js','./bindings.js','index.js'][index],
-      dependencies:sourceLock.packages['node_modules/'+name].dependencies ?? {}}));
-    await put(prefix+(name==='bindings'?'LICENSE.md':'LICENSE'),'runtime-package-license',Buffer.from('fixture only'));
-  }
-  const sqliteFiles = ['database','index','sqlite-error','util',...['aggregate','backup','function','inspect','pragma','serialize','table','transaction','wrappers'].map(name=>'methods/'+name)];
-  for (const name of [...sqliteFiles.map(name=>'better-sqlite3/lib/'+name+'.js'),'bindings/bindings.js','file-uri-to-path/index.js']) {
-    await put('node_modules/'+name,'runtime-package-code',fixtureCode);
-  }
-  for (const path of entries) await put(path,'runtime-entry',Buffer.from('import { fake } from "./chunk-TEST.mjs";'));
-  await put('runtime/chunk-TEST.mjs','runtime-shared-chunk',fixtureCode);
-  const sql = Buffer.from('select 1;');
-  await put('migrations/0001_fixture.sql','storage-migration',sql);
-  await put('migrations/manifest.json','storage-migration-manifest',bytes([{file:'0001_fixture.sql',sha256:sha256(sql)}]));
-  await put('web/index.html','web-entry',Buffer.from('<script src="/assets/test.js"></script><link href="/assets/test.css">'));
-  await put('web/assets/test.js','web-asset',fixtureCode);
-  await put('web/assets/test.css','web-asset',Buffer.from('body{}'));
-  if (profile) {
-    for (const path of Object.values(deploymentPaths)) {
-      await put(path, deploymentRole(path)!, await readFile(join(root, path)));
-    }
-  }
-  if (kit && kit !== 'missing') {
-    const prefix = 'assets/vault-kit/';
-    const manifest = await readFile(join(root, prefix, 'manifest.json'));
-    await put(prefix + 'manifest.json', 'vault-kit-manifest', manifest);
-    const { files: kitFiles } = JSON.parse(manifest.toString()) as { files: Array<{ source: string }> };
-    for (const { source } of kit === 'partial' ? kitFiles.slice(1) : kitFiles) {
-      const path = prefix + source;
-      const data = await readFile(join(root, path));
-      await put(path, 'vault-kit-asset', kit === 'changed' && source === kitFiles[0].source ? Buffer.concat([data, Buffer.from('\n')]) : data);
-    }
-    if (kit === 'unknown-path') await put(prefix + '未列出.md', 'vault-kit-asset', fixtureCode);
-  }
-  const binary = Buffer.alloc(32);
-  binary.writeUInt32LE(0xfeedfacf);
-  binary.writeUInt32LE(arch === 'arm64' ? 0x0100000c : 0x01000007,4);
-  const nativePath = 'node_modules/better-sqlite3/build/Release/better_sqlite3.node';
-  await put(nativePath,'native-addon',binary,0o755);
-  const lock = bytes(sourceLock), lockPath = join(dir,'lock.json');
-  await writeFile(lockPath,lock);
-  const source = {kind:profile ? 'commit' as const : 'pinned-snapshot' as const, commit:'1'.repeat(40),snapshotSha256:sha256(fixtureCode),lockSha256:sha256(lock)};
-  const observed = {platform:'darwin',arch,node:'v1.0.0',modules:'1',npm:'1.0.0'};
-  const tools = {esbuild:'0.28.2',vite:'7.3.8'};
-  const native = {path:nativePath,sha256:sha256(binary),bytes:binary.length,format:'mach-o',architecture:arch,observedArchitecture:arch,
-    observedNode:observed.node,observedModules:observed.modules,observedLoad:true,sqlite:'1.0.0'};
-  files.sort((left,right)=>left.path<right.path?-1:left.path>right.path?1:0);
-  const inventory = bytes({schemaVersion:profile ? kit ? 4 : 2 : 1,...(profile && { profile }),materialKind:'emitted-runtime-materials',source,tools,observed,packages,native,files});
-  await mkdir(join(tree,'metadata'));
-  await writeFile(join(tree,'metadata/runtime-materials.json'),inventory);
-  const measure = {path:'/synthetic/tool',sha256:sha256(fixtureCode),bytes:fixtureCode.length};
-  const inv = {path:'/synthetic/inventory',sha256:sha256(inventory),bytes:inventory.length};
-  const totals: Record<string,{files:number;bytes:number}> = {};
-  for (const row of files) { totals[row.role] ??= {files:0,bytes:0}; totals[row.role].files++; totals[row.role].bytes+=row.bytes; }
-  const toolchain = bytes({source,observed,packages,inventory:inv,repeatInventory:inv,node:measure,npm:{...measure,version:observed.npm},
-    git:{path:'/synthetic/git',version:'git version 1.0'},esbuild:{...measure,version:tools.esbuild},esbuildBinary:measure,vite:{...measure,version:tools.vite},
-    viteEsbuild:{...measure,version:sourceLock.packages['node_modules/esbuild'].version},viteRollup:{...measure,version:sourceLock.packages['node_modules/rollup'].version},
-    totals,largestRecord:files.reduce((left,right)=>left.bytes>=right.bytes?left:right),native:{...native,fileMode:'755',binaryDescription:'synthetic Mach-O '+(arch === 'arm64' ? arch : 'x86_64')},
-    packageFiles:files.filter(file=>file.path.startsWith('node_modules/')),runtimeFiles:files.filter(file=>file.path.startsWith('runtime/'))});
-  const toolPath = join(dir,'tools.json');
-  await writeFile(toolPath,toolchain);
-  const input = {staging:port,artifactRoot:tree,version:sourceLock.version as string,target:{os:'darwin' as const,arch}, ...(profile && { profile }),
-    schema:{min:1,max:1},expectedSource:source,expectedInventorySha256:inv.sha256,lockPath,toolchain:{path:toolPath,sha256:sha256(toolchain)}};
-  const identity = await inspectEmittedRuntimeMaterial(input);
-  const logs = await Promise.all(ids.map(async id=>{
-    const path=join(dir,id+'.log'), data=Buffer.from('synthetic contract fixture only '+id);
-    await writeFile(path,data);
-    return {id,path,sha256:sha256(data)};
-  }));
-  const report = bytes({format:'patrick-emitted-runtime-execution-v1',materialSha256:identity.materialSha256,inventorySha256:inv.sha256,
-    toolchainSha256:input.toolchain.sha256,nativeSha256:native.sha256,native,observed,entries,scenarios:logs.map(log=>({
-      id:log.id,argv:['synthetic-format-fixture'],cwd:'/synthetic',startedUtc:'2000-01-01T00:00:00.000Z',endedUtc:'2000-01-01T00:00:00.000Z',
-      exitCode:0,status:'passed',evidenceSha256:log.sha256}))});
-  const reportPath = join(dir,'execution.json');
-  await writeFile(reportPath,report);
-  const ready = await prepareEmittedRuntimeCandidate({...input,expectedMaterialSha256:identity.materialSha256,evidence:{report:{path:reportPath,sha256:sha256(report)},logs}});
-  const path = join(dir,'signed');
-  const signed = await packEmittedRuntimeCandidate(ready,{signatures:[signature(Buffer.from(ready.signingManifestBase64,'base64'))],outputStaging:port,outputPath:path});
-  const expected = {version:input.version,source,target:input.target,schema:input.schema,activeSchema:1,runtime:{node:observed.node,modules:observed.modules}, ...(profile && { profile }),
-    inventorySha256:inv.sha256,toolchainSha256:input.toolchain.sha256,materialSha256:identity.materialSha256,packageSha256:signed.packageSha256};
-  const policy = {keys:[{id:'fixture',publicKey}],executionReportSha256:sha256(report),requiredScenarios:logs.map(log=>({id:log.id,evidenceSha256:log.sha256}))};
-  return { path, port, expected, policy };
-}
-
 runTest('signed deployment verifies and stages only the complete validated Vault kit', async () => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'emitted-offline-kit-'));
   try {
@@ -3836,12 +3881,40 @@ runTest('signed deployment verifies and stages only the complete validated Vault
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 30_000);
 
-runTest('requires the entire Vault kit in the new signed deployment inventory', async () => {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'emitted-offline-kit-required-'));
+runTest('reads a frozen legacy envelope and requires current inventory before new signing and publication', async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'emitted-guest-compat-'));
   try {
-    await expect(offlineSignedFixture(join(dir, 'new'), 'arm64', 'deployment-complete', 'missing')).rejects.toThrow(/VAULT_KIT_INCOMPLETE/);
-    const { path, port, expected, policy } = await offlineSignedFixture(join(dir, 'legacy'), 'arm64', 'deployment-complete');
-    await expect(verifyEmittedRuntimeCandidate(path, { staging: port, expected, policy })).resolves.toMatchObject({ profile: 'deployment-complete' });
+    const { archive, expected, policy } = readLegacyRuntimeFixture();
+    const path = join(dir, 'legacy.json');
+    await writeFile(path, archive);
+    const stageRoot = join(dir, 'staging');
+    const releasesRoot = join(dir, 'releases');
+    await mkdir(stageRoot);
+    await mkdir(releasesRoot);
+    const staging = { publication: { stagingRoot: stageRoot, releasesRoot }, withExclusiveReadRoot: <T>(use: (root: string) => Promise<T>) => use(dir) };
+    const verified = await verifyEmittedRuntimeCandidate(path, { staging, expected, policy });
+    expect(verified.materials.filter(row => row.role === 'lima-executor-template')).toHaveLength(1);
+    const destination = join(stageRoot, 'legacy');
+    const stage = await stageVerifiedEmittedRuntime(verified, { staging, destination });
+    await expect(publishStagedDeployment(verified, stage)).rejects.toThrow(/current runtime inventory/);
+    expect(await readdir(releasesRoot)).toEqual([]);
+    expect(await readFile(path)).toEqual(archive);
+
+    const inspect = (name: string, version: 2 | 4 | 6, guest: boolean, kit: 'complete' | 'missing' = 'complete') =>
+      offlineEmittedMaterial(join(dir, name), 'arm64', 'deployment-complete', kit, { version, guest });
+    for (const version of [2, 4] as const) {
+      const { input, identity, evidence } = await inspect('legacy-v' + version, version, true, version === 2 ? 'missing' : 'complete');
+      await expect(prepareEmittedRuntimeCandidate({ ...input, expectedMaterialSha256: identity.materialSha256, evidence }))
+        .rejects.toThrow(/current runtime inventory/);
+    }
+    await expect(inspect('incomplete-previous', 4, false)).rejects.toThrow(/guest|template/);
+    await expect(inspect('guest-in-native', 6, true)).rejects.toThrow(/guest|template/);
+    await expect(inspect('current-without-vault-kit', 6, false, 'missing')).rejects.toThrow(/VAULT_KIT_INCOMPLETE/);
+    const current = await offlineSignedFixture(join(dir, 'current'), 'arm64', 'deployment-complete');
+    const admitted = await verifyEmittedRuntimeCandidate(current.path, {
+      staging: current.port, expected: current.expected, policy: current.policy,
+    });
+    expect(admitted.materials.some(row => row.path.startsWith('deploy/lima/'))).toBe(false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 30_000);
 

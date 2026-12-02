@@ -16,15 +16,17 @@ import { readOptionalHubView, storeHubView } from '@patrick/integrations/autoloo
 import { readPinnedAutoloopRecoveryDatabase } from '../../packages/host/src/recovery/backup.js';
 import { createRecoveryOperations } from '../../packages/host/src/recovery/operations.js';
 import { canonicalize, sha256 } from '../../deploy/lib/release.mjs';
-import { deriveRuntimeStaging, leased, publishStagedDeployment, stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate } from '../../deploy/lib/emitted-release.mjs';
+import { deriveRuntimeStaging, leased, stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate } from '../../deploy/lib/emitted-release.mjs';
 import type { ExclusiveRuntimeStaging } from '../../deploy/lib/emitted-release.mjs';
 import { autoloopHub } from '../../deploy/lib/deployment-templates.mjs';
 import { createInstalledCli } from '../../deploy/runtime/cli.js';
 import { createFirstInstallCli, createRuntimeProvisioning } from '../../deploy/runtime/composition.js';
 import { autoloopHubDatabase, autoloopHubDirectory, canRestoreOldRelease, createGenerationReader, createGenerationStore,
   installedUpgradePlanSha256 } from '../../deploy/runtime/lifecycle-generation';
-import type { GenerationEnrollment, GenerationOrder, InstalledGeneration, UpgradeReleaseEnrollment } from '../../deploy/runtime/lifecycle-generation';
+import type { GenerationEnrollment, GenerationOrder, InstalledGeneration, UpgradePreview, UpgradeReleaseEnrollment } from '../../deploy/runtime/lifecycle-generation';
 import { createLifecycleJournal, type LifecycleRegistration } from '../../deploy/runtime/lifecycle-journal.js';
+import { offlineSignedFixture } from '../support/emitted-runtime-fixture.js';
+import { readLegacyRuntimeFixture } from '../support/legacy-runtime-fixture.js';
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -221,9 +223,11 @@ test('preserves a foreign current and an operation authorization substituted for
 // of the selection signer. The portable refusal tests above require no native fixture.
 const inputs: { archive: string; pins: string; answerReplay?: true; researchCanary?: true }[] =
   JSON.parse(process.env.PATRICK_GENERATION_TEST_RELEASES ?? '[]');
-async function nativeHostWithPackages(publishSuccessor: boolean) {
-  expect(inputs).toHaveLength(2);
-  const releases = inputs.map(input => JSON.parse(readFileSync(input.pins, 'utf8')) as Release);
+type RegisteredFixtureRelease = { archive: string | Buffer; release: Release };
+async function nativeHostWithPackages(publishSuccessor: boolean, registered?: RegisteredFixtureRelease[]) {
+  const packages = registered ?? inputs.map(({ archive, pins }) => ({ archive, release: JSON.parse(readFileSync(pins, 'utf8')) as Release }));
+  expect(packages).toHaveLength(2);
+  const releases = packages.map(({ release }) => release);
   const h = host(releases);
   const stageRoot = directory(h.root, 'staging');
   const staging = { publication: { stagingRoot: stageRoot, releasesRoot: join(h.root, 'releases') },
@@ -231,11 +235,15 @@ async function nativeHostWithPackages(publishSuccessor: boolean) {
   for (const [index, release] of releases.entries()) {
     const digest = release.expected.packageSha256;
     const archive = join(h.root, 'packages', digest + '.json');
-    cpSync(inputs[index].archive, archive);
+    const source = packages[index].archive;
+    if (typeof source === 'string') cpSync(source, archive);
+    else writeFileSync(archive, source);
     if (!publishSuccessor && index !== 0) break;
+    // Seed the physical tree as it existed under the prior installer.
     const receipt = await verifyEmittedRuntimeCandidate(archive, { ...release, staging });
-    const staged = await stageVerifiedEmittedRuntime(receipt, { staging, destination: join(stageRoot, 'candidate') });
-    await publishStagedDeployment(receipt, staged);
+    const destination = join(stageRoot, 'candidate');
+    await stageVerifiedEmittedRuntime(receipt, { staging, destination });
+    renameSync(destination, join(h.root, 'releases', digest));
     addGeneration(h, index === 0 ? 'one' : 'two', digest, release.expected.activeSchema);
   }
   return h;
@@ -250,8 +258,9 @@ async function nativeHost() {
   return { ...h, runtimeModuleUrl: pathToFileURL(runtimeModule).href };
 }
 
-async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'credentialDirectory', nativeHub = false) {
-  const h = await nativeHostWithPackages(false);
+async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'credentialDirectory', nativeHub = false,
+  releases?: RegisteredFixtureRelease[], pinRetired = false) {
+  const h = await nativeHostWithPackages(false, releases);
   const dataRoot = join(h.root, 'data', 'one');
   if (nativeHub) {
     const generation = h.e.generations[0];
@@ -263,6 +272,12 @@ async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'cre
   const store = createGenerationStore(h.e, h.owner, h.signer);
   const { current } = await store.select(h.signed(store.order('install', null, 'one')));
   expect(current).not.toBeNull();
+  if (pinRetired) {
+    const retired = directory(h.root, 'lima');
+    writeFileSync(join(retired, 'existing-data'), 'preserve');
+    // The original install registrar supplies the retained pin after the generation was signed.
+    h.e.retiredLimaNode = node(retired);
+  }
   const origin = 'https://preview.example.test:8443';
   const expected = h.e.releases[1].expected;
   const targetSchema = expected.schema.max;
@@ -281,11 +296,36 @@ async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'cre
   return { ...h, cli, args, current: current!, expected, targetSchema, dataRoot };
 }
 
-test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatch', ...(inputs[1]?.researchCanary ? ['selection'] : [])])(
-  'a registered upgrade publishes a signed successor against the frozen cut (cut fault: %s)', async cutFault => {
-  const fixture = await installedUpgradeFixture(undefined, true);
+type LegacyCase = 'predecessor' | 'successor';
+async function registeredUpgrade(cutFault: boolean | string, legacyCase?: LegacyCase) {
+  const legacy = legacyCase && readLegacyRuntimeFixture();
+  let packages: RegisteredFixtureRelease[] | undefined;
+  if (legacy) {
+    const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'generation-candidates-'));
+    temporary.push(dir);
+    const current = await offlineSignedFixture(join(dir, 'native'), 'arm64', 'deployment-complete');
+    const prior = { archive: legacy.archive, release: { expected: legacy.expected, policy: legacy.policy } };
+    const native = { archive: current.path, release: { expected: current.expected, policy: current.policy } };
+    packages = legacyCase === 'predecessor' ? [prior, native] : [native, prior];
+  }
+  const successor = legacyCase ? undefined : inputs[1];
+  const fixture = await installedUpgradeFixture(undefined, true, packages, legacyCase === 'predecessor');
   const { expected, targetSchema, current, root, args, owner, e } = fixture;
-  const preview = (await fixture.cli.run(args)).upgradePreview!;
+  const previewResult = await fixture.cli.run(args);
+  let preview: UpgradePreview;
+  if (legacyCase === 'successor') {
+    expect(previewResult).toMatchObject({ status: 'blocked', code: 'UPGRADE_PREVIEW_BLOCKED' });
+    // Retain the exact preview an older controller could already have approved.
+    const { manifest } = JSON.parse(legacy!.archive.toString());
+    const priorPlan = { installationId: e.installationId, currentGenerationId: current.order.generation.id,
+      currentSelectionSha256: current.sha256, currentPackageSha256: current.order.generation.packageSha256,
+      currentSchema: current.order.generation.schema, targetSchema, packageSha256: expected.packageSha256,
+      manifestSha256: sha256(Buffer.from(canonicalize(manifest))), activationAuthorized: false as const };
+    preview = { ...priorPlan, planSha256: sha256(Buffer.from(canonicalize({ format: 'patrick-upgrade-preview-v1', ...priorPlan }))) };
+  } else {
+    expect(previewResult).toMatchObject({ status: 'preview' });
+    preview = previewResult.upgradePreview!;
+  }
   const keys = generateKeyPairSync('ed25519');
   const authority = {
     keyId: 'upgrade-fixture',
@@ -303,7 +343,7 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   const retainedBlob = Buffer.from('synthetic retained blob');
   const blobHash = sha256(retainedBlob);
   const blobPath = join('blobs', blobHash.slice(0, 2), blobHash);
-  if (inputs[1].researchCanary) {
+  if (successor?.researchCanary) {
     const projectionRoot = directory(join(fixture.dataRoot, 'projections'), 'nested');
     writeFileSync(sourceCredential, credential, { mode: 0o600 });
     writeFileSync(join(projectionRoot, 'retained.json'), projection, { mode: 0o600 });
@@ -314,7 +354,7 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   const migrations = JSON.parse(readFileSync(join(migrationsDir, 'manifest.json'), 'utf8')) as MigrationEntry[];
   const service = openDatabase(join(fixture.dataRoot, 'service.sqlite'), { migrationsDir, manifest: migrations.slice(0, -1) });
   const timestamp = '2026-11-27T00:00:00Z';
-  if (inputs[1].researchCanary) service.prepare('INSERT INTO blobs (sha256, byte_length, created_at) VALUES (?, ?, ?)')
+  if (successor?.researchCanary) service.prepare('INSERT INTO blobs (sha256, byte_length, created_at) VALUES (?, ?, ?)')
     .run(blobHash, retainedBlob.length, timestamp);
   service.prepare(`INSERT INTO domain_events
     (seq, event_id, aggregate_id, aggregate_version, account_id, data_domain, schema_version, payload, created_at)
@@ -335,9 +375,12 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   const hubPath = join(fixture.dataRoot, autoloopHubDatabase);
   const masterKey = Buffer.alloc(32, 7).toString('base64url');
   const masterKeyPath = join(fixture.dataRoot, autoloopHubDirectory, 'master.key');
-  if (inputs[1].researchCanary) writeFileSync(masterKeyPath, masterKey, { mode: 0o600 });
+  if (successor?.researchCanary) writeFileSync(masterKeyPath, masterKey, { mode: 0o600 });
   const initializer = join(root, 'releases', current.order.generation.packageSha256, autoloopHub.root, autoloopHub.initializer);
-  const initializerSource = readFileSync(initializer);
+  const initializerSource = legacyCase === 'successor'
+    ? Buffer.from(JSON.parse(legacy!.archive.toString()).files.find(({ path }: { path: string }) =>
+      path === autoloopHub.root + '/' + autoloopHub.initializer).data, 'base64')
+    : readFileSync(initializer);
   expect(sha256(initializerSource)).toBe(autoloopHub.files[autoloopHub.initializer]);
   const initializerCode = Buffer.from(stripTypeScriptTypes(initializerSource.toString())).toString('base64');
   const { View, evolve } = await import('data:text/javascript;base64,' + initializerCode) as {
@@ -369,7 +412,7 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   try { answersSnapshot.exec('PRAGMA journal_mode = DELETE'); } finally { answersSnapshot.close(); }
   const scope = { setId: 'before-upgrade', domains: [{ domain: 'personal', writerEpoch: 'old',
     withdrawal: { seq: 0, hash: sha256(Buffer.alloc(0)) } }], versionLocks: { source: 'fixture' }, resources: [
-    ...(inputs[1].researchCanary ? [{ kind: 'blob' as const, root: join(fixture.dataRoot, 'blobs') }] : []),
+    ...(successor?.researchCanary ? [{ kind: 'blob' as const, root: join(fixture.dataRoot, 'blobs') }] : []),
     { kind: 'handoff' as const, root: handoff },
   ] };
   const stagedAnswers = `resources/${scope.resources.length - 1}/local-answers.sqlite`;
@@ -444,6 +487,50 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   for (const command of [execute, readback]) {
     expect(await cli(differentLifecycle).run(command)).toMatchObject({ status: 'blocked', code: 'HOST_IDENTITY_MISMATCH' });
   }
+  const publicationRecord = join(root, 'staging', '.upgrade-upgrade.published.json');
+  const admissionBlocked = { status: 'blocked', code: 'UPGRADE_RELEASE_ADMISSION_FAILED' };
+  if (legacyCase === 'successor') {
+    const stageRoot = join(root, 'staging');
+    const baseline = readdirSync(stageRoot);
+    expect(await cli().run(execute)).toMatchObject(admissionBlocked);
+    expect(readdirSync(stageRoot)).toEqual(baseline);
+    expect(lstatSync(releasePath, { throwIfNoEntry: false })).toBeUndefined();
+    expect(await cli().run(readback)).toMatchObject(admissionBlocked);
+
+    // Reconstruct a publication that the signed claim had already produced before retirement.
+    const stage = join(stageRoot, 'historical');
+    const candidate = await verifyEmittedRuntimeCandidate(join(root, 'packages', expected.packageSha256 + '.json'),
+      { expected, policy: legacy!.policy, staging: owner });
+    await stageVerifiedEmittedRuntime(candidate, { staging: owner, destination: stage });
+    renameSync(stage, releasePath);
+    expect(await cli().run(readback)).toMatchObject(admissionBlocked);
+    const receipt = { packageSha256: expected.packageSha256, manifestSha256: candidate.manifestSha256,
+      cutManifestSha256: captured.outcome.manifestHash };
+    writeFileSync(publicationRecord, canonicalize({ format: 'patrick-upgrade-publication-v1', claimSha256: subject.claimSha256,
+      planSha256, fenceReceiptId: 'closed', releaseNode: node(releasePath), receipt }), { mode: 0o600 });
+    const history = readFileSync(publicationRecord);
+    expect(await cli().run(readback)).toMatchObject({ code: 'UPGRADE_RELEASE_PUBLISHED', upgradeRelease: receipt });
+    for (const command of [execute, prepare, publish]) expect(await cli().run(command)).toMatchObject(admissionBlocked);
+    expect(readdirSync(stageRoot)).toEqual(['.upgrade-upgrade.published.json']);
+    expect(readFileSync(publicationRecord)).toEqual(history);
+    expect(readdirSync(join(root, 'data'))).toEqual([base.generationId]);
+    expect(readFileSync(join(root, 'current'))).toEqual(pointerBefore);
+    return;
+  }
+  if (legacyCase === 'predecessor') {
+    const retired = join(root, 'lima');
+    const saved = join(fixture.fixture, 'saved-lima');
+    renameSync(retired, saved);
+    for (const state of ['missing', 'replacement']) {
+      if (state === 'replacement') mkdirSync(retired, { mode: 0o700 });
+      expect(await fixture.cli.run(args)).toMatchObject({ status: 'blocked', code: 'UPGRADE_PREVIEW_BLOCKED' });
+      expect(await cli().run(execute)).toMatchObject(admissionBlocked);
+      expect(lstatSync(releasePath, { throwIfNoEntry: false })).toBeUndefined();
+      expect(readFileSync(join(saved, 'existing-data'), 'utf8')).toBe('preserve');
+    }
+    rmSync(retired, { recursive: true });
+    renameSync(saved, retired);
+  }
   expect(await cli().run(readback)).toMatchObject({ status: 'uncertain', code: 'UPGRADE_RELEASE_PENDING' });
   const published = await cli().run(execute);
   expect(published).toMatchObject({ status: 'uncertain', code: 'UPGRADE_RELEASE_PUBLISHED', upgradeRelease: {
@@ -451,17 +538,24 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   } });
   const releaseNode = node(releasePath);
   expect(await cli().run(readback)).toMatchObject({ code: 'UPGRADE_RELEASE_PUBLISHED' });
-  const publicationRecord = join(root, 'staging', '.upgrade-upgrade.published.json');
   if (lstatSync(publicationRecord, { throwIfNoEntry: false })) unlinkSync(publicationRecord);
   expect(await cli().run(readback)).toMatchObject({ status: 'uncertain', code: 'UPGRADE_RELEASE_INTERRUPTED' });
   expect(lstatSync(publicationRecord, { throwIfNoEntry: false })).toBeUndefined();
   expect(await cli().run(execute)).toEqual(published);
   expect(await cli().run(readback)).toMatchObject({ code: 'UPGRADE_RELEASE_PUBLISHED' });
   expect(node(releasePath)).toEqual(releaseNode);
+  if (legacyCase === 'predecessor') {
+    expect(preview.currentPackageSha256).toBe(legacy!.expected.packageSha256);
+    const installedArchive = join(root, 'packages', preview.currentPackageSha256 + '.json');
+    expect(readFileSync(installedArchive)).toEqual(legacy!.archive);
+    expect(readFileSync(join(root, 'lima', 'existing-data'), 'utf8')).toBe('preserve');
+    expect(readFileSync(join(root, 'current'))).toEqual(pointerBefore);
+    return;
+  }
   const stagedData = join(root, 'staging', '.upgrade-upgrade.data');
   const prepared = await cli().run(prepare);
   const legacyPreparationPath = join(root, 'staging', '.upgrade-upgrade.prepared.json');
-  const preparationPath = inputs[1].researchCanary ? join(root, 'staging', '.upgrade-upgrade.prepared-canary.json') : legacyPreparationPath;
+  const preparationPath = successor?.researchCanary ? join(root, 'staging', '.upgrade-upgrade.prepared-canary.json') : legacyPreparationPath;
   if (cutFault && cutFault !== 'selection') {
     expect(prepared).toMatchObject({ status: 'uncertain', code: 'UPGRADE_RELEASE_INTERRUPTED' });
     expect(await cli().run(prepare)).toMatchObject({ status: 'blocked', code: 'UPGRADE_RELEASE_ADMISSION_FAILED' });
@@ -471,8 +565,8 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
     return;
   }
   expect(prepared).toMatchObject({
-    status: 'uncertain', code: inputs[1].researchCanary ? 'UPGRADE_RESEARCH_CANARY_PASSED'
-      : inputs[1].answerReplay ? 'UPGRADE_ANSWER_REPLAYED' : 'UPGRADE_HUB_REPLAYED', generationId: nextGeneration,
+    status: 'uncertain', code: successor?.researchCanary ? 'UPGRADE_RESEARCH_CANARY_PASSED'
+      : successor?.answerReplay ? 'UPGRADE_ANSWER_REPLAYED' : 'UPGRADE_HUB_REPLAYED', generationId: nextGeneration,
   });
   expect(readdirSync(join(root, 'staging')).some(name => name.startsWith('.answer-replay-'))).toBe(false);
   for (const path of ['databases/service.sqlite', 'databases/hub.sqlite', stagedAnswers]) {
@@ -492,8 +586,8 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
     generationId: nextGeneration,
     release: { packageSha256: expected.packageSha256, cutManifestSha256: captured.outcome.manifestHash },
     serviceMigrationSha256: sha256(readFileSync(join(serviceRoot, '.patrick-service-migration.json'))),
-    replay: inputs[1].researchCanary ? 'research-canary-passed'
-      : inputs[1].answerReplay ? 'answer-replayed' : 'hub-replayed',
+    replay: successor?.researchCanary ? 'research-canary-passed'
+      : successor?.answerReplay ? 'answer-replayed' : 'hub-replayed',
   });
   if (cutFault === 'selection') {
     const select = [...args, '--select-generation', '--operation', 'upgrade'];
@@ -566,7 +660,7 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
     expect(migrated.prepare('SELECT event_id FROM domain_events ORDER BY seq').all()).toEqual([{ event_id: 'retained-event' }]);
   } finally { migrated.close(); }
   expect(await cli().run(prepare)).toEqual(prepared);
-  if (inputs[1].researchCanary) {
+  if (successor?.researchCanary) {
     const legacyPreparation = Buffer.from(canonicalize({ ...JSON.parse(preparation.toString()), replay: 'answer-replayed' }));
     writeFileSync(legacyPreparationPath, legacyPreparation, { mode: 0o600 });
     unlinkSync(preparationPath);
@@ -584,7 +678,7 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   expect(await cli().run(prepare)).toEqual(prepared);
   expect(node(servicePath)).toEqual(serviceNode);
   expect(lstatSync(interrupted, { throwIfNoEntry: false })).toBeUndefined();
-  if (inputs[1].researchCanary) {
+  if (successor?.researchCanary) {
     unlinkSync(masterKeyPath);
     expect(await cli().run(publish)).toMatchObject({ status: 'blocked', code: 'UPGRADE_RELEASE_ADMISSION_FAILED' });
     expect(lstatSync(successorRoot, { throwIfNoEntry: false })).toBeUndefined();
@@ -626,7 +720,14 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   expect(sha256(readFileSync(join(fixture.dataRoot, 'service.sqlite')))).toBe(sourceBefore);
   fenced = false;
   expect(await cli().run(readback)).toMatchObject({ status: 'blocked', code: 'UPGRADE_RELEASE_ADMISSION_FAILED' });
-}, 720_000);
+}
+
+test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatch', ...(inputs[1]?.researchCanary ? ['selection'] : [])])(
+  'a registered upgrade publishes a signed successor against the frozen cut (cut fault: %s)', fault => registeredUpgrade(fault), 720_000);
+
+test.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64').each(['predecessor', 'successor'] as const)(
+  'the registered upgrade CLI enforces inventory and retained layout for a frozen legacy %s',
+  role => registeredUpgrade(false, role), 120_000);
 
 test.skipIf(inputs.length === 0)('installed upgrade previews a pinned signed successor from the confirmed generation', async () => {
   const fixture = await installedUpgradeFixture();

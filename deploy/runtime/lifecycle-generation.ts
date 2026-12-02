@@ -9,8 +9,8 @@ import { pathToFileURL } from 'node:url';
 import type { MigrationEntry } from '@patrick/storage';
 import { canonicalize, readRegularFile, sha256 } from '../lib/release.mjs';
 import { upgradeAnswerReplayTrailer, upgradeResearchCanaryTrailer } from '../lib/deployment-templates.mjs';
-import { checkRuntimeAcl, createInstalledRootOwner, deriveRuntimeStaging, leased, publishStagedDeployment, stageVerifiedEmittedRuntime,
-  verifyEmittedRuntimeCandidate, withPublishedDeployment } from '../lib/emitted-release.mjs';
+import { checkRuntimeAcl, createInstalledRootOwner, deriveRuntimeStaging, leased, publishStagedDeployment, requireCurrentRuntimeInventory,
+  stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate, withPublishedDeployment } from '../lib/emitted-release.mjs';
 import type { AdmittedDeployment, DarwinTarget, EmittedReleaseExpectation, EmittedReleaseTrustPolicy, ExclusiveRuntimeStaging, RuntimeLease } from '../lib/emitted-release.mjs';
 import { bindRegistration, projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
 import { bindInstalledVolume, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
@@ -48,7 +48,9 @@ export type InstalledGeneration = {
 };
 export type GenerationEnrollment = {
   installationId: string; hostId: string; identity: HostIdentity; target: DarwinTarget;
-  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode>;
+  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode> & { lima?: GenerationNode };
+  /** Retained by the install registrar. It can be enrolled without changing existing signed generation orders. */
+  retiredLimaNode?: GenerationNode;
   volume?: InstalledVolumeEnrollment;
   ownerLockNode?: GenerationNode;
   hubOwner?: Readonly<{ uid: number; gid: number }>;
@@ -1048,6 +1050,15 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
     for (const name of storeDirectories) checkPinnedNode(join(e.root, name), e.stores[name], true);
     requireValue(e.rootNode.device === e.stores.history.device);
   }
+  function upgradeBoundary(lease: Lease) {
+    boundary(lease);
+    const { lima } = e.stores;
+    if (lima !== undefined && e.retiredLimaNode !== undefined) {
+      requireValue(canonicalize(lima) === canonicalize(e.retiredLimaNode));
+    }
+    const retired = lima === undefined ? e.retiredLimaNode : lima;
+    if (retired !== undefined) checkPinnedNode(join(e.root, 'lima'), retired, true);
+  }
   function physical(g: InstalledGeneration) {
     checkPinnedNode(join(e.root, 'releases', g.packageSha256), g.releaseRoot, true);
     const path = join(e.root, 'data', g.id);
@@ -1277,6 +1288,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
     requireValue(release?.expected.profile === 'deployment-complete' &&
       canonicalize(release.expected.target) === canonicalize(e.target));
     return leased(owner, async lease => {
+      upgradeBoundary(lease);
       const state = await readState(lease);
       const { current } = state;
       requireValue(current && !state.pending);
@@ -1286,7 +1298,9 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         storage.databasePath === join(dataRoot, 'service.sqlite') && storage.credentialDirectory === join(dataRoot, 'credentials'));
       const candidate = await verifyEmittedRuntimeCandidate(join(e.root, 'packages', packageSha256 + '.json'),
         { ...release, staging: deriveRuntimeStaging(lease, lease.root) });
+      requireCurrentRuntimeInventory(candidate);
       await verifyObservation(lease, state);
+      upgradeBoundary(lease);
       return describeUpgrade(e.installationId, current, targetSchema, candidate);
     }, true, enrolled);
   }
@@ -1346,10 +1360,11 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       if (state.historical) {
         requireValue(state.historical.sha256 === selectedResult.selectionSha256);
         requireValue(await verifySelectionProof(() => {
-          boundary(lease);
+          upgradeBoundary(lease);
           requireValue((checkPinnedNode(stagingRoot, stagingNode, true).mode & 0o7777n) === 0o700n);
         }));
         await verifyObservation(lease, state, upgradeOperationId);
+        upgradeBoundary(lease);
         return selectedResult;
       }
     }
@@ -1363,7 +1378,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
       const prepare = (checkWriters: () => void) => leased(owner, async lease => {
         const guard = () => {
           checkWriters();
-          boundary(lease);
+          upgradeBoundary(lease);
           const info = checkPinnedNode(stagingRoot, stagingNode, true);
           requireValue(stagingNode.device === e.stores.releases.device && (info.mode & 0o7777n) === 0o700n);
         };
@@ -1380,6 +1395,8 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         await withGeneration(lease, current.order.generation, async () => {});
         const staging = deriveRuntimeStaging(lease, lease.root, { stagingRoot, releasesRoot });
         const candidate = await verifyEmittedRuntimeCandidate(join(e.root, 'packages', releaseSha256 + '.json'), { ...release, staging });
+        // A historical candidate can only reach the exact, existing publication receipt.
+        if (action !== 'readback' || !lstatSync(publicationRecord, { throwIfNoEntry: false })) requireCurrentRuntimeInventory(candidate);
         const preview = describeUpgrade(installationId, current, targetSchema, candidate);
         requireValue(installedUpgradePlanSha256(preview.planSha256, nextGeneration, cutPlan) === planSha256);
         const observeCut = async () => {

@@ -8,7 +8,7 @@ import { matchesInstalledNode } from './installed-volume.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS as limits, sha256, validatePaths } from './release.mjs';
 
 import { autoloopHub, hasAutoloopHub, checkDeploymentRecord, deploymentPaths, deploymentRole, releaseProfile, nativeProfile, completeProfile, servicePreflight,
-  inventoryVersion, directoryPath, directoryRole, directoryIdentity, checkDirectoryTarget, checkDirectoryAuthority, directoryExports,
+  inventoryVersion, supportedInventoryVersions, legacyGuestTemplate, directoryPath, directoryRole, directoryIdentity, checkDirectoryTarget, checkDirectoryAuthority, directoryExports,
   directoryCommands, nativeSources, directoryHandshake, checkVaultKitClosure, vaultKitDirectories, vaultKitPaths } from './deployment-templates.mjs';
 
 export const paths = Object.freeze({
@@ -220,8 +220,7 @@ export function inspectBytes(files, { version, source, target, schema, inventory
   const inv = json(raw);
   shape(inv, 'schemaVersion materialKind source tools observed packages native files' + (complete ? ' profile' : '') +
     (v3 ? ' directoryNative directoryBuildSha256' : ''), 'inventory');
-  const currentInventory = inv.schemaVersion === inventoryVersion(profile);
-  check((currentInventory || inv.schemaVersion === inventoryVersion(profile, true)) &&
+  check(supportedInventoryVersions(profile).includes(inv.schemaVersion) &&
     (!complete || inv.profile === profile) && inv.materialKind === 'emitted-runtime-materials', 'unsupported inventory');
   shape(inv.source, 'kind commit snapshotSha256 lockSha256', 'source');
   check(['commit','pinned-snapshot'].includes(inv.source.kind) && typeof inv.source.commit === 'string' && /^[0-9a-f]{40}$/.test(inv.source.commit) &&
@@ -241,15 +240,21 @@ export function inspectBytes(files, { version, source, target, schema, inventory
   table(inv.files);
   const inventoryPaths = inv.files.map(row => row.path);
   hasAutoloopHub(inventoryPaths);
-  checkVaultKitClosure(inventoryPaths, complete && currentInventory);
+  checkVaultKitClosure(inventoryPaths, complete && inv.schemaVersion >= 4);
+  const legacyGuest = complete && inv.schemaVersion < 6;
   if (complete) {
     const materialPaths = new Set(inventoryPaths);
+    check(materialPaths.has(legacyGuestTemplate.path) === legacyGuest, 'guest template does not match inventory version');
     if (v3) check(materialPaths.has(addon) && materialPaths.has(directoryPath), 'missing native material');
     for (const path of Object.values(deploymentPaths)) check(materialPaths.has(path), 'missing deployment template ' + path);
   }
   for (const r of inv.files) {
-    checkDeploymentRecord(profile, r.path, r.mode, r.sha256);
-    check(r.role === role(r.path, profile) && r.mode === ((r.path === addon || (v3 && r.path === directoryPath)) ? '100755' : '100644'), 'material role/mode mismatch ' + r.path);
+    if (legacyGuest && r.path === legacyGuestTemplate.path) {
+      check(r.sha256 === legacyGuestTemplate.sha256 && r.role === legacyGuestTemplate.role && r.mode === '100644', 'legacy guest template mismatch');
+    } else {
+      checkDeploymentRecord(profile, r.path, r.mode, r.sha256);
+      check(r.role === role(r.path, profile) && r.mode === ((r.path === addon || (v3 && r.path === directoryPath)) ? '100755' : '100644'), 'material role/mode mismatch ' + r.path);
+    }
     const data = files.get(r.path);
     check(data && data.length === r.bytes && sha256(data) === r.sha256, 'runtime material mismatch ' + r.path);
   }
@@ -274,7 +279,7 @@ export function inspectBytes(files, { version, source, target, schema, inventory
     { format: 'patrick-emitted-runtime-material-identity-v1' }), version, source: inv.source, target, schema,
     runtime: { node, modules, npm, native, ...(v3 && { napi: inv.observed.napi, directoryNative: inv.directoryNative }) },
     ...(v3 && { directoryAuthoritySha256: directoryBuild.authoritySha256 }), toolchainSha256, inventorySha256, sbomSha256: sha256(sbom), materials };
-  return { identity, materialSha256: sha256(encode(identity)), sbom };
+  return { identity, materialSha256: sha256(encode(identity)), sbom, currentInventory: inv.schemaVersion === inventoryVersion(profile) };
 }
 export const logPath = id => { check(scenarioId(id), 'invalid scenario id'); return 'evidence/logs/' + id + '.log'; };
 export function inspectEvidence(files, identity, materialSha256, policy) {
@@ -793,7 +798,7 @@ function decodePackage(data, expected, policy) {
   const profile = releaseProfile(expected.profile);
   const complete = completeProfile(profile);
   const v3 = profile === nativeProfile;
-  const knownFormat = [inventoryVersion(profile), inventoryVersion(profile, true)]
+  const knownFormat = supportedInventoryVersions(profile)
     .some(version => identity?.format === 'patrick-emitted-runtime-material-identity-v' + version);
   check(complete ? knownFormat && identity.profile === profile :
     identity?.format === 'patrick-emitted-runtime-material-identity-v1' && !own(identity, 'profile'), 'independent release profile mismatch');
@@ -825,7 +830,8 @@ function decodePackage(data, expected, policy) {
   check(files.get(paths.sbom)?.equals(actual.sbom), 'SBOM mismatch');
   const logs = inspectEvidence(files, identity, m.materialSha256, policy);
   equal(m.artifacts, artifactTable(files, identity, logs), 'signed descriptor mismatch');
-  return { files, identity, manifestSha256: sha256(manifestBytes), packageSha256, materialSha256: actual.materialSha256 };
+  return { files, identity, manifestSha256: sha256(manifestBytes), packageSha256, materialSha256: actual.materialSha256,
+    currentInventory: actual.currentInventory };
 }
 // Enrollment comes from the trusted owner itself. A command cannot select a
 // destination at publication time. Keep the physical bindings from admission.
@@ -861,19 +867,24 @@ function checkPublication(lease, record) {
 
 export async function verifyEmittedRuntimeCandidate(path, { staging, expected, policy }) {
   const pins = structuredClone({ expected, policy });
-  const { projection, binding, publication } = await leased(staging, async lease => {
+  const { projection, binding, publication, currentInventory } = await leased(staging, async lease => {
     const { data, binding } = await readLeased(lease, path, limits.packageBytes);
     lease.guard();
-    const { identity, manifestSha256, packageSha256, materialSha256 } = decodePackage(data, pins.expected, pins.policy);
+    const { identity, manifestSha256, packageSha256, materialSha256, currentInventory } = decodePackage(data, pins.expected, pins.policy);
     const { version, source, target, schema, runtime, inventorySha256, toolchainSha256, materials } = identity;
     const publication = capturePublication(lease, staging.publication, path);
-    return { binding, publication, projection: { kind: 'emitted-runtime-candidate', profile: releaseProfile(identity.profile), version, source, target, schema, runtime, packageSha256,
+    return { binding, publication, currentInventory, projection: { kind: 'emitted-runtime-candidate', profile: releaseProfile(identity.profile), version, source, target, schema, runtime, packageSha256,
       manifestSha256, materialSha256, inventorySha256, toolchainSha256, nativeSha256: runtime.native.sha256,
       ...(identity.profile === nativeProfile && { directoryNativeSha256: runtime.directoryNative.sha256, directoryAuthoritySha256: identity.directoryAuthoritySha256 }), materials } };
   });
   const receipt = freeze(projection);
-  verified.set(receipt, { path, staging, binding, pins, publication });
+  verified.set(receipt, { path, staging, binding, pins, publication, currentInventory });
   return receipt;
+}
+
+/** The verified receipt must carry the inventory currently required for new publication. */
+export function requireCurrentRuntimeInventory(receipt) {
+  check(verified.get(receipt)?.currentInventory, 'current runtime inventory required');
 }
 const failedWrites = new WeakMap();
 const objectId = info => [info.dev, info.ino, info.birthtimeNs, info.uid, info.mode & 0o170000n].join('/');
@@ -1217,6 +1228,7 @@ export async function publishStagedDeployment(receipt, token, confirmPublication
   const stage = staged.get(token);
   check(record?.publication && stage?.receipt === receipt && receipt.profile === 'deployment-complete',
     'bound complete deployment receipt, stage and publication enrollment required');
+  requireCurrentRuntimeInventory(receipt);
   const { releasesRoot, stagingRoot } = record.publication;
   const path = join(releasesRoot, receipt.packageSha256);
   const source = inside(stagingRoot, stage.destination);

@@ -30,8 +30,8 @@ export type EmittedMaterialIdentity = Readonly<{
   schema: SchemaInterval; runtime: EmittedRuntimeIdentity; toolchainSha256: string; inventorySha256: string; sbomSha256: string;
   materials: readonly EmittedRuntimeMaterial[]; materialSha256: string;
 } & ({ format: 'patrick-emitted-runtime-material-identity-v1'; profile?: never } |
-  { format: 'patrick-emitted-runtime-material-identity-v2' | 'patrick-emitted-runtime-material-identity-v4'; profile: 'deployment-complete' } |
-  { format: 'patrick-emitted-runtime-material-identity-v3' | 'patrick-emitted-runtime-material-identity-v5'; profile: NativeByteProfile; runtime: NativeByteRuntimeIdentity; directoryAuthoritySha256: string })>;
+  { format: 'patrick-emitted-runtime-material-identity-v2' | 'patrick-emitted-runtime-material-identity-v4' | 'patrick-emitted-runtime-material-identity-v6'; profile: 'deployment-complete' } |
+  { format: 'patrick-emitted-runtime-material-identity-v3' | 'patrick-emitted-runtime-material-identity-v5' | 'patrick-emitted-runtime-material-identity-v7'; profile: NativeByteProfile; runtime: NativeByteRuntimeIdentity; directoryAuthoritySha256: string })>;
 /** Provisioned by the trusted host. Writers are excluded through callback completion, including awaited use. */
 export interface ExclusiveRuntimeStaging {
   /** Optional trusted registration. Both canonical directories must exist apart from
@@ -104,6 +104,7 @@ export function verifyEmittedRuntimeCandidate(candidatePath: string, options: {
 export function verifyEmittedRuntimeCandidate(candidatePath: string, options: {
   staging: ExclusiveRuntimeStaging; expected: EmittedReleaseExpectation; policy: EmittedReleaseTrustPolicy;
 }): Promise<VerifiedEmittedRuntimeCandidate>;
+export function requireCurrentRuntimeInventory(receipt: VerifiedEmittedRuntimeCandidate | VerifiedNativeByteCandidate): void;
 export type EmittedWriteFailure = Readonly<Error & {
   code: 'EMITTED_WRITE_ROLLED_BACK' | 'EMITTED_WRITE_UNCERTAIN';
   operation: 'pack' | 'stage'; path: string; packageSha256: string;
