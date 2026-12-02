@@ -732,7 +732,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 §10 的复选框记录各步骤的实施和验收状态。剩余步骤在取得对应的真实验收证据后勾选。本地测试结果和实机证据分别记录。
 
-设置的默认探测器仍检查 CLI 版本与来宾标记，wrapper 仍继承父进程环境。发布采集和最终发布已要求 `executor-production-admission` 对应独立审核的原生执行回执。原生执行须从登记 Mac 的实际启动入口重新取证。零 CLI 工作台的验收独立于这项检查。[设置探测](../../packages/executor/src/readiness.ts) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
+设置的默认检查直接报告未验证的原生执行能力，无需启动 CLI。`doctor`、设置、派工和续办共用的宿主回执，以及启动器的环境白名单，仍由 T09 接入。发布采集和最终发布已要求 `executor-production-admission` 对应独立审核的原生执行回执，须从登记 Mac 的实际启动入口取证。零 CLI 工作台单独验收。[设置检查](../../packages/executor/src/readiness.ts) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
