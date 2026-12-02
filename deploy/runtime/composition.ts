@@ -196,7 +196,7 @@ function ownCapability<T extends object, K extends keyof T>(object: T, key: K): 
   return undefined;
 }
 
-function bindUpgradePreview(input: RuntimeProvisioningInput, registration: RuntimeRegistration,
+function bindUpgradePreview(input: Pick<RuntimeProvisioningInput, 'upgradePreview'>, registration: Pick<RegisteredHost, 'identity' | 'dataRoot'>,
   databasePath: string, credentialDirectory: string) {
   const preview = ownCapability(input, 'upgradePreview');
   if (!preview) return;
@@ -1320,7 +1320,7 @@ export function createRuntimeCli(provisioning: RuntimeProvisioning) {
 type FirstInstallCliRegistration = Readonly<Pick<RegisteredHost,
   'identity' | 'captureHost' | 'serviceUid' | 'profile' | 'dataRoot' | 'minimumFreeBytes' |
   'origin' | 'rpId' | 'dependencies' | 'installPreviews' | 'installOperations' | 'uninstallOperations' | 'roleLifecycleOperations' |
-  'lifecycleReadbacks' | 'upgradeCutReadbacks' | 'upgradeReleaseOperations'>>;
+  'lifecycleReadbacks' | 'upgradeCutReadbacks' | 'upgradeReleaseOperations'>> & Pick<RuntimeProvisioningInput, 'upgradePreview'>;
 
 export function createFirstInstallCli(registration: FirstInstallCliRegistration) {
   const { identity, captureHost, serviceUid, profile, dataRoot, minimumFreeBytes, origin, rpId, dependencies } = registration;
@@ -1335,7 +1335,8 @@ export function createFirstInstallCli(registration: FirstInstallCliRegistration)
     get upgradeReleaseOperations() { return ownCapability(registration, 'upgradeReleaseOperations'); },
     runtime: firstInstall,
   });
-  return createPatrickCli(host, undefined, firstInstall);
+  const upgrades = bindUpgradePreview(registration, host, join(dataRoot, 'service.sqlite'), join(dataRoot, 'credentials'));
+  return createPatrickCli(host, undefined, firstInstall, upgrades?.preview);
 }
 
 export function createProvisionedServiceRuntime(provisioning: RuntimeProvisioning) {
