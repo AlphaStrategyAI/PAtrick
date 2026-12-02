@@ -14,10 +14,11 @@ import { bindRegistration, projectIdentity, sameIdentity, type HostIdentity } fr
 import { publishLaunchdPlists, systemLaunchDaemons, type LaunchDirectory } from '../host/launchd.js';
 import { applyHostRegistry, hostRegistryRoles, hostRegistryRoot, planHostRegistry, readHostRegistry,
   type HostRegistryPlan, type HostRegistryRegistration } from '../host/registry.js';
-import { renderDeploymentTemplates, deploymentPaths, legacyGuestTemplate, type DeploymentRegistration } from '../lib/deployment-templates.mjs';
+import { renderCaddyLaunchdPlist, renderDeploymentTemplates, deploymentPaths, legacyGuestTemplate,
+  type DeploymentRegistration } from '../lib/deployment-templates.mjs';
 import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import {
-  createInstalledRootOwner, deriveRuntimeStaging, leased, requireCurrentRuntimeInventory, verifyEmittedRuntimeCandidate,
+  checkRuntimeAcl, createInstalledRootOwner, deriveRuntimeStaging, leased, requireCurrentRuntimeInventory, verifyEmittedRuntimeCandidate,
   stageVerifiedEmittedRuntime, publishStagedDeployment, withPublishedDeployment,
   type AdmittedDeployment, type ExclusiveRuntimeStaging, type RuntimeLease, type EmittedReleaseExpectation, type EmittedReleaseTrustPolicy,
 } from '../lib/emitted-release.mjs';
@@ -501,28 +502,95 @@ export type FirstInstallRoleRegistration = {
   selectionSha256: string;
   launchDaemons: LaunchDirectory;
   registry: HostRegistryRegistration;
+  caddy: { path: string; sha256: string };
   approval: string;
 };
 
 export function firstInstallRoleApproval(
-  registration: Pick<FirstInstallRoleRegistration, 'operationId' | 'selectionSha256' | 'launchDaemons'> & {
+  registration: Pick<FirstInstallRoleRegistration, 'operationId' | 'selectionSha256' | 'launchDaemons' | 'caddy'> & {
     install: Pick<InstallPreviewEnrollment, 'installationId' | 'releaseId'>;
     operation: Pick<InstallReleaseEnrollment, 'planSha256'>;
     generation: Pick<GenerationEnrollment, 'volume'>;
   }, plan: HostRegistryPlan,
 ) {
-  const { install, operationId, operation, selectionSha256, launchDaemons, generation } = registration;
+  const { install, operationId, operation, selectionSha256, launchDaemons, generation, caddy } = registration;
   return Buffer.from(canonicalize({
-    format: 'patrick-first-install-role-approval-v1', installationId: install.installationId, releaseId: install.releaseId,
-    operationId, planSha256: operation.planSha256, selectionSha256, launchDaemons, volume: generation.volume ?? null,
+    format: 'patrick-first-install-role-approval-v2', installationId: install.installationId, releaseId: install.releaseId,
+    operationId, planSha256: operation.planSha256, selectionSha256, launchDaemons, volume: generation.volume ?? null, caddy,
     registry: { root: plan.registryRoot, directories: plan.directories,
       files: plan.files.map(({ path, mode, sha256, bytes }) => ({ path, mode, sha256, bytes })) },
   }));
 }
 
+function bindCaddyFile(path: string, isAllowed: (info: ReturnType<typeof stat>) => boolean, guard: () => void) {
+  const parent = admitReadRoot(dirname(path), { allowAncestorEntriesChange: true });
+  const paths = [path];
+  for (let directory = parent.root; ; directory = dirname(directory)) {
+    const info = stat(directory);
+    requireFact(info.isDirectory() && info.uid === 0n && (info.mode & 0o022n) === 0n);
+    paths.push(directory);
+    if (directory === '/') break;
+  }
+  const pinned = stat(path);
+  function validate() {
+    guard();
+    parent.validate();
+    const live = stat(path);
+    requireFact(live.isFile() && live.nlink === 1n && isAllowed(live) && live.dev === pinned.dev &&
+      live.ino === pinned.ino && live.ctimeNs === pinned.ctimeNs);
+  }
+  checkRuntimeAcl(paths);
+  validate();
+  return { validate, read: (limit: number) => readRegularFile(path, limit, { root: parent.root, validate }) };
+}
+
+async function verifyFirstInstallCaddy(install: InstallPreviewEnrollment, binary: FirstInstallRoleRegistration['caddy'],
+  rendered: ReturnType<typeof renderInstallDeployment>, guard: () => void) {
+  const uid = roleAccountId(install, 'caddy', '-u');
+  const gid = roleAccountId(install, 'caddy', '-g');
+  requireFact(hostRegistryRoles.every(role => roleAccountId(install, role, '-u') !== uid));
+  const executable = bindCaddyFile(binary.path, info => info.uid === 0n && (info.mode & 0o7022n) === 0n &&
+    (info.mode & 0o111n) !== 0n, guard);
+  const config = bindCaddyFile(rendered.caddyProcess.configPath, info => info.uid === 0n && (info.mode & 0o7022n) === 0n, guard);
+  const certificate = bindCaddyFile(install.deployment.certificatePath, info => info.uid === 0n && (info.mode & 0o7022n) === 0n, guard);
+  const groupIsPrivate = hostRegistryRoles.every(role => {
+    const groups = execFileSync('/usr/bin/id', ['-G', install.deployment.accounts[role]], {
+      encoding: 'utf8', timeout: 2000, env: { LC_ALL: 'C' },
+    }).trim().split(/\s+/);
+    return !groups.includes(String(gid));
+  });
+  const key = bindCaddyFile(install.deployment.keyPath, info => {
+    const mode = info.mode & 0o7777n;
+    return (groupIsPrivate && info.uid === 0n && info.gid === BigInt(gid) && mode === 0o640n) ||
+      (info.uid === BigInt(uid) && mode === 0o600n);
+  }, guard);
+  requireFact(sha256(await executable.read(64 << 20)) === binary.sha256 &&
+    (await config.read(16 << 10)).equals(Buffer.from(rendered.caddy)));
+
+  const { account, configPath, environment, workingDirectory } = rendered.caddyProcess;
+  const statePaths = [environment.HOME, environment.XDG_DATA_HOME];
+  function verifyStateDirectories() {
+    for (const path of statePaths) {
+      const info = stat(path);
+      requireFact(info.isDirectory() && realpathSync.native(path) === path && info.uid === BigInt(uid) &&
+        info.gid === BigInt(gid) && (info.mode & 0o7777n) === 0o700n);
+    }
+  }
+  verifyStateDirectories();
+  checkRuntimeAcl(statePaths);
+  const checks = [['-x', binary.path], ['-r', configPath], ['-r', install.deployment.certificatePath],
+    ['-r', install.deployment.keyPath], ['-x', workingDirectory], ['-w', environment.HOME], ['-w', environment.XDG_DATA_HOME]] as const;
+  for (const [flag, path] of checks) {
+    execFileSync('/usr/bin/sudo', ['-n', '-u', account, '--', '/bin/test', flag, path], {
+      env: { LC_ALL: 'C' }, timeout: 2000, stdio: 'ignore',
+    });
+  }
+  return () => { executable.validate(); config.validate(); certificate.validate(); key.validate(); verifyStateDirectories(); };
+}
+
 export async function registerFirstInstallRoleJobs(registration: FirstInstallRoleRegistration) {
   const binding = bindRegistration(() => registration);
-  const { install, operationId, operation, generation, selectionSha256, launchDaemons, registry } = binding.value;
+  const { install, operationId, operation, generation, selectionSha256, launchDaemons, registry, caddy } = binding.value;
   const { deployment, firstGenerationId } = install;
   if (process.platform !== 'darwin' || process.getuid?.() !== 0 || process.geteuid?.() !== 0 ||
       launchDaemons.path !== systemLaunchDaemons || registry.registryRoot !== hostRegistryRoot ||
@@ -531,6 +599,7 @@ export async function registerFirstInstallRoleJobs(registration: FirstInstallRol
       !sameIdentity(generation.identity, install.identity) || generation.serviceRole?.controllerOwned !== true ||
       !generation.hubRole || !install.hubOwner || !install.serviceOwner || !registry.cli ||
       !registry.serviceSupervisor || !registry.workerSupervisor || deployment.workerSupervisorGid === undefined ||
+      deployment.caddyListen !== 'loopback' || !caddy || !/^[a-f0-9]{64}$/.test(caddy.sha256) ||
       registry.node.sha256 !== install.node.sha256 || !/^[a-f0-9]{64}$/.test(selectionSha256)) {
     throw new Error('FIRST_INSTALL_LAUNCHD_ADMISSION_FAILED');
   }
@@ -556,6 +625,7 @@ export async function registerFirstInstallRoleJobs(registration: FirstInstallRol
     'com.patrick.autoloop-worker': plists.worker,
     'com.patrick.service-supervisor': plists.serviceSupervisor,
     'com.patrick.autoloop-hub-supervisor': plists.hubSupervisor,
+    'com.patrick.caddy': renderCaddyLaunchdPlist(caddy.path, publication.caddyProcess),
   };
   return withConfirmedGeneration(generation, undefined, async (current, release, guard) => {
     const confirm = () => { binding.validate(); guard(); };
@@ -569,7 +639,8 @@ export async function registerFirstInstallRoleJobs(registration: FirstInstallRol
       requireFact(identity.uid === roleAccountId(install, role, '-u') && identity.gid === roleAccountId(install, role, '-g'));
     }
     const volume = bindInstalledVolume(generation.root, generation.rootNode, generation.volume, 0);
-    return publishLaunchdPlists(launchDaemons, jobs, confirm, { volume, async beforePublish() {
+    const confirmCaddy = await verifyFirstInstallCaddy(install, caddy, publication, confirm);
+    return publishLaunchdPlists(launchDaemons, jobs, confirmCaddy, { volume, async beforePublish() {
       await applyHostRegistry(plan);
       await readHostRegistry(plan);
     } });
@@ -689,7 +760,7 @@ const firstServiceEntries = ['service.sqlite', 'answers.sqlite', ...firstDirecto
 const generationReceiptName = '.patrick-bootstrap.json';
 const interruptedGeneration = 'INSTALL_GENERATION_INTERRUPTED';
 
-function roleAccountId(enrollment: InstallPreviewEnrollment, role: 'hub' | 'service' | 'worker', flag: '-u' | '-g') {
+function roleAccountId(enrollment: InstallPreviewEnrollment, role: keyof DeploymentRegistration['accounts'], flag: '-u' | '-g') {
   const observed = execFileSync('/usr/bin/id', [flag, enrollment.deployment.accounts[role]], {
     encoding: 'utf8', timeout: 2000, env: { LC_ALL: 'C' },
   }).trim();

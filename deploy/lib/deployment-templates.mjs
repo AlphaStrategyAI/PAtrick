@@ -362,6 +362,37 @@ ${sockets.map(socketEntry).join('\n')}
 `;
 }
 
+export function renderCaddyLaunchdPlist(executable, registration) {
+  fields(registration, ['account', 'configPath', 'workingDirectory', 'environment']);
+  const { account, configPath, workingDirectory, environment } = registration;
+  const names = ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME'];
+  fields(environment, names);
+  if (typeof account !== 'string' || !/^_?[a-z][a-z0-9_-]{0,30}$/.test(account) ||
+      ['root', 'daemon', 'nobody'].includes(account)) throw new Error('invalid deployment accounts');
+  const xmlPath = path => `<string>${pathValue(path).replaceAll('&', '&amp;')}</string>`;
+  const environmentXml = names.map(name => `<key>${name}</key>${xmlPath(environment[name])}`).join('\n    ');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.patrick.caddy</string>
+  <key>ProgramArguments</key>
+  <array>${xmlPath(executable)}<string>run</string><string>--config</string>${xmlPath(configPath)}<string>--adapter</string><string>caddyfile</string></array>
+  <key>UserName</key><string>${account}</string>
+  <key>WorkingDirectory</key>${xmlPath(workingDirectory)}
+  <key>EnvironmentVariables</key>
+  <dict>
+    ${environmentXml}
+  </dict>
+  <key>Umask</key><integer>63</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+`;
+}
+
 // Pure render. The host independently admits these principals, protected
 // physical roots, controller binary digest and TLS references before effects.
 export function renderDeploymentTemplates(sources, registration) {

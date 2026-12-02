@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { canonicalize, verifyRelease, requireInstallableRelease, readRegularFile, admitReadRoot } from '../../deploy/lib/release.mjs';
-import { deploymentPaths, renderDeploymentTemplates } from '../../deploy/lib/deployment-templates.mjs';
+import { deploymentPaths, renderCaddyLaunchdPlist, renderDeploymentTemplates } from '../../deploy/lib/deployment-templates.mjs';
 
 const temporary: string[] = [];
 async function packRelease(options: { sourceRoot: string; commit: string; version: string; arch: string; schema: { min: number; max: number }; output: string; evidenceDirectory?: string; signingKey?: string; keyId?: string; policyOutput?: string; requiredEvidence?: string[] }, timeout = 3000) {
@@ -65,6 +65,13 @@ test('honors an enrolled loopback-only Caddy listener without altering previous 
   const local = renderDeploymentTemplates(sources, { ...registration, caddyListen: 'loopback' as const });
   expect(local.caddy).toContain('https://localhost:18443 {\n\tbind 127.0.0.1 ::1\n');
   expect(local.caddy.replace('\tbind 127.0.0.1 ::1\n', '')).toBe(previous.caddy);
+  const caddy = renderCaddyLaunchdPlist('/Library/Application Support/PAtrick/releases/Node & Caddy/caddy', local.caddyProcess);
+  expect(caddy).toContain('<key>Label</key><string>com.patrick.caddy</string>');
+  expect(caddy).toContain('<key>UserName</key><string>_proxy</string>');
+  expect(caddy).toContain('<string>/Library/Application Support/PAtrick/releases/Node &amp; Caddy/caddy</string>');
+  expect(caddy).toContain(`<string>--config</string><string>${local.caddyProcess.configPath}</string>`);
+  expect(caddy).toContain(`<key>XDG_DATA_HOME</key><string>${local.caddyProcess.environment.XDG_DATA_HOME}</string>`);
+  expect(() => renderCaddyLaunchdPlist('/Library/<bad>/caddy', local.caddyProcess)).toThrow('invalid deployment registration path');
   const invalid = { ...registration, caddyListen: 'wildcard\n' as 'loopback' };
   expect(() => renderDeploymentTemplates(sources, invalid)).toThrow('invalid deployment Caddy listener');
 });

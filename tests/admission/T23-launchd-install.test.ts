@@ -17,7 +17,7 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 const labels = [
-  'com.patrick.service', 'com.patrick.autoloop-hub', 'com.patrick.autoloop-worker',
+  'com.patrick.caddy', 'com.patrick.service', 'com.patrick.autoloop-hub', 'com.patrick.autoloop-worker',
   'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor',
 ];
 
@@ -104,6 +104,7 @@ test('role publication approval binds the selected generation and the exact priv
   const subject = {
     install: { installationId: 'install', releaseId: 'release' }, operationId: 'first-install',
     operation: { planSha256: 'a'.repeat(64) }, generation: {}, selectionSha256: 'b'.repeat(64), launchDaemons: directory,
+    caddy: { path: join(root, 'caddy'), sha256: 'e'.repeat(64) },
   };
   const role = (uid: number) => ({ uid, gid: uid, entry: 'export {}' });
   const registry = {
@@ -119,4 +120,6 @@ test('role publication approval binds the selected generation and the exact priv
   const changed = planHostRegistry({ ...registry, cli: { entry: 'export const changed = true' } });
   expect(verify(null, firstInstallRoleApproval(subject, changed), key.publicKey, approval)).toBe(false);
   expect(verify(null, firstInstallRoleApproval({ ...subject, selectionSha256: 'd'.repeat(64) }, plan), key.publicKey, approval)).toBe(false);
+  expect(verify(null, firstInstallRoleApproval({ ...subject, caddy: { ...subject.caddy, sha256: 'f'.repeat(64) } }, plan),
+    key.publicKey, approval)).toBe(false);
 });

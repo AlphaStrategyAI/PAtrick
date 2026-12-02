@@ -49,7 +49,10 @@ export type DeploymentRegistration = Readonly<{
   serviceSupervisorGid?: number;
   workerSupervisorGid?: number;
 }>;
+type CaddyProcess = Readonly<{ account: string; configPath: string; workingDirectory: string;
+  environment: Readonly<Record<'HOME' | 'XDG_CONFIG_HOME' | 'XDG_DATA_HOME', string>> }>;
+export function renderCaddyLaunchdPlist(executable: string, registration: CaddyProcess): string;
 export function renderDeploymentTemplates(sources: Readonly<Record<'caddy' | DeploymentJob, Uint8Array>>, registration: DeploymentRegistration): Readonly<{
   caddy: string; plists: Readonly<Record<DeploymentJob, string> & { hubSupervisor?: string; serviceSupervisor?: string; workerSupervisor?: string }>;
-  caddyProcess: Readonly<{ account: string; configPath: string; workingDirectory: string; environment: Readonly<Record<'HOME' | 'XDG_CONFIG_HOME' | 'XDG_DATA_HOME', string>> }>;
+  caddyProcess: CaddyProcess;
 }>;
