@@ -292,6 +292,8 @@ Service 监督入口启动时，通过登记端点发送随机值，并要求接
 
 `node scripts/pack-darwin-installer.mjs prepare <inputs> <review.json> <new-draft>` 生成两架构草稿和待独立审签的清单摘要。每个 `<inputs>/<arch>` 需要当前已验收的 `runtime.signed.json`、`patrick-host-controller` 和 `fetch-archives` 取得的官方归档。`review.json` 提供既有双架构验收 `runtimePinsPath`、独立的 `installerPublicKeyPath`、按架构审核的 `controllerSha256`。两个路径字段相对于该文件解析。受保护签名端对核准的 `install-manifest.json` 生成 64 字节 Ed25519 分离签名。`seal <draft> <approved-manifest-sha256> <public-key> <signature>` 复核签名、入口和两架构材料后写入签名文件。
 
+双架构构建按架构和 `runtime-lock.mjs` 的摘要复用官方归档。上传作业制品前，`verify-archives` 核对归档清单及逐份 SHA-256。缓存未命中时从官方地址下载并执行相同检查。
+
 从可信交付渠道核对 `patrick-install` 的 `entrySha256` 后，可运行 `patrick-install verify <bundle>` 或 `patrick-install stage <bundle> <new-private-path>`。暂存检查实际 Node/SQLite ABI、Caddy 版本、原生控制器及所签 CLI，并原子交付经过校验的候选、公开安装 pins 和材料目录。可信宿主可用其中的 Node 路径和摘要、`controllers/<sha256>/patrick-host-controller`、`pins.json` 和签名模板构造 `InstallPreviewEnrollment`，将原候选纳入登记的 `packages/<sha256>.json`。宿主继续提供身份、目录凭据、TLS 及操作授权。系统域登记、激活及最终分发验收仍走各自的发布门禁。
 
 2026-12-02，`arm64` Mac 以系统路径 `/usr/bin:/bin` 暂存演练包，启动随包 Node `v26.13.0` 并加载 SQLite `3.53.2`。候选来自 `45545c86`，包 SHA-256 为 `24f39986811afbf0a3a0b3c42a1f10f90e1a07a7b79166b0aa4334f3e983ad97`。同一候选返回 `INSTALL_BOOTSTRAP_PREVIEW`，回环 HTTPS 获得 `200`，错误 Host 返回 `421`，未信任 CA 的连接被拒。演练使用测试签名、临时目录和 Intel 结构夹具。正式双架构载荷、可信分发、真实系统登记和本人首登仍待验收。

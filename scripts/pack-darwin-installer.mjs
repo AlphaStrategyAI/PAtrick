@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createPublicKey, verify } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { buildSync } from 'esbuild';
 import { installerCaddy, installerNode, runtimeArchives } from '../deploy/installer/runtime-lock.mjs';
@@ -189,6 +189,16 @@ export async function sealDarwinInstaller(draft, approvedHash, publicKeyPath, si
   return { status: 'sealed', manifestSha256: approvedHash, entrySha256: manifest.entrySha256 };
 }
 
+async function verifyArchives(arch, directory) {
+  const archives = Object.values(runtimeArchives(arch));
+  assert.deepEqual(readdirSync(directory).sort(), archives.map(archive => archive.name).sort(), 'upstream archive inventory');
+  for (const archive of archives) {
+    assert.equal(sha256(await read(join(directory, archive.name), 64 << 20)), archive.sha256,
+      'upstream archive digest ' + archive.name);
+  }
+  return { status: 'archives-verified', arch };
+}
+
 async function fetchArchives(arch, output) {
   const archives = runtimeArchives(arch);
   mkdirSync(output, { mode: 0o700 });
@@ -196,11 +206,11 @@ async function fetchArchives(arch, output) {
     for (const archive of Object.values(archives)) {
       const path = join(output, archive.name);
       execFileSync('/usr/bin/curl', ['-q', '--fail', '--silent', '--show-error', '--location', '--retry', '2',
-        '--proto', '=https', '--proto-redir', '=https', '--max-time', '45', '--max-filesize', String(64 << 20),
-        '--output', path, archive.url], { ...commandOptions, timeout: 150_000 });
-      assert.equal(sha256(await read(path, 64 << 20)), archive.sha256, 'upstream archive digest ' + archive.name);
+        '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '120',
+        '--retry-max-time', '250', '--max-filesize', String(64 << 20),
+        '--output', path, archive.url], { ...commandOptions, timeout: 385_000 });
     }
-    return { status: 'archives-verified', arch };
+    return await verifyArchives(arch, output);
   } catch (error) {
     rmSync(output, { recursive: true, force: true });
     throw error;
@@ -216,7 +226,8 @@ if (import.meta.main) {
       const [draft, pin, key, signature] = args;
       result = await sealDarwinInstaller(resolve(draft), pin, resolve(key), resolve(signature));
     } else if (command === 'fetch-archives' && args.length === 2) result = await fetchArchives(args[0], resolve(args[1]));
-    else throw new Error('usage: pack-darwin-installer.mjs prepare <inputs> <review.json> <new-draft> | seal <draft> <manifest-sha256> <public-key> <signature> | fetch-archives <arch> <new-output>');
+    else if (command === 'verify-archives' && args.length === 2) result = await verifyArchives(args[0], resolve(args[1]));
+    else throw new Error('usage: pack-darwin-installer.mjs prepare <inputs> <review.json> <new-draft> | seal <draft> <manifest-sha256> <public-key> <signature> | fetch-archives <arch> <new-output> | verify-archives <arch> <directory>');
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error(error.message);

@@ -328,10 +328,20 @@ jobs:
           path: ${{ runner.temp }}/patrick-unsigned-signing-input/
           if-no-files-found: error
           retention-days: 90
+      - name: Restore known installer upstream archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/patrick-installer-inputs
+          key: patrick-darwin-installer-archives-${{ matrix.arch }}-${{ hashFiles('deploy/installer/runtime-lock.mjs') }}
       - name: Verify system installer admission and archive locked upstream inputs
         run: |
           node node_modules/vitest/vitest.mjs run tests/admission/T23-signed-installer.test.mjs --maxWorkers 1
-          node scripts/pack-darwin-installer.mjs fetch-archives "$TARGET_ARCH" "$RUNNER_TEMP/patrick-installer-inputs"
+          inputs="$RUNNER_TEMP/patrick-installer-inputs"
+          if [ -e "$inputs" ]; then
+            node scripts/pack-darwin-installer.mjs verify-archives "$TARGET_ARCH" "$inputs"
+          else
+            node scripts/pack-darwin-installer.mjs fetch-archives "$TARGET_ARCH" "$inputs"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: patrick-darwin-${{ matrix.arch }}-installer-upstream-inputs
