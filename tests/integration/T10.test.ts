@@ -11,6 +11,7 @@ import { createApp } from '../../apps/service/src/app.js';
 import { issueBootstrapTicket, issueCallerSession, ORIGIN } from '../../apps/service/src/auth.js';
 import { registerFeishuSettings } from '../../apps/service/src/routes/feishu.js';
 import { clearSettingsOperations, runSettingsOperation, settingsOperations } from '../../apps/service/src/settings/registry.js';
+import { createSourceWorkDispatch } from '../../apps/service/src/source-work.js';
 import {
   createAnswerGate,
   channelPermit,
@@ -34,10 +35,12 @@ import {
 } from '../../packages/domain/src/work-continuation.js';
 import { settleNativeAnswer, type ContinuationPort } from '../../packages/integrations/autoloop/agent.js';
 import { createLocalHubPort, encodeHubAnswer, validateVerifiedLocalAnswerReceipts, type LocalHubPort } from '../../packages/integrations/autoloop/answers.js';
+import { RESUME_RULE, type HubWireEvent } from '../../packages/integrations/autoloop/client.js';
 import { requiresChannelReconciliation } from '../../packages/integrations/feishu/channel-gate.js';
 import { createFeishuChannel, openSupervisedSocket, PAIRING_TTL_MS } from '../../packages/integrations/feishu/connection.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
 import { createRecoveryRuntimeGate } from '@patrick/storage';
+import { startPinnedHub } from '../contract/pinned-hub.js';
 
 const NOW = '2026-11-17T02:00:00.000Z';
 const DOMAIN = 'product';
@@ -326,6 +329,96 @@ test('bounded-evidence-resume', async () => {
     expect(scene.stageCount('draft.requested')).toBe(0);
     expect(scene.prSends).toBe(0);
     expect(scene.stageCount('work.delivered')).toBe(0);
+  } finally {
+    scene.close();
+  }
+});
+
+test('the Service forwards verified continuation stages with stable, distinct Hub identities', async () => {
+  const autoloop = await startPinnedHub();
+  const scene = await openScene({ crashAfterAccept: false });
+  const sent: HubWireEvent[] = [];
+  let loseAcknowledgment = true;
+  const hub = {
+    async postEvent(event: HubWireEvent, signal?: AbortSignal) {
+      sent.push(event);
+      const result = await autoloop.client.postEvent(event, signal);
+      if (loseAcknowledgment) {
+        loseAcknowledgment = false;
+        throw new Error('HUB_ACK_LOST');
+      }
+      return result;
+    },
+  };
+  try {
+    const binding = await scene.bind(questionInput('Q-017', 17, [collectOption()], []));
+    await scene.web.submitAnswer(webPrincipal, scene.command(webPrincipal, 'forward-collect', binding,
+      { kind: 'option', option_id: 'collect' }));
+    const answer = scene.key('Q-017', 'answer');
+    const answerEventId = `answer.verified:${answer.question_id}:${answer.answer_event_id}`;
+    const pending = () => scene.db.prepare("SELECT result FROM outbox WHERE destination = 'hub' ORDER BY rowid").all();
+    const workRoot = scene.db.prepare('SELECT root_id FROM work_generations WHERE work_id = ? AND generation = ?')
+      .get(WORK_ID, GENERATION) as { root_id: string };
+
+    await createSourceWorkDispatch(scene.db, scene.now, { hub, continuationScope: { accountId: 'owner', domains: ['other'] } }).tick();
+    expect(sent).toHaveLength(0);
+    await expect(createSourceWorkDispatch(scene.db, scene.now, { hub }).tick()).rejects.toThrow('HUB_ACK_LOST');
+    expect(pending()).toEqual([{ result: null }]);
+    await scene.restart();
+    const worker = createSourceWorkDispatch(scene.db, scene.now, { hub });
+    await worker.tick();
+    expect(sent).toEqual([sent[0], sent[0]]);
+    expect(sent[0]).toMatchObject({ id: sent[0]!.subject, type: 'answer.verified', summary: 'answer.verified' });
+    expect(sent[0]!.subject).toMatch(/^resume-[a-f0-9]{64}$/u);
+    expect(JSON.parse(sent[0]!.detail)).toMatchObject({ root: workRoot.root_id, generation: GENERATION, stage_key: sent[0]!.subject });
+    const bindingToHub = scene.db.prepare('SELECT stage_key, hub_event FROM hub_events WHERE event_id = ?').get(answerEventId) as {
+      stage_key: string; hub_event: number;
+    };
+    expect(bindingToHub.stage_key).toBe(sent[0]!.subject);
+    const routed = await autoloop.client.eventOutcome(bindingToHub.hub_event);
+    expect(routed.runs).toEqual([expect.objectContaining({ rule: RESUME_RULE, state: 'queued' })]);
+    expect(pending()).toEqual([{ result: 'duplicate' }]);
+
+    expect(claimContinuation(scene.db, webPrincipal, DOMAIN, answer, 'attempt-collect', scene.now()).status).toBe('claimed');
+    recordCollectionRound(scene.db, webPrincipal, {
+      question_id: answer.question_id, material: 'material-017', evidence_ref: 'material-017',
+    }, scene.now());
+    confirmCollectedEvidence(scene.db, webPrincipal, DOMAIN, answer, 'material-017', scene.now());
+    await worker.tick();
+    await worker.tick();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ type: 'evidence.ready', summary: 'evidence.ready' });
+    expect(sent[2]!.subject).not.toBe(sent[0]!.subject);
+    expect(JSON.parse(sent[2]!.detail)).toMatchObject({
+      root: workRoot.root_id, cause: sent[0]!.id, generation: GENERATION, stage_key: sent[2]!.subject,
+    });
+    expect(JSON.stringify(sent)).not.toContain('material-017');
+    expect(pending()).toEqual([{ result: 'duplicate' }, { result: 'accepted' }]);
+    expect(scene.attempts(WORK_ID, GENERATION, answer.question_id, 'evidence_ready')).toBe(0);
+  } finally {
+    await autoloop.stop();
+    scene.close();
+  }
+});
+
+test('a continuation waits when the recovery fence closes before Hub acknowledgment', async () => {
+  const scene = await openScene({ crashAfterAccept: false });
+  let sends = 0;
+  try {
+    const binding = await scene.bind(questionInput('Q-017', 17, proceedOptions(), []));
+    await scene.web.submitAnswer(webPrincipal, scene.command(webPrincipal, 'fenced-wake', binding, { kind: 'option', option_id: 'A' }));
+    const worker = createSourceWorkDispatch(scene.db, scene.now, { hub: {
+      async postEvent() {
+        sends += 1;
+        closeAnswerDomain(scene.db);
+        return { event: 11, duplicate: false, routed: [RESUME_RULE] };
+      },
+    } });
+    await worker.tick();
+    await worker.tick();
+    expect(sends).toBe(1);
+    expect(scene.db.prepare("SELECT result FROM outbox WHERE destination = 'hub'").all()).toEqual([{ result: null }]);
+    expect(scene.db.prepare('SELECT COUNT(*) AS count FROM hub_events').get()).toEqual({ count: 0 });
   } finally {
     scene.close();
   }

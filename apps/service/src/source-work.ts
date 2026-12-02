@@ -1,4 +1,5 @@
 import type { HubPublisher } from '@patrick/integrations/autoloop/client';
+import { dispatchContinuationEvents } from '../../../packages/integrations/autoloop/continuation-events.js';
 import { dispatchSourceWork } from '@patrick/integrations/sources/work-dispatch';
 import type { SqliteDatabase } from '@patrick/storage';
 import { createTaskLifetime } from './lifecycle.js';
@@ -6,6 +7,8 @@ import { createTaskLifetime } from './lifecycle.js';
 export type SourceWorkDispatchOptions = {
   hub: HubPublisher;
   signal?: AbortSignal;
+  continuationScope?: Readonly<{ accountId: string; domains: readonly string[] }>;
+  assertCurrent?: () => void;
   intervalMs?: number;
   onError?: (error: unknown) => void;
 };
@@ -25,6 +28,9 @@ export function createSourceWorkDispatch(db: SqliteDatabase, now: () => Date, op
 
   async function runTick() {
     await dispatchSourceWork(db, options.hub, { now });
+    await dispatchContinuationEvents(db, options.hub, {
+      now, signal: lifetime.signal, scope: options.continuationScope, assertCurrent: options.assertCurrent,
+    });
   }
 
   function tick() {

@@ -1270,7 +1270,8 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     assertStartupAllowed: maintenance && (() => maintenance.assertStartupAllowed('service')),
     networkRepair: networkRepair && Object.freeze({ ...networkRepair }), feishuCredentials, feishuTestOutbound,
     httpSources, httpSourceWorker, settingsHandlers, prDeliveryWorker, productViewHub, notificationMaintenance, weeklyMaintenance, workStopSupervisor,
-    githubApi, sourceCredentialStore, sourceWorkDispatch,
+    githubApi, sourceCredentialStore,
+    sourceWorkDispatch: sourceWorkDispatch && { ...sourceWorkDispatch, continuationScope: identity, assertCurrent: assertServiceSelected },
     vaultReconciliation: Object.freeze({ accountId: identity.accountId, domains: identity.domains,
       captureHost: registrationData.captureHost }),
     ...(controlledService && worker && registrationData.operationalHub ? {

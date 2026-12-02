@@ -732,7 +732,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 §10 的复选框记录各步骤的实施和验收状态。剩余步骤在取得对应的真实验收证据后勾选。本地测试结果和实机证据分别记录。
 
-`doctor`、设置和受监督 Service 的派工共用签名逐操作回执的核验规则。默认检查直接报告未验证的能力，无需启动 CLI。付费咨询和工作启动端口已用夹具验证。受监督 Service 向登记宿主提供工作首次派工与续办入口，停机时请求取消并等待启动端口完成。T09 仍须接通工作队列和宿主实际启动器，在登记 Mac 上验证咨询、工作派工和续办的执行身份、环境、文件和网络限制。发布采集和最终发布要求 `executor-production-admission` 对应独立审核的原生执行回执，须从实际启动入口取证。零 CLI 工作台单独验收。[原生启动端口](../../deploy/runtime/native-executor.ts) · [咨询调度](../operations/咨询调度.md) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
+`doctor`、设置和受监督 Service 的派工共用签名逐操作回执的核验规则。默认检查直接报告未验证的能力，无需启动 CLI。付费咨询和工作启动端口已用夹具验证。受监督 Service 向登记宿主提供工作首次派工与续办入口，停机时请求取消并等待启动端口完成。已用锁定版 Autoloop 验证受信派工器补发已核验的答复及补证事件。T09 仍须将 Hub 的工作领取接入 Service 的启动入口并登记宿主实际启动器，在登记 Mac 上验证咨询、工作派工和续办的执行身份、环境、文件和网络限制。发布采集和最终发布要求 `executor-production-admission` 对应独立审核的原生执行回执，须从实际启动入口取证。零 CLI 工作台单独验收。[续办事件回归](../../tests/integration/T10.test.ts) · [原生启动端口](../../deploy/runtime/native-executor.ts) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
@@ -1267,6 +1267,8 @@ RETURNING next_action, evidence_ref;
 ~~~
 
 - [x] 在 `tests/integration/T10.test.ts` 加 `bounded-evidence-resume` 和 `custom-replacement`。前者通过阶段日志和发布端口替身验证证据就绪前 `draft.requested`、PR 发送、`work.delivered` 均为零；重放核验证据且重启后，交付阶段只领取一次。后者重放 `OUT_OF_SCOPE` 回复，核对唯一后继卡及差异、旧卡迟到提交被拒和授权保持原范围；`MISSING_INPUT` 仍可在原卡补问。原工作保留同一 ID 与冻结依据。提交 `feat: verify exact answers and resume one work item`。
+
+- [x] 在登记派工器中补发 `answer.verified` 和 `evidence.ready`。派工器核对当前工作代次、资料域、已验证答复和待领取阶段，以 `ResumeKey` 的摘要作为稳定的 Hub 事件 ID。Hub 确认已路由至阶段恢复且本机写者围栏有效后，才确认本地发件记录。锁定版 Hub 回归覆盖丢回执后重发、跨资料域拒绝和两个阶段的独立编号。领取授权和启动由各自的门禁核验。[续办派工器](../../packages/integrations/autoloop/continuation-events.ts)
 
 #### 飞书配对、测试与排空
 
