@@ -11,6 +11,7 @@ import type { createNodeNetworkProbePorts } from '../../packages/host/src/networ
 import type { createObsidianDoctor } from '../obsidian/doctor.mjs';
 import type { createVaultKitInstaller } from '../obsidian/install.mjs';
 import type { ReleaseExpectation, ReleaseTrustPolicy } from './release.mjs';
+import type { ExecutorOperationReadiness, ExecutorReadiness } from '../../packages/executor/src/readiness.js';
 export type HostIdentity = { accountId: string; scopeId: string; domains: string[]; deviceId: string; configRevision: string };
 export type DoctorState = 'ready' | 'blocked' | 'unavailable' | 'unknown';
 export type DoctorCheck = {
@@ -70,7 +71,8 @@ export type RegisteredHost = {
   }>;
   readiness?: Partial<Record<'service' | 'executor' | 'plugins' | 'channels', {
     identity: HostIdentity;
-    inspect(signal: AbortSignal): Promise<Partial<Record<'liveness' | 'readiness' | 'capability' | 'receive' | 'send' | 'callback', DoctorState>>>;
+    inspect(signal: AbortSignal): Promise<Partial<Record<'liveness' | 'readiness' | 'capability' | 'receive' | 'send' | 'callback', DoctorState>>
+      & { operations?: readonly (ExecutorOperationReadiness & { backend: ExecutorReadiness['backend']; dataDomain: string })[] }>;
   }>>;
 };
 /** Exact bounded public identity projection. Trusted configuration binding retains its full input. */

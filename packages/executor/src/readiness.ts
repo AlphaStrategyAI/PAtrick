@@ -9,7 +9,19 @@ export type ExecutorReadiness = {
   reason: string | null;
   observation: string;
   evidenceSha256: string;
+  operations?: readonly ExecutorOperationReadiness[];
 };
+
+export type ExecutorOperationReadiness = {
+  operation: string;
+  mode: 'start' | 'resume';
+  status: ExecutorReadiness['status'];
+  reason: string | null;
+};
+
+export type ExecutorReadinessProbe = (
+  scope: Readonly<{ accountId: string; dataDomain: string }>, signal?: AbortSignal,
+) => Promise<ExecutorReadiness[]>;
 
 export async function probeExecutorReadiness(): Promise<ExecutorReadiness[]> {
   const reason = 'native executor capability not verified';

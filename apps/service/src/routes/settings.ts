@@ -10,7 +10,7 @@ import { assertPayloadHash, assertWriteOrigin, handle, readJson, routeId } from 
 import { oneValue } from './work.js';
 import type { createSettingsChanges } from '../settings/changes.js';
 import { runSettingsInspections } from '../settings/inspections.js';
-import type { probeExecutorReadiness } from '@patrick/executor/readiness';
+import type { ExecutorReadinessProbe } from '@patrick/executor/readiness';
 
 /** Operations that only report what the service observed; they never change a setting. */
 const INSPECT_ONLY_OPERATIONS = new Set(['inspect_executor', 'inspect_host']);
@@ -31,7 +31,7 @@ const controlRequest = commandEnvelope(settingsControlPayload);
 type Ready = () => { db: SqliteDatabase; now: () => Date; engine: ReturnType<typeof createSettingsChanges>;
   recoveryTargets?: (principal: Principal, domain: string, operation: string) => readonly unknown[];
   networkTargets?: (principal: Principal, domain: string) => readonly unknown[];
-  executorProbes?: typeof probeExecutorReadiness };
+  executorProbes?: ExecutorReadinessProbe };
 
 export function mountSettingsRoutes(app: Hono, ready: Ready): void {
   app.get('/api/v1/settings', (c) => handle(c, async () => {

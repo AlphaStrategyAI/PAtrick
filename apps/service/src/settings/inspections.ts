@@ -1,5 +1,5 @@
 import { arch, platform } from 'node:os';
-import { probeExecutorReadiness } from '@patrick/executor/readiness';
+import { probeExecutorReadiness, type ExecutorReadinessProbe } from '@patrick/executor/readiness';
 import type { SqliteDatabase } from '@patrick/storage';
 import type { Principal } from '../auth.js';
 
@@ -11,7 +11,7 @@ export type InspectionOptions = {
   domain: string;
   networkTargets?: (principal: Principal, domain: string) => readonly unknown[];
   recoveryTargets?: (principal: Principal, domain: string, operation: string) => readonly unknown[];
-  executorProbes?: typeof probeExecutorReadiness;
+  executorProbes?: ExecutorReadinessProbe;
 };
 
 /** Runs the checks the Settings and System pages show, and records what was seen.
@@ -27,13 +27,16 @@ export async function runSettingsInspections(options: InspectionOptions): Promis
     observed: `${platform()}-${arch()} node ${process.version} uid ${typeof process.getuid === 'function' ? process.getuid() : 'unknown'}`,
   });
 
-  const executors = options.executorProbes ?? probeExecutorReadiness;
-  for (const readiness of await executors()) {
+  const executors: ExecutorReadinessProbe = options.executorProbes ?? probeExecutorReadiness;
+  for (const readiness of await executors({ accountId: options.principal.account_id, dataDomain: options.domain })) {
+    const summary = readiness.status === 'verified'
+      ? `ready ${readiness.version ?? ''}`.trim()
+      : `blocked ${readiness.reason ?? 'unknown'}`;
+    const operations = readiness.operations?.map(operation =>
+      `${operation.operation}/${operation.mode}: ${operation.status === 'verified' ? 'ready' : operation.reason}`).join(', ');
     records.push({
       target: `executor:${readiness.backend}`,
-      observed: readiness.status === 'verified'
-        ? `ready ${readiness.version ?? ''}`.trim()
-        : `blocked ${readiness.reason ?? 'unknown'}`,
+      observed: operations ? `${summary} (${operations})`.slice(0, 2048) : summary,
     });
   }
 

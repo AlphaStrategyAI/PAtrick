@@ -54,7 +54,7 @@ import { mountProjectionEventRoutes } from './routes/events.js';
 import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './source-work.js';
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
 import type { VaultReconciliationScope } from '../../../packages/integrations/vault/reconciliation.js';
-import type { probeExecutorReadiness } from '@patrick/executor/readiness';
+import type { ExecutorReadinessProbe } from '@patrick/executor/readiness';
 
 export { createAuthenticatedConsultationMcp } from './consultation-mcp.js';
 
@@ -89,7 +89,7 @@ export type CreateAppOptions = {
   settingsHandlers?: Readonly<Partial<Record<string, SettingsHandler>>>;
   prDeliveryWorker?: Omit<PrDeliveryOptions, 'blobs'>;
   /** Backend probes used by the settings and system inspections. */
-  executorProbes?: typeof probeExecutorReadiness;
+  executorProbes?: ExecutorReadinessProbe;
   /** The live GitHub reader. Without it the connector stays on the fixture tree. */
   githubApi?: GithubApiPort;
   /** The provider that holds the GitHub token a source references. */

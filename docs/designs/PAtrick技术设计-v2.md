@@ -680,7 +680,7 @@ deepseek-harness、agent-autoloop 和 dsh-superagent-prototype 声明 MIT。提�
 
 - **历史来宾证据**。Codex CLI、Grok Build、DSH 三后端曾在隔离来宾内通过 T09 真实终态和 Harness 工具调用，适用环境是当时登记的 Lima guest。现行宿主验收按 §5.7 重新取得证据。[T09 来宾回执](../operations/evidence/executor-admission-guest.json)
 - **已有宿主候选证据**。已记录 arm64/x64 构建与候选包验签、部分 arm64 安装和启动检查，以及签名 RecoverySet 的隔离恢复回执。已安装实例的恢复仍待核验旧 Service 会话排空及真实代次激活。[发布记录](../operations/release-report.md) · [恢复记录](../operations/recovery-report.md)
-- **待完成的现行验收**。原生逐操作准入与启动器环境白名单仍待实现和实测。签名安装入口到零 CLI 工作台、本机仅授权 Codex 的样例方案与越界拒绝、整机重启续用和正式同机恢复须按 §7 取证。可选功能按各自实测回执启用。[实施状态](../plans/PAtrick技术实现计划.md#91-实施状态与发布证据)
+- **待完成的现行验收**。`doctor` 和设置已有同一签名逐操作回执的核验实现，已用夹具验证过期、换代和资料域不匹配时保持受阻。真实宿主登记、逐次派工与续办的准入，以及启动器对环境、文件和网络范围的强制限制仍待接通和实测。签名安装入口到零 CLI 工作台、本机仅授权 Codex 的样例方案与越界拒绝、整机重启续用和正式同机恢复须按 §7 取证。可选功能按各自实测回执启用。[实施状态](../plans/PAtrick技术实现计划.md#91-实施状态与发布证据)
 
 ## 附录A. 实现时不得省略的合同
 

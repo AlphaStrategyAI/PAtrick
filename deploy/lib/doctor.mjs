@@ -388,8 +388,19 @@ export async function doctor(host, vaultId) {
       validate();
       const fields = name === 'service' ? ['liveness', 'readiness'] : name === 'channels' ? ['receive', 'send', 'callback'] : ['capability'];
       if (!fields.every((field) => states.has(report[field]))) throw new Error('invalid');
+      const evidence = Object.fromEntries(fields.map((field) => [field, report[field]]));
+      if (name === 'executor' && report.operations !== undefined) {
+        if (!Array.isArray(report.operations) || report.operations.length > 32) throw new Error('invalid');
+        evidence.operations = report.operations.map(({ backend, dataDomain, operation, mode, status, reason }) => {
+          if (!['codex', 'grok', 'dsh'].includes(backend) || !identity.domains.includes(dataDomain) ||
+              typeof operation !== 'string' || operation.length < 1 || operation.length > 160 || /\p{C}/u.test(operation) ||
+              !['start', 'resume'].includes(mode) || !['verified', 'blocked'].includes(status) ||
+              (reason !== null && (typeof reason !== 'string' || !/^[a-z_]{1,48}$/.test(reason)))) throw new Error('invalid');
+          return { backend, dataDomain, operation, mode, status, reason };
+        });
+      }
       checks[name] = check(fields.every((field) => report[field] === 'ready') ? 'ready' : 'blocked', checks[name].impact,
-        Object.fromEntries(fields.map((field) => [field, report[field]])), 'Resolve the registered capability prerequisite shown in this check.');
+        evidence, 'Resolve the registered capability prerequisite shown in this check.');
     } catch (error) {
       if (error.message === 'HOST_IDENTITY_MISMATCH') mismatch(checks, [name]);
       else checks[name] = check('unknown', checks[name].impact, { code: 'READINESS_PROBE_UNAVAILABLE' }, 'Inspect the registered read-only capability probe.');

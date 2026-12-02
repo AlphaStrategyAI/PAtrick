@@ -231,7 +231,7 @@ test('running the settings checks reports what each one observed without claimin
     expect(records.get('host')).toMatch(/node v/u);
     expect(records.get('sources')).toBe('no source configured');
     expect(records.get('recovery')).toBe('no domain closed');
-    expect(probes).toHaveBeenCalledTimes(1);
+    expect(probes).toHaveBeenCalledExactlyOnceWith({ accountId: owner.account_id, dataDomain: 'personal' });
 
     const dashboard = await app.request('/api/v1/settings?domain=personal', { headers: { authorization: session.authorization } });
     const groups = (await dashboard.json() as { data: { groups: Array<{ id: string; operations: Array<{ operation: string; kind: string }> }> } }).data.groups;

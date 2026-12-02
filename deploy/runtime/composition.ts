@@ -16,7 +16,9 @@ export {
   type OwnerBootstrapRequester, type ServiceSupervisorOwnerControl,
 } from './role-launch.js';
 import type { SelectedRuntimePaths } from './role-launch.js';
-import { admitSupervisedServiceSelection, type SupervisedServiceRegistration } from './service-handoff.js';
+import { admitSupervisedServiceSelection, serviceIdentityDigest, type SupervisedServiceRegistration } from './service-handoff.js';
+import { bindNativeExecutor, type NativeExecutorRegistration } from './native-executor.js';
+export type { NativeExecutorRegistration } from './native-executor.js';
 export type {
   OwnerBootstrapUnavailableCode, ServiceHandoffAuthority, ServiceOwnerBootstrapResult, SupervisedServiceRegistration,
 } from './service-handoff.js';
@@ -32,7 +34,7 @@ import { runUninstall } from '../host/uninstall.js';
 import { runRoleLifecycle } from '../host/role-lifecycle.js';
 export { runInstalledRecovery, type InstalledRecoveryEnrollment } from '../host/restore.js';
 import {
-  createInstalledUpgradePreview, runInstalledUpgradeRelease as runGenerationUpgradeRelease,
+  createInstalledUpgradePreview, runInstalledUpgradeRelease as runGenerationUpgradeRelease, withConfirmedGeneration,
   type GenerationEnrollment, type UpgradePreview, type UpgradeReleaseAction, type UpgradeReleaseEnrollment,
 } from './lifecycle-generation.js';
 export { installedUpgradePlanSha256 } from './lifecycle-generation.js';
@@ -99,6 +101,12 @@ export type OperationalRecoveryHubBinding = Readonly<{
 export type RuntimeProvisioningInput = Readonly<{
   registration: RuntimeRegistration;
   hostCapabilities?: HostCapabilities;
+  nativeExecutor?: NativeExecutorRegistration;
+  nativeExecutorDoctor?: Readonly<{
+    enrollment: GenerationEnrollment;
+    owner?: ExclusiveRuntimeStaging;
+    handoffPublicKey: string;
+  }>;
   upgradePreview?: Readonly<{
     enrollment: GenerationEnrollment; owner?: ExclusiveRuntimeStaging; successorSchemas: Readonly<Record<string, number>>;
   }>;
@@ -1032,18 +1040,28 @@ export function createSelectedRuntimeProvisioning(input: RuntimeProvisioningInpu
 
 export function createControllerSelectedServiceProvisioning(input: RuntimeProvisioningInput, host: SupervisedServiceRegistration,
   challenge: string, signedSelection: unknown): RuntimeProvisioning {
-  const { paths, releaseRoot, assertCurrent } = admitSupervisedServiceSelection(host, challenge, signedSelection);
+  const { paths, releaseRoot, signed, assertCurrent } = admitSupervisedServiceSelection(host, challenge, signedSelection);
   const registration = bindRegistration(() => input.registration).value;
   if (realpathSync.native(dirname(fileURLToPath(import.meta.url))) !== join(releaseRoot, 'runtime') ||
       registration.profile === 'test' || registration.serviceUid !== host.uid ||
       registration.captureHost !== host.captureHost || input.maintenance) {
     throw new Error('INSTALLED_ROLE_CONTROLLER_REQUIRED');
   }
-  return provisionSelectedRuntime(input, registration, paths, assertCurrent);
+  const arch = process.arch;
+  const selection = signed.selection;
+  const native = input.nativeExecutor && (arch === 'x64' || arch === 'arm64') ? bindNativeExecutor({
+    registration: () => input.nativeExecutor, identity: paths.identity, publicKey: host.publicKey, assertCurrent,
+    selection: {
+      os: 'darwin', arch, hostId: selection.hostId, installationId: paths.installationId,
+      identitySha256: selection.identitySha256, generationId: paths.generationId, selectionSha256: paths.selectionSha256,
+      packageSha256: paths.packageSha256, serviceUid: selection.uid,
+    },
+  }) : undefined;
+  return provisionSelectedRuntime(input, registration, paths, assertCurrent, native?.inspect);
 }
 
 function provisionSelectedRuntime(input: RuntimeProvisioningInput, registration: RuntimeRegistration,
-  paths: SelectedRuntimePaths, assertServiceSelected?: () => void): RuntimeProvisioning {
+  paths: SelectedRuntimePaths, assertServiceSelected?: () => void, executorProbes?: CreateAppOptions['executorProbes']): RuntimeProvisioning {
   const service = { ...input.service };
   const { operationalRecoveryHub } = input;
   if (!sameIdentity(registration.identity, paths.identity) || registration.dataRoot !== paths.dataRoot ||
@@ -1051,10 +1069,46 @@ function provisionSelectedRuntime(input: RuntimeProvisioningInput, registration:
       (operationalRecoveryHub && operationalRecoveryHub.physicalPath !== paths.operationalHubPath)) {
     throw new Error('INSTALLED_ROLE_PROVISIONING_MISMATCH');
   }
-  return provisionRuntime({ ...input, registration, service, operationalRecoveryHub }, paths.localAnswersPath, assertServiceSelected);
+  return provisionRuntime({ ...input, registration, service, operationalRecoveryHub }, paths.localAnswersPath, assertServiceSelected, executorProbes);
 }
 
-function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?: string, assertServiceSelected?: () => void): RuntimeProvisioning {
+function nativeExecutorDoctor(input: RuntimeProvisioningInput, identity: HostIdentity) {
+  if (!input.nativeExecutor || !input.nativeExecutorDoctor) return;
+  const binding = bindRegistration(() => input.nativeExecutorDoctor);
+  return {
+    identity,
+    async inspect(signal: AbortSignal) {
+      binding.validate();
+      const { enrollment, owner, handoffPublicKey } = binding.value!;
+      const service = enrollment.serviceRole;
+      if (!sameIdentity(enrollment.identity, identity) || service?.controllerOwned !== true) {
+        throw new Error('HOST_IDENTITY_MISMATCH');
+      }
+      return withConfirmedGeneration(enrollment, owner, async (current, _deployment, guard) => {
+        const generation = current.order.generation;
+        const native = bindNativeExecutor({
+          registration: () => input.nativeExecutor, identity, publicKey: handoffPublicKey,
+          assertCurrent() { binding.validate(); guard(); },
+          selection: {
+            os: enrollment.target.os, arch: enrollment.target.arch,
+            hostId: enrollment.hostId, installationId: enrollment.installationId,
+            identitySha256: serviceIdentityDigest(identity), generationId: generation.id, selectionSha256: current.sha256,
+            packageSha256: generation.packageSha256, serviceUid: service.uid,
+          },
+        });
+        const reports = await Promise.all(identity.domains.map(async dataDomain => ({
+          dataDomain, items: await native.inspect({ accountId: identity.accountId, dataDomain }, signal),
+        })));
+        const operations = reports.flatMap(({ dataDomain, items }) => items.flatMap(item =>
+          (item.operations ?? []).map(operation => ({ ...operation, backend: item.backend, dataDomain }))));
+        return { capability: operations.some(item => item.status === 'verified') ? 'ready' as const : 'blocked' as const, operations };
+      }, signal);
+    },
+  };
+}
+
+function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?: string, assertServiceSelected?: () => void,
+  executorProbes?: CreateAppOptions['executorProbes']): RuntimeProvisioning {
   const { registration, hostCapabilities = {}, operationalRecoveryHub, service, worker } = input;
   const controlledService = assertServiceSelected !== undefined;
   if (!registration) throw new Error('HOST_REGISTRATION_REQUIRED');
@@ -1106,8 +1160,15 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     listener: Object.freeze({ ...registration.listener }),
     ...(registration.operationalHub ? { operationalHub: Object.freeze({ ...registration.operationalHub }) } : {}),
   });
+  const readiness = { ...hostCapabilities.readiness };
+  if (registration.profile !== 'test') {
+    delete readiness.executor;
+    const executor = !controlledService && nativeExecutorDoctor(input, identity);
+    if (executor) readiness.executor = executor;
+  }
   const host: RegisteredHost = {
     ...hostCapabilities,
+    readiness: Object.freeze(readiness),
     get installPreviews() { return hostCapabilities.installPreviews; },
     get installOperations() { return ownCapability(hostCapabilities, 'installOperations'); },
     get uninstallOperations() { return ownCapability(hostCapabilities, 'uninstallOperations'); },
@@ -1179,7 +1240,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     };
   }
   const serviceOptions: CreateAppOptions = {
-    ...storageOptions, browserAuthority, localAnswersPath,
+    ...storageOptions, browserAuthority, localAnswersPath, executorProbes,
     openMain: maintenance && ((path) => maintenance.openMain('service', path)),
     openLocalAnswers: maintenance?.openLocalAnswers,
     recoveryRuntime: maintenance?.roleRuntime('service') ?? recoveryRuntime,
