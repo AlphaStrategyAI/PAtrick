@@ -15,7 +15,9 @@ node scripts/pack-release.mjs . FULL_COMMIT VERSION x64 SCHEMA_MIN SCHEMA_MAX /p
 
 `FULL_COMMIT`、`VERSION` 和 schema 范围均须替换为本次目标的明确值。CI 当前使用源码版本 `0.0.0` 对应的 schema 声明 `1..1`，这不构成已安装数据库的迁移兼容性证明。可选的第八个位置参数是验收证据目录。输出是 canonical JSON envelope，包含 manifest、空签名数组和 base64 文件。写入使用独占临时文件及 rename；相同提交、架构、schema 和证据内容生成相同字节。
 
-源码候选输入包括根配置和依赖锁、apps、packages、deploy、scripts。历史 T09 使用的 `deploy/lima/executor.yaml` 作为源码材料归档一份。路径、Git blob、SHA-256、字节数和普通文件权限进入清单。Git symlink、危险或大小写歧义路径、`.node`、`node_modules` 和 `dist` 等输入拒绝打包。SBOM `patrick-lock-sbom-v1` 是锁文件依赖清单，尚未覆盖已安装原生运行时。
+源码候选从根配置、依赖锁、apps、packages、deploy、scripts 选取输入。路径、Git blob、SHA-256、字节数和普通文件权限进入清单。Git symlink、危险或大小写歧义路径、`.node`、`node_modules` 和 `dist` 等输入拒绝打包。`patrick-lock-sbom-v1` 记录锁文件依赖。T23 的安装载荷另须列出两种架构各自随包的运行时、宿主控制器与 HTTPS 组件，并按签名清单核对实际文件。
+
+历史候选把 `deploy/lima/executor.yaml` 作为源码材料归档，读回时按其原签名清单验签。新原生候选的源码与部署清单均应排除来宾配方和启动器。首装预览只计算当前发行与本机数据所需空间。已有实例按登记身份保全遗留目录，使用新预览批准本次安装。升级后的后端权限由 T09 在实际执行账户下另行验收。[T23 安装与升级](../plans/PAtrick技术实现计划.md#t23-总安装器和升级)
 
 ## 验签与证据
 

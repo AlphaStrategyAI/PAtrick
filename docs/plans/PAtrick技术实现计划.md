@@ -491,7 +491,7 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 
 T23以锁定版本在 macOS arm64 与 x64 分别构建候选包，使用 GitHub Actions 构建产物交给 T25 验收。每份安装包附目标 OS/架构、提交 SHA、SHA-256、签名和 SBOM。Linux用于 CI。T26将同一批通过验收的字节上传到指定版本的 GitHub Release，安装器和升级器下载明确版本后按签名清单校验；候选包验收后保留原摘要至发布。构建和 PR 测试只读仓库，签名及发布权限限独立的发布作业。[Actions 构建产物](https://docs.github.com/en/actions/tutorials/store-and-share-data) · [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
 
-1. 安装器验签并核对本机架构、磁盘及目录权限，登记实例和后台账户，初始化数据库、本地 RecoverySet 所需配置、launchd 及固定同源 HTTPS。
+1. 安装入口只用系统已有组件验签，核对所选架构、各载荷的大小和摘要、磁盘及目录权限。通过后再启动随包的 Node 和 HTTPS 组件，登记实例和后台账户，初始化数据库、本地 RecoverySet 所需配置、launchd 及固定同源 HTTPS。
 2. 本人通过可信本机引导绑定通行密钥。零模型 CLI 时也能登录工作台，查看服务状态和配置值的来源，登记获准的本地资料。
 3. 首次运行模型任务时选择一个后端。显示资料、模型目的地和费用范围，在专用身份下授权与检查。Codex 可使用随包的 PAtrick 知识工具，无需另装 DSH。
 4. 首次编辑时接入 Obsidian/Vault，首次使用飞书答复时配对，访问公司资料时验证 VPN。私有 GitHub 来源按读取范围授权，第一次需要创建 PR 时再配置写权限，向本人展示目标仓库、分支和待提交内容。固定发布器执行写入并读回。
@@ -732,7 +732,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 §10 的复选框记录各步骤的实施和验收状态。剩余步骤在取得对应的真实验收证据后勾选。本地测试结果和实机证据分别记录。
 
-本轮将原生执行准入重新列入待办。现有 `readiness.ts` 检查来宾标记，`wrapper.ts` 仍继承父进程环境。已签名的历史候选与临时样本测试各自保留原记录。新的空机安装与后台访问权限按下表取得本机读回后才能标记通过。
+截至 `f78a36c2`，设置的默认探测器检查 CLI 版本与来宾标记，wrapper 继承父进程环境。发布采集器的 `executor-production-admission` 仍接受旧来宾回执。该场景的历史通过记录覆盖当时的来宾。原生执行须从登记 Mac 的实际启动入口重新取证。零 CLI 工作台的验收独立于这项检查。[设置探测](../../packages/executor/src/readiness.ts) · [发布采集器](../../scripts/release-evidence-plan.mjs)
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
@@ -1212,7 +1212,7 @@ export function completedRun(input: {
 ~~~
 
 - [x] 历史来宾内已分别观察到三后端真实终态和 Harness 工具调用。计费协议用替身核对预留、重复发送与崩溃对账。[原始来宾回执](../operations/evidence/executor-admission-guest.json)
-- [ ] 将来宾标记判定替换为宿主登记和按能力准入。记录安装实例、实际执行 UID、后端版本、二进制与配置指纹、允许的资料域和网络目的地。身份、配置或策略变更后重验。只读就绪查询不消耗模型额度。`scripts/release-evidence-plan.mjs` 改为采集原生回执，保留旧来宾证据的环境标签。
+- [ ] 由 `runSupervisedServiceRole` 经控制器选定的宿主登记向 Service 提供逐项能力回执。`doctor`、设置、派工和续办共用核验规则。覆盖实际 UID/GID、安装代次、后端二进制、配置、资料域或目的地变化及过期时的拒绝。只读查询不消耗模型额度。发布采集器按受测候选与操作核对原生回执。为“仅有来宾回执”和“所有后端都受阻但测试正常退出”分别加入回归，两种情形均须保留原生准入待验状态。[受监督入口](../../deploy/runtime/role-launch.ts) · [设置检查](../../apps/service/src/settings/inspections.ts)
 - [ ] 启动器按 §6.1 传入白名单环境，并以专用账户运行 CLI、MCP 工具及其子进程。先验 Codex 能读一份获准快照、通过随包工具生成方案且无法读取相邻样本或写到输出目录外。取消后核实整棵树已停，重启后用原授权范围复验。
 - [ ] 分别验 Grok 的显式沙箱及宿主出站控制、DSH 锁定 headless 配置和工具装载。以获准目的地成功及未授权公网、内网和本机服务被拒的读回验证网络边界。每个后端独立记录终态、用量、权限及能力缺项。
 
@@ -1731,8 +1731,9 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 接通已登记宿主的 `start` 与 `stop`。签名操作绑定本机安装实例、当前代次选择和 `launchd` 文件清单。启动确认三角色就绪。停机和卸载由监督进程完成排空，按恢复与升级的顺序取得两把写者锁及安装租约，再核对代次与作业状态。定向测试使用临时清单及故障注入验证锁顺序、并发重载、持久活跃会话和签名回执重取。[启停登记与运行证据](../operations/release-report.md)
 - [x] 从构建 `46458336586` 下载提交 `30f90f28` 的双架构候选，复验原生宿主控制器及四项签名前执行记录。演练包通过联合验签，拒绝不匹配的签名、包摘要和架构。[双架构演练回执](../operations/evidence/t23-signed-darwin-30f90f28.json)
 - [x] 使用本机专用发布密钥签出构建 `46597554415` 的双架构候选，绑定提交 `2b11aad5`。复核归档、执行记录和宿主控制器，再对留存的签名包做联合验签。[双架构发布签名回执](../operations/evidence/t23-signed-darwin-2b11aad5.json)
-- [ ] 构建 §6.2 的单一安装入口和双架构完整运行时。用同一发行版本的签名清单与 SBOM 绑定 Node 二进制、匹配 ABI 的 SQLite 模块、Web、Autoloop、宿主及 HTTPS 组件的精确字节。
-- [ ] 从 `scripts/pack-release.mjs` 和 `deploy/lib/deployment-templates.mjs` 退役来宾配方，从安装预览移除 Lima 专属目录及磁盘预留。安装、升级、诊断和恢复均只使用宿主入口。已有实例升级时保全业务数据，旧来宾登录和准入回执不能授予原生后端权限。
+- [ ] 构建 §6.2 的单一安装入口和双架构完整运行时。用同一发行版本的签名清单与 SBOM 绑定 Node 二进制、匹配 ABI 的 SQLite 模块、Web、Autoloop、宿主及 HTTPS 组件的精确字节。在无预装 Node 的环境从签名入口验证正确载荷可启动，缺组件、摘要不符或错架构均在启动前拦截。
+- [ ] 从 `scripts/pack-release.mjs` 和 `deploy/lib/deployment-templates.mjs` 退役来宾配方及启动器，首装预览只按发行与数据目录计算容量。用旧签名包验证历史字节可读回，用已有登记验证旧目录内容保全、同名替换被拒。新布局重新预览并取得绑定本次计划的批准。
+- [ ] 在已安装实例复验原生升级、诊断和同机恢复。读回两库、本人原稿和本机 RecoverySet。即使存在旧来宾登录、配方或通过回执，对应 CLI 仍须经 T09 宿主准入才能派工。
 - [ ] 在无开发工具链、无虚拟机、无 CLI、无外部集成的登记 Mac 从签名入口安装。凭本人通行密钥登录，查看状态、配置来源。随后仅授权 Codex 和一份样例资料，生成可查看的方案并证实拒读相邻资料。整机重启后复核登录、三角色和原范围，继续运行。重复安装可重取结果，升级保护新写入，卸载保留本人数据。将受测候选的确切摘要交 T25。
 
 ### T24 界面基线、动效及无障碍
@@ -2122,6 +2123,8 @@ Accepted scope: head/tree 仍匹配则冻结新 base；否则在同分支重做�
 History: 原 State pending、Actual answer unanswered、Accepted scope none。D5 选择 A 后被本段取代。
 
 ### R5: 执行器准入用的隔离环境由谁先交付
+
+此题记录初版来宾方案的任务归属。现行原生执行按 [T09](#t09-三执行器与-harness-生产探针) 验收，安装交付按 [T23](#t23-总安装器和升级) 验收。
 Finding: 5, INFORMATIONAL, confidence 8/10, docs/plans/PAtrick技术实现计划.md:1157, Codex outside review, confirmed by eng review
 Plan baseline: T09 要在真实隔离身份上做准入。`deploy/lima/executor.yaml` 写在 T23 的文件里，而 T23 依赖 T09。
 Runtime evidence: 仓库没有 Lima 配置，也没有执行器代码。
@@ -2312,7 +2315,7 @@ Synthesized from this review's findings. Each task derives from a specific findi
   - Surfaced by: Outside voice — docs/plans/PAtrick技术实现计划.md:1287
   - Files: packages/integrations/publisher/github.ts, tests/integration/T12.test.ts
   - Verify: npm exec -- vitest run tests/integration/T12.test.ts
-- [x] **T5 (P2, human: ~4h / CC: ~20min)** — executor — T09 交付 Lima 定义和启动命令
+- [x] **T5 (P2, human: ~4h / CC: ~20min)** — executor — 历史来宾版本曾由 T09 交付 Lima 定义和启动命令。现行安装按 T23 退役清单执行。
   - Surfaced by: Outside voice — docs/plans/PAtrick技术实现计划.md:1157
   - Files: deploy/lima/executor.yaml, scripts/start-executor-vm.mjs, tests/admission/T09.test.ts
   - Verify: 启动命令后运行 npm exec -- vitest run tests/admission/T09.test.ts
