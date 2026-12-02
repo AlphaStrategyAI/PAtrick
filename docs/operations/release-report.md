@@ -17,7 +17,7 @@ node scripts/pack-release.mjs . FULL_COMMIT VERSION x64 SCHEMA_MIN SCHEMA_MAX /p
 
 源码候选从根配置、依赖锁、apps、packages、deploy、scripts 选取输入。路径、Git blob、SHA-256、字节数和普通文件权限进入清单。Git symlink、危险或大小写歧义路径、`.node`、`node_modules` 和 `dist` 等输入拒绝打包。`patrick-lock-sbom-v1` 记录锁文件依赖。T23 的安装载荷另须列出两种架构各自随包的运行时、宿主控制器与 HTTPS 组件，并按签名清单核对实际文件。
 
-历史候选把 `deploy/lima/executor.yaml` 作为源码材料归档，读回时按其原签名清单验签。新原生候选的源码与部署清单均应排除来宾配方和启动器。首装预览只计算当前发行与本机数据所需空间。已有实例按登记身份保全遗留目录，使用新预览批准本次安装。升级后的后端权限由 T09 在实际执行账户下另行验收。[T23 安装与升级](../plans/PAtrick技术实现计划.md#t23-总安装器和升级)
+历史候选把 `deploy/lima/executor.yaml` 作为源码材料归档，读回同一已发布操作时按原签名清单验签。新原生候选的源码与部署清单须排除来宾配方、镜像和启动器。首装预览只计算当前发行与本机数据所需空间。已有实例按登记身份保全遗留目录，针对当前原生布局重新预览和批准。T09 对实际执行账户另行验收宿主权限，并将回执绑定受测候选。[T23 安装与升级](../plans/PAtrick技术实现计划.md#t23-总安装器和升级)
 
 验收兼容性时，使用新打包器上线前留存的已签名包及独立摘要。先在旧代次仍被选中时，从已登记的入口验证原生后继包。再分别检查旧包可凭原签名读回，以及新签名、首装和后继发布会拒绝使用旧清单。对响应丢失的旧安装，核对原操作 ID、签名日志和落盘文件，确认对账后只有一次发布。
 
@@ -77,7 +77,7 @@ node scripts/verify-signed-darwin-assets.mjs "$trusted_pins" "$arm64_envelope" "
 
 T09 实测后，将脱敏回执放在 `evidence/native-executor-acceptance.json`。`format` 填 `patrick-native-executor-acceptance-v1`，`observedAt` 填观察时间。`host` 和 `candidate` 沿用上节的身份字段。`host` 还要绑定 T27 同一桌面身份的 `desktopUid`，以及整机重启前后的 `bootBeforeSha256` 和 `bootAfterSha256`。同批发布的安装、恢复、Vault 和原生执行回执必须来自同一登记实例。
 
-`backends` 按 `codex`、`grok`、`dsh` 各登记一项。完成实测的项填 `status: verified`，记录实际非管理员 `uid`、`gid`、后端 `version`、数据 `generation`、认证 `route`、`operation` 和 `dataDomain`。记录 `binarySha256`、`profileSha256`、`configSha256`、`policySha256`、`fileScopeSha256`、`destinationScopeSha256`，分别绑定二进制、专用配置目录、配置、宿主策略、文件范围和网络目的地。
+完整产品的发布回执在 `backends` 中分别登记 `codex`、`grok`、`dsh` 的实测，首个用户模型任务只配置并授权其中一个。完成实测的项填 `status: verified`，记录实际非管理员 `uid`、`gid`、后端 `version`、数据 `generation`、认证 `route`、`operation` 和 `dataDomain`。记录 `binarySha256`、`profileSha256`、`configSha256`、`policySha256`、`fileScopeSha256`、`destinationScopeSha256`，分别绑定二进制、专用配置目录、配置、宿主策略、文件范围和网络目的地。
 
 每项 `readbacks` 附 `actualLaunch`、`terminalAndTool`、`fileBoundary`、`networkBoundary`、`processTreeStop`、`usage`。Codex 加 `restartAndContinue`，Grok 加 `sandboxPolicy`，DSH 加 `headlessProfile`。每条记录都使用不同的文件和内容摘要，以 `{ path, sha256 }` 指向 `evidence/native-executor/<backend>/` 内的文件。`actualLaunch` 使用 JSON，记录 `backend`、已登记账户 `registered` 和实际进程 `process`；两项都包含 `uid`、`gid` 和 `administrator: false`。执行 UID 必须区别于 Service 和桌面 UID。审核时核对获准快照、输出与网络可用，非授权访问被拒，取消后的整棵进程树已停。用量未提供时在实测记录中保留 `unknown`。
 

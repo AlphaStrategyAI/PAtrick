@@ -1,6 +1,6 @@
 # CLI 与 doctor 的有限交付范围
 
-首版目标完全取消 Lima 与虚拟机路径，安装、启动、按需执行和回退均在登记 Mac 上原生完成。一个签名入口配置本机同源 HTTPS 和本人通行密钥，零执行 CLI 即可进入工作台查看状态与配置来源。Codex CLI、Grok Build 与 DSH 是按需接入的执行后端。任选一个 CLI，单独授权其已验收的能力。首验 Codex，PAtrick 知识工具通过 MCP 接入。历史来宾已分别核验三个后端的真实回合及工具调用，原生准入仍待实测。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
+首版目标完全取消 Lima 与虚拟机路径，安装、启动、按需执行和回退均在登记 Mac 上原生完成。一个签名入口配置本机同源 HTTPS 和本人通行密钥，零执行 CLI 即可进入工作台查看状态与配置来源。首次需要模型时从 Codex CLI、Grok Build 和 DSH 中选一个，优先复用兼容版本，只在缺少所选 CLI 时安装。后台使用专用账户登录，逐操作授权并核验。首验 Codex，PAtrick 知识工具通过随包 MCP 接入。历史来宾已分别核验三个后端的真实回合及工具调用，原生准入仍待实测。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
 
 本报告记录 `deploy/cli/patrick.mjs` 的固定命令和 `deploy/lib/doctor.mjs` 的诊断边界。受保护的已安装入口可登记签名操作。系统域生命周期和当前双架构候选的验收进度见[发布报告](release-report.md)。源码候选包的 `installable` 保持 `false`。
 
