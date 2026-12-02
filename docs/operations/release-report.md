@@ -2,7 +2,13 @@
 
 目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
 
-`source-candidate` 的 `installable` 仍为 `false`。T23 已有双架构签名部署候选、系统域安装和启动的部分实测，以及登记 Mac 的升级预检。2026-12-01 宿主预检读回原代次，写者围栏预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。干净 Mac 的统一签名入口、零 CLI 首登、原生 Codex 和重启续用仍待验收。下文候选记录按各自包摘要、身份和实际检查范围使用。[双架构签名及宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
+`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `b920d0dd` 的双架构运行时和统一安装包。此前的系统域安装与启动记录及升级预检按各自包摘要和登记身份使用。2026-12-01 宿主预检读回原代次，写者围栏返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。从统一入口完成系统域安装、零 CLI 首登、原生 Codex 和重启续用仍待验收。[当前签名回执](evidence/t23-signed-darwin-b920d0dd.json) · [宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
+
+## 2026-12-03 宿主执行维护候选签名
+
+`b920d0dd` 的 Apple Silicon 与 Intel 构建及安装器准入均通过。核对下载的八份工件、两套各 489 个载荷文件、原生控制器和各自构建日志中的待签清单摘要。以登记的发布密钥签出两份运行时及统一安装归档，联合复验签名与三份资产摘要。[签名回执](evidence/t23-signed-darwin-b920d0dd.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46919521109)
+
+从 GitHub 验收草稿认证下载三份资产并复验签名和摘要。登记 Mac 用系统自带路径暂存下载归档中的 `arm64` 包，复验签名、架构、随包运行时和隔离 HTTPS。两次本机 `arm64` 构建的清单一致，四项签前运行检查通过。用官方 Node `26.13.0` 运行准入套件，669 项通过，109 项按条件跳过。隔离恢复及 Vault 回归通过 25 项，覆盖包内恢复入口的代次选择。已安装实例的实际恢复激活和 Vault 往返仍待验收。[候选读回](evidence/t23-signed-darwin-b920d0dd.json) · [验收草稿](https://github.com/AlphaStrategyAI/PAtrick/releases/tag/untagged-56e0fb6a84817561ef49)
 
 ## 2026-12-03 验收草稿下载
 

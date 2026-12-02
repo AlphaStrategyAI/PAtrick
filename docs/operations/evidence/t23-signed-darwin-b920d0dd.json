@@ -1,0 +1,110 @@
+{
+  "format": "patrick-t23-signed-darwin-v1",
+  "observedAt": "2026-12-02T16:55:33.912Z",
+  "sourceCommit": "b920d0ddbf8c86b8336aba9676f05d16c5af0b8e",
+  "sourceSnapshotSha256": "2bd8b8f498a7835bb23a67a56d1edfc42779a0008eec7790c6fe537eba30f9be",
+  "hostedRunId": "46919521109",
+  "hostedJobIds": {
+    "arm64": 143620690783,
+    "x64": 143620694377
+  },
+  "signer": {
+    "publicKeySpkiSha256": "d2c92413a9cf864c542e93ab9c0b8c59146ad6d7f02721566a1f4014e306d6d7"
+  },
+  "pairedVerification": "verified-signed-darwin-assets",
+  "architectures": {
+    "arm64": {
+      "packageSha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+      "manifestSha256": "3ec675e9ecb42b5a80c6223913f8e60abe463bd6fefbb0b3c42dbba57cdf5562",
+      "materialSha256": "26a9da0f664da0aebad5029ad3677c02d905887029591773d7a0c63268de0d8c",
+      "inventorySha256": "27a04041ec0c946955dda497b9955269b4ff41dfc811ea9e54cb6f8b5b0fe2f3",
+      "nativeSha256": "cd436871f37c9db23609f1c52d1ac134d4b0243834139b97e7d7f5d10097ab0d",
+      "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    },
+    "x64": {
+      "packageSha256": "95e10180b9f20275d9fcc781ecdc67fd53ebc66db4f5ca90ced1b7c5a1d67ff4",
+      "manifestSha256": "1f88ae7d7215827fdc7d2819082ab07b7df642ee90c08bea359021e0cb824e71",
+      "materialSha256": "c8d317738bcd910a731c0a1e877c28950ca9ea4957f61f4923762577b80be2cb",
+      "inventorySha256": "ca26dd261782c658591a0649f31dbcd9438ae7e4aa19931aa83fdb7f3edd244a",
+      "nativeSha256": "52ee7e68839aef1cb09a5acb1bd3d05e28b7259e8f0c18d9a760500efbf09211",
+      "controllerSha256": "6ce55dc5f9ab4abefe186f18b8069c6ce8675157f9b466eca104d8fa6f9a4aa4",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    }
+  },
+  "installer": {
+    "archiveSha256": "606f9f72b10c76bf8daea8b93c80ae86135bba2edc931402f7cb06733679bed4",
+    "manifestSha256": "10892b917a01c93b7dd6b779f1c39a9ee84aa3d274bbec20c8f441b777c27f72",
+    "entrySha256": "86dfe11188a488d72ac34800defe4675714501aa27ea975d6615ab19608ca28b",
+    "archiveBytes": 156798919,
+    "entrySlices": [
+      "arm64",
+      "x86_64"
+    ],
+    "readback": {
+      "source": "authenticated-draft-download",
+      "architecture": "arm64",
+      "packageSha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+      "path": "/usr/bin:/bin",
+      "node": "v26.13.0",
+      "modules": "147",
+      "sqlite": "3.53.2",
+      "caddy": "v2.11.9",
+      "controllerUsageExit": 64,
+      "firstInstallCli": "loaded",
+      "autoloop": "closure-verified"
+    },
+    "verificationRejected": {
+      "alteredSignature": "INSTALLER_SIGNATURE",
+      "wrongArchitectureSlot": "INSTALLER_SIZE"
+    }
+  },
+  "distribution": {
+    "status": "authenticated-draft-readback",
+    "repository": "AlphaStrategyAI/PAtrick",
+    "releaseId": 466618618,
+    "tagName": "darwin-acceptance-b920d0dd",
+    "draft": true,
+    "assets": {
+      "patrick-darwin-arm64.signed.json": {
+        "id": 823185706,
+        "sha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+        "bytes": 26114278
+      },
+      "patrick-darwin-x64.signed.json": {
+        "id": 823186677,
+        "sha256": "95e10180b9f20275d9fcc781ecdc67fd53ebc66db4f5ca90ced1b7c5a1d67ff4",
+        "bytes": 26110636
+      },
+      "patrick-darwin-universal.tar.gz": {
+        "id": 823187600,
+        "sha256": "606f9f72b10c76bf8daea8b93c80ae86135bba2edc931402f7cb06733679bed4",
+        "bytes": 156798919
+      }
+    }
+  },
+  "httpsReadback": {
+    "packageSha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+    "environment": "isolated-candidate-loopback",
+    "health": 200,
+    "web": 200,
+    "anonymousSession": 401,
+    "wrongHost": 421,
+    "untrustedCertificate": "rejected",
+    "exitCode": 0
+  },
+  "localVerification": {
+    "arm64RepeatedInventorySha256": "cc4637ffc5acb0e6fbdcbc4c50f81d13d540adf31e10bee2adc52f976fa9d0ee",
+    "arm64PresigningScenariosPassed": 4,
+    "admission": {
+      "passed": 669,
+      "conditionallySkipped": 109
+    },
+    "isolatedRecoveryAndVaultPassed": 25
+  },
+  "installedHostAcceptance": "pending",
+  "providerPilotAcceptance": "pending",
+  "promotion": "pending"
+}
