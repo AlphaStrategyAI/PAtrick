@@ -1,0 +1,74 @@
+{
+  "format": "patrick-t23-distributed-darwin-v1",
+  "observedAt": "2026-12-02T16:21:45.618Z",
+  "sourceCommit": "dc2642057ada35e13b0de821e28fecda35299d9c",
+  "distribution": {
+    "channel": "authenticated-github-release-draft",
+    "repository": "AlphaStrategyAI/PAtrick",
+    "releaseId": 466565257,
+    "tagName": "darwin-acceptance-dc264205",
+    "draftAtDownload": true,
+    "downloadExitCode": 0
+  },
+  "trustedInput": {
+    "signedReceipt": "t23-signed-darwin-dc264205.json",
+    "signedReceiptSha256": "63560e13056f2cfbf2d4a35f3ac1c09d9b1036fa32a4a7948fa41631bed71926",
+    "pinsSha256": "36a256f906c0370fc04a710af2527cc63a9e31e5596c1a0c4f781afa8075e487",
+    "publicKeySpkiSha256": "d2c92413a9cf864c542e93ab9c0b8c59146ad6d7f02721566a1f4014e306d6d7"
+  },
+  "verification": "verified-signed-darwin-assets",
+  "assets": {
+    "arm64": {
+      "name": "patrick-darwin-arm64.signed.json",
+      "assetId": 823049431,
+      "bytes": 26114278,
+      "sha256": "59de5d5a920ebae54ed645a7512176aa4b295b3200a6e65869f04917e600e6fd"
+    },
+    "x64": {
+      "name": "patrick-darwin-x64.signed.json",
+      "assetId": 823049440,
+      "bytes": 26110636,
+      "sha256": "a76ee19afd0f2c47dd0cea14d31c9e5d9fb71771c0e480e3772c981666b7eada"
+    },
+    "installer": {
+      "name": "patrick-darwin-universal.tar.gz",
+      "assetId": 823049436,
+      "bytes": 156799051,
+      "sha256": "1d802c69a5f2c4d071788bd673d44f768eadfdcdbcf3e7afb51b17eacd200dfe",
+      "manifestSha256": "05fd919bf53b4b5ebf508cce820be1828b76546d5f544756882d70cbaed61007",
+      "entrySha256": "86dfe11188a488d72ac34800defe4675714501aa27ea975d6615ab19608ca28b"
+    }
+  },
+  "installerReadback": {
+    "architecture": "arm64",
+    "entrySlices": ["arm64", "x86_64"],
+    "path": "/usr/bin:/bin",
+    "node": "v26.13.0",
+    "modules": "147",
+    "sqlite": "3.53.2",
+    "caddy": "v2.11.9",
+    "controllerUsageExit": 64,
+    "firstInstallCli": "loaded",
+    "autoloop": "closure-verified",
+    "alteredSignature": "INSTALLER_SIGNATURE",
+    "wrongArchitectureSlot": "INSTALLER_SIZE"
+  },
+  "httpsReadback": {
+    "environment": "isolated-candidate-loopback",
+    "exitCode": 0,
+    "health": 200,
+    "web": 200,
+    "anonymousSession": 401,
+    "wrongHost": 421,
+    "untrustedCertificate": "rejected"
+  },
+  "hostedIntelReadback": {
+    "runId": 46908243269,
+    "jobId": 143556253355,
+    "archivedRuntimeMaterial": "success",
+    "systemInstallerAdmission": "success",
+    "preSigningRuntimeChecks": 4
+  },
+  "installedHostAcceptance": "pending",
+  "promotion": "pending"
+}

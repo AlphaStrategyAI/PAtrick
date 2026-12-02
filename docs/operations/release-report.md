@@ -4,6 +4,12 @@
 
 `source-candidate` 的 `installable` 仍为 `false`。T23 已有双架构签名部署候选、系统域安装和启动的部分实测，以及登记 Mac 的升级预检。2026-12-01 宿主预检读回原代次，写者围栏预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。干净 Mac 的统一签名入口、零 CLI 首登、原生 Codex 和重启续用仍待验收。下文候选记录按各自包摘要、身份和实际检查范围使用。[双架构签名及宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
 
+## 2026-12-03 验收草稿下载
+
+从 `AlphaStrategyAI/PAtrick` 的 GitHub 验收草稿 `darwin-acceptance-dc264205` 认证下载两份签名运行时与统一安装归档。草稿指向提交 `dc264205`。使用下载前独立留存的签名和摘要登记联合复验三个资产，结果与本机签名目录一致。[下载回执](evidence/t23-distributed-darwin-dc264205.json)
+
+登记 Mac 从下载的归档解包，在 `PATH=/usr/bin:/bin` 下启动统一入口并暂存 `arm64` 载荷。读回随包 Node、SQLite ABI、Autoloop、宿主控制器和 Caddy。篡改签名和互换架构的载荷都被拒绝。隔离回环的健康页和 Web 工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，不受信证书连接被拒。该提交的 Intel 托管作业复验了精确签前运行时和安装器准入。系统域登记、激活、本人首登和正式发布仍待验收。[下载回执](evidence/t23-distributed-darwin-dc264205.json) · [Intel 准入作业](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46908243269/job/143556253355)
+
 ## 2026-12-02 宿主维护候选签名
 
 提交 `dc264205` 包含旧宿主登记的维护 CLI 补装。`arm64` 与 `x64` 托管作业均通过。下载后以本地源码快照和两份构建日志交叉核对提交与待签清单，复核每套 489 个载荷文件、四项签前执行回执及锁定的 Node 和 Caddy 归档。用同一专用发布密钥签出两份运行时和统一安装归档，并从签名目录复读三份资产联合验签。[签名回执](evidence/t23-signed-darwin-dc264205.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46908243269)
