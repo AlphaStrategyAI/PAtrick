@@ -8,9 +8,12 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createLocalHubPort } from '@patrick/integrations/autoloop/answers';
 import { openDatabase } from '@patrick/storage';
-import { autoloopHubDatabase, autoloopHubDirectory, flatAutoloopHubDatabase, legacyHubDatabase, serviceDataDirectory,
-  type GenerationNode, type InstalledGeneration } from './lifecycle-generation.js';
-import { projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
+import { autoloopHubDatabase, autoloopHubDirectory, flatAutoloopHubDatabase, generationHubRoleDigest, legacyHubDatabase, serviceDataDirectory, serviceRoleDigest,
+  withConfirmedGeneration, type GenerationEnrollment, type GenerationNode, type InstalledGeneration } from './lifecycle-generation.js';
+import { bindRegistration, projectIdentity, sameIdentity, type HostIdentity } from '../lib/doctor.mjs';
+import { publishLaunchdPlists, systemLaunchDaemons, type LaunchDirectory } from '../host/launchd.js';
+import { applyHostRegistry, hostRegistryRoles, hostRegistryRoot, planHostRegistry, readHostRegistry,
+  type HostRegistryPlan, type HostRegistryRegistration } from '../host/registry.js';
 import { renderDeploymentTemplates, deploymentPaths, legacyGuestTemplate, type DeploymentRegistration } from '../lib/deployment-templates.mjs';
 import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import {
@@ -365,9 +368,7 @@ async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: Runtime
   reportStage('CAPACITY');
   const volumes = capacity(e, materialBytes, options.checkAvailable ?? true);
   reportStage('DEPLOYMENT');
-  const source = (role: keyof typeof e.templates) => Buffer.from(e.templates[role]);
-  const rendered = renderDeploymentTemplates({ caddy: source('caddy'), service: source('service'),
-    hub: source('hub'), worker: source('worker') }, e.deployment);
+  const rendered = renderInstallDeployment(e);
   const { controllerPath, controllerSha256 } = e.deployment;
   const controllerRoot = admitReadRoot(dirname(controllerPath), { allowAncestorEntriesChange: true });
   const owner = BigInt(e.uid);
@@ -486,9 +487,98 @@ Promise<LifecycleStatus | { status: 'approval-required' }> {
   return runInstallOperation(current, releaseId, operationId, action, operation, validateOperation);
 }
 
+function renderInstallDeployment(e: InstallPreviewEnrollment) {
+  const source = (role: keyof typeof e.templates) => Buffer.from(e.templates[role]);
+  return renderDeploymentTemplates({ caddy: source('caddy'), service: source('service'),
+    hub: source('hub'), worker: source('worker') }, e.deployment);
+}
+
+export type FirstInstallRoleRegistration = {
+  install: InstallPreviewEnrollment;
+  operationId: string;
+  operation: InstallReleaseEnrollment;
+  generation: GenerationEnrollment;
+  selectionSha256: string;
+  launchDaemons: LaunchDirectory;
+  registry: HostRegistryRegistration;
+  approval: string;
+};
+
+export function firstInstallRoleApproval(
+  registration: Pick<FirstInstallRoleRegistration, 'operationId' | 'selectionSha256' | 'launchDaemons'> & {
+    install: Pick<InstallPreviewEnrollment, 'installationId' | 'releaseId'>;
+    operation: Pick<InstallReleaseEnrollment, 'planSha256'>;
+    generation: Pick<GenerationEnrollment, 'volume'>;
+  }, plan: HostRegistryPlan,
+) {
+  const { install, operationId, operation, selectionSha256, launchDaemons, generation } = registration;
+  return Buffer.from(canonicalize({
+    format: 'patrick-first-install-role-approval-v1', installationId: install.installationId, releaseId: install.releaseId,
+    operationId, planSha256: operation.planSha256, selectionSha256, launchDaemons, volume: generation.volume ?? null,
+    registry: { root: plan.registryRoot, directories: plan.directories,
+      files: plan.files.map(({ path, mode, sha256, bytes }) => ({ path, mode, sha256, bytes })) },
+  }));
+}
+
+export async function registerFirstInstallRoleJobs(registration: FirstInstallRoleRegistration) {
+  const binding = bindRegistration(() => registration);
+  const { install, operationId, operation, generation, selectionSha256, launchDaemons, registry } = binding.value;
+  const { deployment, firstGenerationId } = install;
+  if (process.platform !== 'darwin' || process.getuid?.() !== 0 || process.geteuid?.() !== 0 ||
+      launchDaemons.path !== systemLaunchDaemons || registry.registryRoot !== hostRegistryRoot ||
+      !install.ownerLockNode || install.owner || !firstGenerationId || operation.generation?.id !== firstGenerationId ||
+      generation.root !== install.root || generation.installationId !== install.installationId ||
+      !sameIdentity(generation.identity, install.identity) || generation.serviceRole?.controllerOwned !== true ||
+      !generation.hubRole || !install.hubOwner || !install.serviceOwner || !registry.cli ||
+      !registry.serviceSupervisor || !registry.workerSupervisor || deployment.workerSupervisorGid === undefined ||
+      registry.node.sha256 !== install.node.sha256 || !/^[a-f0-9]{64}$/.test(selectionSha256)) {
+    throw new Error('FIRST_INSTALL_LAUNCHD_ADMISSION_FAILED');
+  }
+  const { uid, gid } = generation.serviceRole;
+  requireFact(uid === install.serviceOwner.uid && gid === install.serviceOwner.gid &&
+    canonicalize(generation.hubOwner) === canonicalize(install.hubOwner) &&
+    canonicalize(generation.ownerLockNode) === canonicalize(install.ownerLockNode) &&
+    canonicalize(generation.rootNode) === canonicalize(install.rootNode) &&
+    canonicalize(generation.volume ?? null) === canonicalize(install.volume ?? null) &&
+    canonicalize(generation.target) === canonicalize(install.expected.target));
+
+  const plan = planHostRegistry(registry);
+  requireFact(verifyInstallSignature(installVerificationKey(operation.approvalPublicKey),
+    firstInstallRoleApproval(binding.value, plan), binding.value.approval));
+  const publication = await runInstallOperation(() => install, install.releaseId, operationId, 'use-published-release', operation,
+    binding.validate, async admitted => renderInstallDeployment(admitted));
+  requireFact('plists' in publication);
+  const { plists } = publication;
+  requireFact(plists.hubSupervisor && plists.serviceSupervisor && !plists.workerSupervisor);
+  const jobs = {
+    'com.patrick.service': plists.service,
+    'com.patrick.autoloop-hub': plists.hub,
+    'com.patrick.autoloop-worker': plists.worker,
+    'com.patrick.service-supervisor': plists.serviceSupervisor,
+    'com.patrick.autoloop-hub-supervisor': plists.hubSupervisor,
+  };
+  return withConfirmedGeneration(generation, undefined, async (current, release, guard) => {
+    const confirm = () => { binding.validate(); guard(); };
+    confirm();
+    requireFact(current.sha256 === selectionSha256 && current.order.previous === null &&
+      current.order.serviceRoleSha256 === serviceRoleDigest(generation.serviceRole) &&
+      current.order.hubRoleSha256 === generationHubRoleDigest(generation) &&
+      current.order.generation.id === firstGenerationId && release.packageSha256 === install.expected.packageSha256);
+    for (const role of hostRegistryRoles) {
+      const identity = registry.roles[role];
+      requireFact(identity.uid === roleAccountId(install, role, '-u') && identity.gid === roleAccountId(install, role, '-g'));
+    }
+    const volume = bindInstalledVolume(generation.root, generation.rootNode, generation.volume, 0);
+    return publishLaunchdPlists(launchDaemons, jobs, confirm, { volume, async beforePublish() {
+      await applyHostRegistry(plan);
+      await readHostRegistry(plan);
+    } });
+  });
+}
+
 async function runInstallOperation<T = never>(current: Registry, releaseId: string, operationId: string,
-  action: 'execute' | 'readback' | 'prepare-generation', operation: InstallReleaseEnrollment, validateOperation: () => void,
-  prepare?: (e: AdmittedInstallEnrollment, release: AdmittedDeployment, guard: () => void) => Promise<T>):
+  action: 'execute' | 'readback' | 'use-published-release', operation: InstallReleaseEnrollment, validateOperation: () => void,
+  usePublished?: (e: AdmittedInstallEnrollment, release: AdmittedDeployment, guard: () => void) => Promise<T>):
 Promise<LifecycleStatus | { status: 'approval-required' } | T> {
   const { planSha256, journalKeyId, approval, signJournal } = operation;
   requireFact(id(operationId) && id(journalKeyId) && operation.releaseId === releaseId &&
@@ -553,14 +643,14 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
       };
       const journalRegistration = () => { guard(); return registration; };
       const previous = await createLifecycleJournalReader(journalRegistration).read(req);
-      if (action === 'prepare-generation') {
-        requireFact(previous.status === 'completed' && prepare);
+      if (action === 'use-published-release') {
+        requireFact(previous.status === 'completed' && usePublished);
         const checked = material ?? await inspect(false);
         requireFact(checked.local.planSha256 === planSha256);
         requireCurrentRuntimeInventory(checked.receipt);
         return withPublishedDeployment(checked.receipt, { staging: checked.staging, releasesRoot, hubGroup, serviceGroup }, async release => {
           checked.confirm();
-          return prepare(e, release, guard);
+          return usePublished(e, release, guard);
         });
       }
       if (action === 'readback' || previous.status === 'completed') return previous;
@@ -736,7 +826,7 @@ export async function prepareFirstInstallGeneration(current: Registry, releaseId
   requireFact(typeof generationId === 'string' && id(generationId));
   let writing = false;
   try {
-    const prepared = await runInstallOperation(current, releaseId, operationId, 'prepare-generation', operation, validateOperation,
+    const prepared = await runInstallOperation(current, releaseId, operationId, 'use-published-release', operation, validateOperation,
       async (e, release, guard) => {
         requireFact(e.firstGenerationId === generationId);
         requireFact(!lstatSync(join(e.root, 'current'), { throwIfNoEntry: false }));

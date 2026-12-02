@@ -8,6 +8,7 @@ import {
 
 export { applyHostRegistry, createFirstInstallCli, hostRegistryRoot, planHostRegistry, readHostRegistry, runInstalledRecovery,
   type InstalledRecoveryEnrollment } from './composition.js';
+export { firstInstallRoleApproval, registerFirstInstallRoleJobs, type FirstInstallRoleRegistration } from './install-preview.js';
 export { createDarwinUninstallEnrollment, uninstallPlanSha256, type UninstallEnrollment } from '../host/uninstall.js';
 export { createDarwinRoleLifecycleEnrollment, roleLifecyclePlanSha256, type RoleLifecycleEnrollment } from '../host/role-lifecycle.js';
 

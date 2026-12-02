@@ -10,7 +10,7 @@ import {
 } from '../runtime/lifecycle-journal.js';
 import {
   checkedLaunchJob, createLaunchdLifecycleEvidence, createSystemLaunchdJobs, isLaunchdSupervisor,
-  launchdEvidenceId, launchdStopOrder, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
+  launchdEvidenceId, launchdStopOrder, requiredLaunchdJobs, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
 } from './launchd.js';
 
 type RoleCommand = 'start' | 'stop';
@@ -27,8 +27,6 @@ export type RoleLifecycleEnrollment = RoleTarget & {
   controller?: RoleController;
 };
 
-const requiredJobs = ['com.patrick.service', 'com.patrick.autoloop-hub', 'com.patrick.autoloop-worker',
-  'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor'];
 const readinessTimeoutMs = 60_000;
 const pollMs = 250;
 
@@ -50,7 +48,7 @@ function requirePlan(target: RoleTarget, command: RoleCommand, { identity, plan 
   requireRoles(plan.command === command && plan.targetId === identity.installationId &&
     typeof plan.expectedGeneration === 'string' && plan.nextGeneration === null && plan.releaseSha256 === null &&
     /^[a-f0-9]{64}$/.test(target.selectionSha256) && validLaunchJobs(target.jobs) &&
-    requiredJobs.every(label => target.jobs.some(job => job.label === label)) &&
+    requiredLaunchdJobs.every(label => target.jobs.some(job => job.label === label)) &&
     plan.planSha256 === roleLifecyclePlanSha256(command, identity, plan.expectedGeneration, target.selectionSha256, target));
   return plan.expectedGeneration;
 }

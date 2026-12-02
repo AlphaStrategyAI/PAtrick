@@ -183,7 +183,7 @@ function checkNode(path: string, expected: GenerationNode, directory: boolean, o
   return info;
 }
 
-function serviceRoleDigest(role: GenerationEnrollment['serviceRole']) {
+export function serviceRoleDigest(role: GenerationEnrollment['serviceRole']) {
   if (role === undefined) return undefined;
   const fields = role?.controllerOwned === true ? 'controllerOwned gid rootNode uid writerNode' : 'gid rootNode uid writerNode';
   requireValue(role && Object.keys(role).sort().join(' ') === fields &&

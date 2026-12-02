@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import {
-  closeSync, constants, fsyncSync, fstatSync, lstatSync, openSync, readSync, realpathSync, writeFileSync, type Stats,
+  closeSync, constants, fchmodSync, fchownSync, fsyncSync, fstatSync, linkSync, lstatSync, openSync, readSync, realpathSync,
+  unlinkSync, writeFileSync, type Stats,
 } from 'node:fs';
-import { isAbsolute, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bindRegistration } from '../lib/doctor.mjs';
+import { checkRuntimeAcl } from '../lib/emitted-release.mjs';
 import { matchesInstalledDevice, type InstalledVolume } from '../lib/installed-volume.mjs';
 import type { RetirePriorBootServiceSession } from '../runtime/lifecycle-generation.js';
 import { bindLifecycleHistoryRoot, type LifecycleEvidenceSubject, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
@@ -15,11 +17,12 @@ export const launchdStopOrder = Object.freeze([
   'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor',
 ] as const);
 const labels = new Set<string>(launchdStopOrder);
+export const requiredLaunchdJobs = Object.freeze(launchdStopOrder.filter(label => label !== 'com.patrick.caddy'));
 const supervisors = new Set(['com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor']);
 const writerContention = new Set([
   'INSTALLED_SERVICE_WRITER_BUSY', 'INSTALLED_HUB_WRITER_BUSY', 'INSTALLED_ROOT_OWNER_BUSY', 'INSTALLED_SERVICE_DRAIN_REQUIRED',
 ]);
-const systemLaunchDaemons = '/Library/LaunchDaemons';
+export const systemLaunchDaemons = '/Library/LaunchDaemons';
 const maxPlistBytes = 64 * 1024;
 const writerStopTimeoutMs = 60_000;
 
@@ -27,6 +30,8 @@ type FileIdentity = { device: number; inode: number };
 export type LaunchDirectory = FileIdentity & { path: string };
 type LaunchJob = FileIdentity & { label: string; sha256: string };
 export type LaunchdTarget = { launchDaemons: LaunchDirectory; jobs: readonly LaunchJob[] };
+
+type PlistPublication = { label: string; sha256: string; bytes: Buffer; final: string; pending: string };
 
 export function isLaunchdSupervisor(label: string) {
   return supervisors.has(label);
@@ -94,6 +99,110 @@ export function checkedLaunchJob(directory: LaunchDirectory, job: LaunchJob, vol
       named.mtimeMs === info.mtimeMs && named.ctimeMs === info.ctimeMs);
     return path;
   } finally { closeSync(fd); }
+}
+
+function sameLaunchFile(left: Stats, right: Stats) {
+  return left.dev === right.dev && left.ino === right.ino && left.ctimeMs === right.ctimeMs;
+}
+
+function inspectPlist(path: string, plan: PlistPublication, uid: number, staged: boolean, sync = false) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return;
+  requireLaunchd(info.isFile() && info.uid === uid && [1, 2].includes(info.nlink));
+  const mode = info.mode & 0o7777;
+  if (staged && mode === 0o600) {
+    requireLaunchd(info.nlink === 1);
+    return { info, incomplete: true };
+  }
+  requireLaunchd(mode === 0o644 && info.size === plan.bytes.length);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    requireLaunchd(sameLaunchFile(info, fstatSync(fd)) && readBounded(fd, info.size).equals(plan.bytes) &&
+      sameLaunchFile(info, lstatSync(path)));
+    if (sync) fsyncSync(fd);
+  } finally { closeSync(fd); }
+  return { info, incomplete: false };
+}
+
+export async function publishLaunchdPlists(directory: LaunchDirectory, plists: Readonly<Record<string, string>>,
+  installedRootGuard: () => void, options: { volume?: InstalledVolume; beforePublish?(): Promise<void> } = {}): Promise<LaunchdTarget> {
+  const { volume, beforePublish } = options;
+  const owner = process.geteuid?.();
+  directory = { ...directory };
+  const system = directory.path === systemLaunchDaemons;
+  requireLaunchd(owner !== undefined && owner === process.getuid?.() && (!system || (owner === 0 && process.platform === 'darwin')));
+  const keys = Object.keys(plists);
+  requireLaunchd(requiredLaunchdJobs.every(label => keys.includes(label)) && keys.every(label => labels.has(label)));
+  const plans = [...launchdStopOrder].reverse().filter(label => keys.includes(label)).map(label => {
+    const text = plists[label];
+    requireLaunchd(typeof text === 'string' && text.length > 0 && text.length <= maxPlistBytes);
+    const bytes = Buffer.from(text);
+    requireLaunchd(bytes.length <= maxPlistBytes);
+    const sha256 = digest(bytes);
+    return { label, sha256, bytes, final: join(directory.path, label + '.plist'),
+      pending: join(directory.path, `.${label}.${sha256}.patrick-stage`) };
+  });
+  const guard = () => { installedRootGuard(); checkedDirectory(directory, volume); };
+  guard();
+  const parent = openLaunchDirectory(directory, volume);
+  try {
+    const paths: string[] = [];
+    for (let path = directory.path; ; path = dirname(path)) {
+      const info = lstatSync(path);
+      requireLaunchd(info.isDirectory() && (info.uid === owner || info.uid === 0) &&
+        ((info.mode & 0o022) === 0 || (path !== directory.path && info.uid === 0 && (info.mode & 0o1000) !== 0)));
+      paths.push(path);
+      if (dirname(path) === path) break;
+    }
+    requireLaunchd(fstatSync(parent).uid === owner);
+    const inspect = (plan: PlistPublication) => {
+      const visible = inspectPlist(plan.final, plan, owner, false);
+      const staged = inspectPlist(plan.pending, plan, owner, true);
+      if (visible?.info.nlink === 2 || staged?.info.nlink === 2) {
+        requireLaunchd(visible && staged && !staged.incomplete && visible.info.nlink === 2 &&
+          staged.info.nlink === 2 && sameLaunchFile(visible.info, staged.info));
+      }
+      return { visible, staged };
+    };
+    for (const plan of plans) {
+      const { visible, staged } = inspect(plan);
+      if (visible) paths.push(plan.final);
+      if (staged) paths.push(plan.pending);
+    }
+    checkRuntimeAcl(paths);
+    await beforePublish?.();
+    const jobs = plans.map(plan => {
+      guard();
+      const { visible, staged } = inspect(plan);
+      if (staged?.incomplete) unlinkSync(plan.pending);
+      if (!visible) {
+        if (!staged || staged.incomplete) {
+          const fd = openSync(plan.pending, 'wx', 0o600);
+          try {
+            writeFileSync(fd, plan.bytes);
+            if (system) fchownSync(fd, 0, 0);
+            fchmodSync(fd, 0o644);
+          } finally { closeSync(fd); }
+        }
+        guard();
+        const prepared = inspectPlist(plan.pending, plan, owner, true, true);
+        requireLaunchd(prepared && !prepared.incomplete && prepared.info.nlink === 1);
+        linkSync(plan.pending, plan.final);
+        fsyncSync(parent);
+      }
+      guard();
+      const published = inspect(plan);
+      requireLaunchd(published.visible);
+      if (published.staged) unlinkSync(plan.pending);
+      fsyncSync(parent);
+      const job = { label: plan.label, device: directory.device, inode: published.visible.info.ino, sha256: plan.sha256 };
+      checkedLaunchJob(directory, job, volume);
+      return job;
+    });
+    guard();
+    for (const job of jobs) checkedLaunchJob(directory, job, volume);
+    return { launchDaemons: { ...directory }, jobs };
+  } finally { closeSync(parent); }
 }
 
 export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void, errorCode: string, volume?: InstalledVolume) {

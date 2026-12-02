@@ -10,7 +10,7 @@ import { withConfirmedGeneration, withStoppedGenerationWriters, type GenerationE
 import { bindInstalledVolume, type InstalledVolume } from '../lib/installed-volume.mjs';
 import {
   checkedLaunchJob, createLaunchdLifecycleEvidence, createSystemLaunchdJobs, launchdEvidenceId, launchdStopOrder,
-  openLaunchDirectory, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
+  openLaunchDirectory, requiredLaunchdJobs, validLaunchJobs, withStoppedLaunchdJobs, type LaunchdTarget,
 } from './launchd.js';
 
 export type UninstallEnrollment = LaunchdTarget & {
@@ -59,8 +59,7 @@ export function createDarwinUninstallController(
   const installed = binding.value.generation;
   const registered = new Set(enrolled.jobs.map(job => job.label));
   requireUninstall(installed.serviceRole?.controllerOwned === true && installed.hubRole &&
-    ['com.patrick.service', 'com.patrick.autoloop-hub', 'com.patrick.autoloop-worker',
-      'com.patrick.service-supervisor', 'com.patrick.autoloop-hub-supervisor'].every(label => registered.has(label)) &&
+    requiredLaunchdJobs.every(label => registered.has(label)) &&
     validLaunchJobs(enrolled.jobs));
   const selected = launchdStopOrder.filter(label => registered.has(label));
   const volume = bindInstalledVolume(installed.root, installed.rootNode, installed.volume, process.geteuid!());

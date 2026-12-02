@@ -329,6 +329,12 @@ Service 监督入口启动时，通过登记端点发送随机值，并要求接
 
 2026-12-02，`arm64` Mac 以系统路径 `/usr/bin:/bin` 暂存演练包，启动随包 Node `v26.13.0` 并加载 SQLite `3.53.2`。候选来自 `45545c86`，包 SHA-256 为 `24f39986811afbf0a3a0b3c42a1f10f90e1a07a7b79166b0aa4334f3e983ad97`。同一候选返回 `INSTALL_BOOTSTRAP_PREVIEW`，回环 HTTPS 获得 `200`，错误 Host 返回 `421`，未信任 CA 的连接被拒。演练使用测试签名、临时目录和 Intel 结构夹具。正式双架构载荷、可信分发、真实系统登记和本人首登仍待验收。
 
+### 首装角色作业登记
+
+受保护的宿主入口可在已发布并签名选择首个代次后调用发行包 `runtime/cli.mjs` 的 `registerFirstInstallRoleJobs`。宿主使用 `firstInstallRoleApproval` 生成待签内容，以原首装批准公钥对应的签名端单独批准。批准绑定原首装计划和操作号、当前选择摘要、`/Library/LaunchDaemons` 的物理身份，以及包括脚本摘要的控制器登记。登记端读回原生发布和签名选择，核对两套写者围栏和三个角色的本机身份，在该安装租约内发布控制器登记和五份角色及监督定义。每份作业先同步完整字节再发布，重复调用时读回同一文件身份。作业路径已有冲突时，预检在写入控制器登记前停止。
+
+返回的作业清单可纳入独立签名的启停和卸载操作。测试在临时目录核对逐份写入、重复调用、发布中断后保留已可见文件和冲突拦截。系统域验收还需接通 Caddy、固定 HTTPS 源和本人引导，再读回正式候选的启动与重启结果。[落盘回归](../../tests/admission/T23-launchd-install.test.ts)
+
 ### 已登记实例的启停
 
 已安装的 `patrick` 维护入口通过 `roleLifecycleOperations` 支持已登记 Mac 的 `start` 和 `stop`。root 控制器使用 `roleLifecyclePlanSha256` 绑定命令、安装身份、当前签名选择和 `launchd` 作业文件的物理身份与摘要，再通过 `createDarwinRoleLifecycleEnrollment` 登记操作。启动按依赖顺序加载系统域作业，并在租约外调用宿主登记的只读探针，核对 Service、Hub、Worker 对同一代次和进程的就绪状态。写入启动观察前再次核对签名选择和进程。

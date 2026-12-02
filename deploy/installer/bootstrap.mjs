@@ -25,8 +25,9 @@ async function checkRuntime() {
   assert.ok(hasAutoloopHub(receipt.materials.map(file => file.path)));
   const token = await stageVerifiedEmittedRuntime(receipt, { staging, destination: join(root, 'materials') });
   const sqlite = await withStagedDeployment(receipt, token, async ({ entrypoints }) => {
-    const { createFirstInstallCli } = await import(pathToFileURL(entrypoints.cli).href);
+    const { createFirstInstallCli, registerFirstInstallRoleJobs } = await import(pathToFileURL(entrypoints.cli).href);
     assert.equal(typeof createFirstInstallCli, 'function');
+    assert.equal(typeof registerFirstInstallRoleJobs, 'function');
     const Database = createRequire(entrypoints.cli)('better-sqlite3');
     const db = new Database(':memory:');
     try {
