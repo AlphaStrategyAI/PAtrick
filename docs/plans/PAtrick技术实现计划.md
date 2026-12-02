@@ -1520,7 +1520,8 @@ export function projectionMessage(receipt: Pick<EditReceipt, 'business' | 'proje
 
 **交接** `validateSettings(principal, draft: SettingsDraft): Promise<SettingsValidation>`、`submitSettings(principal, change: SettingsChangeProposal): Promise<SettingsChangeReceipt>`。handler 使用 T03注册表，T06/T10/T09供 Vault、飞书、执行探针。T21/T22通过注册表接主机与恢复操作。
 
-- [ ] 验证零 CLI、零外部集成时登录、查看状态、配置来源均可用。查看检查结果不启动收费调用。选一后端时只对相应的后台身份登录、授权和复查，其他未配置项可稍后处理。
+- [x] 在未配置执行器和外部集成的隔离浏览器回归中，用虚拟通行密钥完成登记与再次登录，查看分类状态及配置来源。运行检查时三个执行器均显示尚未准入，未生成执行授权或预算预留。[浏览器回归](../../tests/e2e/T15.spec.ts)
+- [ ] 在登记 Mac 上用本人通行密钥复验零 CLI 工作台，再只对所选后端的后台身份登录、授权和复查。核对其他后端和集成仍保持未配置。
 
 - [x] 红测冻结某设备的草稿和基线，改变一项后重用验证；装配模拟部分应用后复查失败。运行 `npm exec -- vitest run tests/integration/T17.test.ts`，预期过期证明或逐项效果断言失败。
 

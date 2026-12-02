@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { t15Fixture } from './T15-fixture.js';
 
-test('owner registers a passkey from the signed-out screen and signs in again', async ({ page, context }) => {
+test('owner registers a passkey, signs in again and checks settings without an executor', async ({ page, context }) => {
   const fixture = await t15Fixture();
   try {
     const cdp = await context.newCDPSession(page);
@@ -26,6 +26,23 @@ test('owner registers a passkey from the signed-out screen and signs in again', 
     await expect(page.getByTestId('decision-Q-017')).toBeVisible();
     expect(fixture.requests.filter(({ method, path, status }) =>
       method === 'POST' && path === '/api/v1/auth/verify' && status === 200)).toHaveLength(2);
+
+    await page.goto('/settings');
+    await expect(page.getByTestId('settings-readiness')).toContainText('继承自本机');
+    await page.goto('/system');
+    await expect(page.getByTestId('system-categories')).toBeVisible();
+    await page.goto('/settings/execution');
+    await page.getByRole('button', { name: '运行检查' }).click();
+    const records = page.getByTestId('settings-inspection-records');
+    for (const backend of ['codex', 'grok', 'dsh']) {
+      await expect(records.getByRole('listitem').filter({ hasText: 'executor:' + backend }))
+        .toContainText('blocked native executor capability not verified');
+    }
+    await expect(records).toContainText('no source configured');
+    expect(fixture.requests.filter(({ method, path }) => method === 'POST' && !path.startsWith('/api/v1/auth/')))
+      .toMatchObject([{ path: '/api/v1/settings/inspections', status: 200 }]);
+    expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM execution_grants').get()).toEqual({ count: 0 });
+    expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM budget_reservations').get()).toEqual({ count: 0 });
   } finally { await fixture.close(); }
 });
 
