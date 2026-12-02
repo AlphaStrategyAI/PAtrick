@@ -1,0 +1,48 @@
+{
+  "format": "patrick-t23-signed-universal-installer-v1",
+  "observedAt": "2026-12-02T14:24:37.293Z",
+  "sourceCommit": "e2fd3be755bc68d447e55222ed3b6024bcc606d4",
+  "hostedRunId": "46892629047",
+  "keySha256": "8f1f2c95477b948ce45d289d57b5a4cb7ffa9d4b766728d06b0f5cb2d3e8fa4d",
+  "manifestSha256": "afb006f31f7cb80c91f3df7dfff419e99016b512450e4f44600c9a5c30cb43a2",
+  "entrySha256": "86dfe11188a488d72ac34800defe4675714501aa27ea975d6615ab19608ca28b",
+  "archive": {
+    "bytes": 156801329,
+    "sha256": "35f2bf32594ebfe2b68eb224411b83866d9b04878b85a3759cc5836ae51b810e",
+    "mode": 384
+  },
+  "readback": {
+    "architecture": "arm64",
+    "packageSha256": "96e9463085942d073a9cd61bc9a25019dfd775edc532da3fc77ddee05630e6f0",
+    "node": "v26.13.0",
+    "modules": "147",
+    "sqlite": "3.53.2",
+    "caddy": "v2.11.9",
+    "controllerUsageExit": 64,
+    "firstInstallCli": "loaded",
+    "autoloop": "closure-verified",
+    "web": "packaged-materials-present"
+  },
+  "verificationRejected": [
+    "altered-signature",
+    "x64-payload-in-arm64-slot"
+  ],
+  "targets": {
+    "arm64": {
+      "packageSha256": "96e9463085942d073a9cd61bc9a25019dfd775edc532da3fc77ddee05630e6f0",
+      "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+      "sqliteSha256": "cd436871f37c9db23609f1c52d1ac134d4b0243834139b97e7d7f5d10097ab0d",
+      "runtimeSbomSha256": "9d3d0197ea57686d57d1c5216582042f439cbbe15d39892efb109a3fdd2829f3"
+    },
+    "x64": {
+      "packageSha256": "00016ec986b6f16b142ab3414126624a1aabb1db868be7494649eb3e0b9ce28f",
+      "controllerSha256": "6ce55dc5f9ab4abefe186f18b8069c6ce8675157f9b466eca104d8fa6f9a4aa4",
+      "sqliteSha256": "52ee7e68839aef1cb09a5acb1bd3d05e28b7259e8f0c18d9a760500efbf09211",
+      "runtimeSbomSha256": "355b894c2ecdafd7e66be2aa85b7b9d6457c20f749b9cf76730204f5e29d2260"
+    }
+  },
+  "scope": "isolated-readback-and-native-runtime-probe",
+  "distribution": "local-archive-pending-trusted-channel",
+  "httpsReadback": "pending",
+  "installedHostAcceptance": "pending"
+}
