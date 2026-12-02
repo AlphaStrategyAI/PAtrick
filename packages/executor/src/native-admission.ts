@@ -1,6 +1,9 @@
 import { createPublicKey, verify } from 'node:crypto';
+import type { ExecutionGrant } from '../../domain/src/delegation.js';
+import type { ExecutorRuntime } from './admission.js';
 import { canonicalJson } from './hash.js';
 import type { BackendId } from './types.js';
+import type { FrozenRun, RunReceipt } from './wrapper.js';
 
 /** The controller binds desktopUid from the independently enrolled host identity. */
 export type NativeExecutorSelection = Readonly<{
@@ -25,6 +28,15 @@ export type NativeExecutorAdmissionRequest = Readonly<{
   fileScopeSha256: string;
   destinationScopeSha256: string;
 }>;
+
+export type NativeWorkDispatch = Readonly<{
+  request: NativeExecutorAdmissionRequest;
+  snapshot: FrozenRun;
+  grant: ExecutionGrant;
+  signal: AbortSignal;
+}>;
+
+export type NativeWorkRunner = (input: NativeWorkDispatch, runtime: ExecutorRuntime) => Promise<RunReceipt | undefined>;
 
 /** The installed controller measures the effective invocation, IDs and administrator membership of the dedicated account. */
 export type NativeExecutorReadback = Readonly<{

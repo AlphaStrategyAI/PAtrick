@@ -58,6 +58,7 @@ export type AttemptLauncher = (
 export type AttemptRuntime = ExecutorRuntime & Readonly<{
   launch?: AttemptLauncher;
   assertCurrent?(): void;
+  dataDomain?: string;
 }>;
 
 export type RunReceipt = {
@@ -94,7 +95,8 @@ export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: 
   if (!runtime?.db || !runtime.principal || typeof runtime.now !== 'function') return unavailableReceipt(grant);
   function assertAllowed() {
     runtime.assertCurrent?.();
-    assertRunAdmission(runtime, grant);
+    const domain = assertRunAdmission(runtime, grant);
+    if (runtime.dataDomain !== undefined && runtime.dataDomain !== domain) throw new Error('EXECUTOR_ADMISSION_DENIED');
   }
   const delivery = (snapshot.subject.kind === 'work' && snapshot.subject.next_action === 'publish_pr')
     || (grant.subject_kind === 'work' && grant.next_action === 'publish_pr');

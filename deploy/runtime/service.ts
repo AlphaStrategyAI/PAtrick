@@ -295,6 +295,11 @@ export async function startServiceListener(runtime: ServiceRuntime, provisioning
   }
   return {
     url, stop, drain, read,
+    async runNativeWork(...input: Parameters<ServiceRuntime['runNativeWork']>) {
+      if (!admitting) return;
+      assertSelected?.();
+      return runtime.runNativeWork(...input);
+    },
     async triggerConsultationTick() {
       if (!admitting) throw new Error('CONSULTATION_TRIGGER_STOPPED');
       const hub = provisioning.registration.operationalHub;

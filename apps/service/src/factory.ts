@@ -15,6 +15,7 @@ import type { GithubApiPort } from '@patrick/integrations/sources/github';
 import { createVaultApi } from '@patrick/integrations/vault/drafts';
 import { createBlobStore, openDatabase, type SqliteDatabase } from '@patrick/storage';
 import { createAnswerGate } from '../../../packages/domain/src/answer-gate.js';
+import type { AdmissionPrincipal } from '../../../packages/domain/src/delegation.js';
 import {
   LOCAL_BROWSER_AUTHORITY, mountAuthRoutes, runWithAuth, validateBrowserAuthority,
   type AuthContext, type BrowserAuthority,
@@ -55,6 +56,7 @@ import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './sour
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
 import type { VaultReconciliationScope } from '../../../packages/integrations/vault/reconciliation.js';
 import type { ExecutorReadinessProbe } from '@patrick/executor/readiness';
+import type { NativeWorkDispatch, NativeWorkRunner } from '../../../packages/executor/src/native-admission.js';
 
 export { createAuthenticatedConsultationMcp } from './consultation-mcp.js';
 
@@ -90,6 +92,7 @@ export type CreateAppOptions = {
   prDeliveryWorker?: Omit<PrDeliveryOptions, 'blobs'>;
   /** Backend probes used by the settings and system inspections. */
   executorProbes?: ExecutorReadinessProbe;
+  nativeWork?: NativeWorkRunner;
   /** The live GitHub reader. Without it the connector stays on the fixture tree. */
   githubApi?: GithubApiPort;
   /** The provider that holds the GitHub token a source references. */
@@ -311,6 +314,14 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     }
     return manualConsultation.tick();
   }
+  async function runNativeWork(input: NativeWorkDispatch, principal: AdmissionPrincipal) {
+    const run = options.nativeWork;
+    if (status !== 'running' || !run) return;
+    return lifetime.run(async () => {
+      if (status !== 'running') return;
+      return run({ ...input, signal: combined(input.signal) }, { db: context().db, principal, now });
+    });
+  }
   try {
     options.assertStartupAllowed?.();
     if (lifetime.signal.aborted) throw new Error('SERVICE_START_CANCELLED');
@@ -513,7 +524,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       options.registerCloseHold(reserveCloseHold);
       holdEligible = true;
     }
-    return { app, stop, drain, read, triggerConsultationTick };
+    return { app, stop, drain, read, triggerConsultationTick, runNativeWork };
   } catch (error) {
     stop();
     throw new ServiceStartupError(error, { stop, drain, read });

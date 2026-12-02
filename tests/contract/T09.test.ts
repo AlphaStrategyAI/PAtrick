@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
+import { bindNativeExecutor, nativeWorkRouteSha256, type NativeExecutorRegistration } from '../../deploy/runtime/native-executor.js';
 import type { CallReservation } from '../../packages/domain/src/budget.js';
 import { createBudgetApi } from '../../packages/domain/src/budget.js';
 import {
@@ -18,6 +19,8 @@ import { codexInvocation } from '../../packages/executor/src/backends/codex.js';
 import { HARNESS_TOOLS, LOCKED_DSH_VERSION, dshInvocation, installDshProfile, writeDshOverlay } from '../../packages/executor/src/backends/dsh.js';
 import { grokInvocation, grokProbeInvocation, parseGrokTerminal } from '../../packages/executor/src/backends/grok.js';
 import { bundleFingerprint, evidenceSha256 } from '../../packages/executor/src/hash.js';
+import { nativeExecutorCapabilityBytes, type NativeExecutorAdmissionRequest,
+  type NativeExecutorCapability } from '../../packages/executor/src/native-admission.js';
 import { processTreeStopped, stopProcessTreeAndWait } from '../../packages/executor/src/process-tree.js';
 import { assessProbe } from '../../packages/executor/src/probe.js';
 import { completedRun, resumeAllowed, runAttempt, type AttemptLauncher, type FrozenRun } from '../../packages/executor/src/wrapper.js';
@@ -351,6 +354,120 @@ test.each(['denied', 'acquired', 'revoked'] as const)('a %s paid dispatch respec
       expect(fx.db.prepare('SELECT status FROM budget_reservations WHERE reservation_id=?').get(receipt.reservation_id)).toEqual({
         status: scenario === 'denied' ? 'held' : scenario === 'revoked' ? 'uncertain' : 'settled',
       });
+    });
+  } finally {
+    fx.close();
+  }
+});
+
+test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-domain', 'wrong-route', 'config-changed',
+  'destination-changed', 'identity-changed', 'generation-changed', 'revoked', 'cancelled', 'budget-denied'] as const)(
+  'native work dispatch handles %s', async (scenario) => {
+  const fx = temporaryDatabase();
+  const now = () => new Date('2026-11-16T12:00:00.000Z');
+  const signal = new AbortController();
+  const key = generateKeyPairSync('ed25519');
+  try {
+    const { grant, budget, delegation } = await admitRunningWork(fx.db, now);
+    await withDir(async (directory) => {
+      const configHash = evidenceSha256('native config');
+      const session = scenario === 'resume' ? 'thread-fixture' : null;
+      const snapshot = workSnapshot(directory, null, {
+        config_hash: configHash, session_id: session, resume: session ? resumeProbe({ configHash }) : null,
+        paid: scenario === 'subscription-replayed' ? null : {
+          call: callFor(grant, 'work-route', 'native-work-call', 1000),
+          route: PI_AI,
+          bridge: { ...budget, async claimPaidDispatch(...args) {
+            return scenario === 'budget-denied' ? 'denied' : budget.claimPaidDispatch(...args);
+          } },
+        },
+      });
+      if (snapshot.subject.kind !== 'work') throw new Error('expected work snapshot');
+      snapshot.subject.judgment_basis.hash = grant.basis_hash;
+      const request: NativeExecutorAdmissionRequest = {
+        backend: 'codex', operation: grant.next_action, mode: scenario === 'wrong-mode' || session ? 'resume' : 'start',
+        dataDomain: scenario === 'wrong-domain' ? 'other' : DOMAIN,
+        authRouteSha256: scenario === 'wrong-route' ? evidenceSha256('other route') :
+          nativeWorkRouteSha256(snapshot, { accountId: principal.account_id, dataDomain: DOMAIN }),
+        fileScopeSha256: evidenceSha256('native work files'), destinationScopeSha256: evidenceSha256('native work destinations'),
+      };
+      const selection = {
+        os: 'darwin', arch: 'arm64', hostId: 'mac', installationId: 'install', generationId: 'selected', serviceUid: 420,
+        identitySha256: evidenceSha256('identity'), selectionSha256: evidenceSha256('selection'), packageSha256: evidenceSha256('package'),
+      } as const;
+      const capability: NativeExecutorCapability = {
+        format: 'patrick-native-executor-capability-v1', evidenceSha256: evidenceSha256('observations'),
+        observedAt: '2026-11-16T11:50:00.000Z', expiresAt: '2026-11-16T13:00:00.000Z',
+        runtime: {
+          selection: { ...selection, desktopUid: 501 }, invocation: request, uid: 421, gid: 421, administrator: false,
+          version: 'fixture', binarySha256: evidenceSha256('binary'), profileSha256: evidenceSha256('profile'),
+          configSha256: configHash, policySha256: evidenceSha256('policy'),
+        },
+      };
+      const receipt = { capability, signature: sign(null, nativeExecutorCapabilityBytes(capability), key.privateKey).toString('base64') };
+      let selected = true;
+      let started = 0;
+      let closed = 0;
+      const registration: NativeExecutorRegistration = {
+        desktopUid: 501, requests: [request],
+        async read() { return { current: capability.runtime, receipt }; },
+        work: {
+          async prepare(input, current) {
+            expect(input.workId).toBe(grant.work_id);
+            expect(input.generation).toBe(grant.generation);
+            expect(input.attemptId).toBe(grant.attempt_id);
+            expect(input.invocation.args.includes('resume')).toBe(session !== null);
+            if (scenario === 'revoked') await delegation.revokeGrant(grant.grant_id);
+            if (scenario === 'cancelled') signal.abort();
+            if (scenario === 'generation-changed') selected = false;
+            if (scenario === 'config-changed') current = { ...current, configSha256: evidenceSha256('new config') };
+            if (scenario === 'identity-changed') current = { ...current, uid: current.uid + 1 };
+            if (scenario === 'destination-changed') current = { ...current, invocation: {
+              ...current.invocation, destinationScopeSha256: evidenceSha256('new destinations'),
+            } };
+            return {
+              runtime: current,
+              async start(permit) {
+                started++;
+                if (scenario === 'subscription-replayed') {
+                  expect(permit).toBeNull();
+                } else {
+                  expect(permit?.callId).toBe('native-work-call');
+                  expect(fx.db.prepare('SELECT dispatched_at FROM budget_reservations WHERE reservation_id=?')
+                    .get(permit?.reservationId)).toEqual({ dispatched_at: now().toISOString() });
+                }
+                return {
+                  terminal: { closed: true, drained: true, exitCode: 0, stdout: CODEX_OK, stderr: '' },
+                  usage: { usage_id: 'native-work-usage', amount_micros: 1000, proof: 'provider-proof' },
+                };
+              },
+              close() { closed++; },
+            };
+          },
+        },
+      };
+      const native = bindNativeExecutor({
+        registration: () => registration, identity: { accountId: principal.account_id, domains: [DOMAIN, 'other'] },
+        selection, publicKey: key.publicKey.export({ type: 'spki', format: 'pem' }), now,
+        assertCurrent() { if (!selected) throw new Error('selection changed'); },
+      });
+      const dispatch = { request, snapshot, grant, signal: signal.signal };
+      const runtime = { db: fx.db, principal, now };
+      const active = native.runWork(dispatch, runtime);
+      if (scenario === 'subscription-replayed') expect(await native.runWork(dispatch, runtime)).toBeUndefined();
+      const result = await active;
+      if (scenario === 'subscription-replayed') {
+        expect(existsSync(join(directory, 'native_dispatch_claim', `${grant.attempt_id}.json`))).toBe(true);
+        expect(await native.runWork(dispatch, runtime)).toBeUndefined();
+      }
+      const complete = ['start', 'resume', 'subscription-replayed'].includes(scenario);
+      const blocked = ['wrong-mode', 'wrong-domain', 'wrong-route'].includes(scenario);
+      const reserved = blocked || scenario === 'subscription-replayed' ? undefined :
+        scenario === 'budget-denied' ? 'held' : complete ? 'settled' : 'uncertain';
+      expect(result?.classification).toBe(blocked ? undefined : complete ? 'agent_completed' : 'technical_failure');
+      expect(started).toBe(complete ? 1 : 0);
+      expect(closed).toBe(blocked || scenario === 'budget-denied' ? 0 : 1);
+      expect(fx.db.prepare('SELECT status FROM budget_reservations').get()).toEqual(reserved ? { status: reserved } : undefined);
     });
   } finally {
     fx.close();

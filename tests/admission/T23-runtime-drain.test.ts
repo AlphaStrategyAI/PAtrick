@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { openDatabase } from '@patrick/storage';
 import { createNotificationMaintenance } from '../../apps/service/src/notification-maintenance.js';
+import type { NativeWorkDispatch, NativeWorkRunner } from '../../packages/executor/src/native-admission.js';
 
 // Test-only bypass for legacy state-machine assertions; this is not an admitted production reader.
 vi.mock('../../packages/integrations/sources/directory-capability.js', async (load) => {
@@ -423,6 +424,38 @@ test('service without a manual consultation worker rejects triggers', async () =
   try {
     await expect(runtime.triggerConsultationTick()).rejects.toThrow('CONSULTATION_TRIGGER_NOT_CONFIGURED');
   } finally { await runtime.drain(); }
+});
+
+test('service cancels native work and joins the registered runner before closing SQLite', async () => {
+  const createServiceRuntime = await runtimeFactory();
+  const paths = temporary();
+  const entered = deferred<{ signal: AbortSignal; db: ReturnType<typeof openDatabase> }>();
+  const release = deferred<void>();
+  const run = vi.fn<NativeWorkRunner>(async ({ signal }, { db }) => {
+    entered.resolve({ signal, db });
+    await release.promise;
+    expect(db.open).toBe(true);
+    return undefined;
+  });
+  const runtime = createServiceRuntime({ ...paths, nativeWork: run });
+  const request = { signal: new AbortController().signal } as NativeWorkDispatch;
+  const principal = { account_id: 'owner', caller_id: 'web', auth_epoch: 1, domains: ['personal'], operations: ['owner'] };
+  try {
+    const active = runtime.runNativeWork(request, principal);
+    const { signal, db } = await entered.promise;
+    expect(await runtime.drain({ timeoutMs: 0 })).toMatchObject({ status: 'draining', active: 1 });
+    expect(signal.aborted).toBe(true);
+    expect(db.open).toBe(true);
+    expect(await runtime.runNativeWork(request, principal)).toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(1);
+    release.resolve();
+    await active;
+    expect(await runtime.drain()).toMatchObject({ status: 'closed', active: 0 });
+    expect(db.open).toBe(false);
+  } finally {
+    release.resolve();
+    await runtime.drain();
+  }
 });
 
 test('service manual consultation trigger uses owned resources and holds closure through drain', async () => {

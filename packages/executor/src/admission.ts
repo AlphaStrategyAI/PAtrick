@@ -7,7 +7,7 @@ export type ExecutorRuntime = Readonly<{
   now: () => Date;
 }>;
 
-export function assertRunAdmission(runtime: ExecutorRuntime, grant: RunGrant): void {
+export function assertRunAdmission(runtime: ExecutorRuntime, grant: RunGrant): string {
   try {
     const { db, principal: suppliedPrincipal, now } = runtime;
     const nowIso = now().toISOString();
@@ -20,7 +20,7 @@ export function assertRunAdmission(runtime: ExecutorRuntime, grant: RunGrant): v
       auth_epoch: number;
     } | undefined;
     const stored = db.prepare('SELECT * FROM execution_grants WHERE grant_id=?').get(grant.grant_id) as Record<string, unknown> | undefined;
-    if (!account || account.auth_epoch !== principal.auth_epoch || !stored
+    if (!account || account.auth_epoch !== principal.auth_epoch || !stored || typeof stored.data_domain !== 'string'
       || stored.caller_id !== principal.caller_id || !matchesGrant(stored, grant)) throw new Error('DENIED');
     let businessId: string;
     if (grant.subject_kind === 'work') {
@@ -45,7 +45,7 @@ export function assertRunAdmission(runtime: ExecutorRuntime, grant: RunGrant): v
     }
     if (dispatchAllowed(db, principal, nowIso, {
       grantId: grant.grant_id, attemptId: grant.attempt_id, businessId,
-    })) return;
+    })) return stored.data_domain;
   } catch {
     throw new Error('EXECUTOR_ADMISSION_DENIED');
   }

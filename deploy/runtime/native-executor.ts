@@ -1,14 +1,19 @@
+import { existsSync } from 'node:fs';
 import { bindRegistration } from '../lib/doctor.mjs';
 import { canonicalize } from '../lib/release.mjs';
+import { assertRunAdmission } from '../../packages/executor/src/admission.js';
 import { evidenceSha256 } from '../../packages/executor/src/hash.js';
 import { consultationBackendAdmitted, type ConsultationBackend } from '../../packages/executor/src/consultation.js';
+import { ledgerPath, persistRecord } from '../../packages/executor/src/ledger.js';
 import {
   verifyNativeExecutorAdmission, type NativeExecutorAdmission, type NativeExecutorAdmissionRequest, type NativeExecutorReadback,
-  type NativeExecutorSelection,
+  type NativeExecutorSelection, type NativeWorkRunner,
 } from '../../packages/executor/src/native-admission.js';
 import { probeExecutorReadiness, type ExecutorReadinessProbe } from '../../packages/executor/src/readiness.js';
+import { runAttempt, type AttemptInvocation, type AttemptLauncher, type FrozenRun } from '../../packages/executor/src/wrapper.js';
 
 type ConsultationSend = Parameters<ConsultationBackend['send']>[0];
+type WorkPermit = Parameters<AttemptLauncher>[1]['permit'];
 
 export type NativeExecutorRegistration = Readonly<{
   desktopUid: number;
@@ -26,6 +31,19 @@ export type NativeExecutorRegistration = Readonly<{
         close(): void;
       }>>;
   }>;
+  work?: Readonly<{
+    prepare(input: Readonly<{
+      workId: string;
+      generation: number;
+      attemptId: string;
+      invocation: AttemptInvocation;
+      signal: AbortSignal;
+    }>, expected: NativeExecutorReadback): Promise<Readonly<{
+      runtime: NativeExecutorReadback;
+      start(permit: WorkPermit): ReturnType<AttemptLauncher>;
+      close(): void;
+    }>>;
+  }>;
 }>;
 
 type Decision = NativeExecutorAdmission | Readonly<{
@@ -38,6 +56,13 @@ export function nativeConsultationRouteSha256(backend: ConsultationBackend): str
   return evidenceSha256(canonicalize({
     backend: backend.admission.backend, scope: backend.scope, routeId: backend.routeId, route: backend.route,
     quoteSha256: backend.pricing.evidenceSha256,
+  }));
+}
+
+export function nativeWorkRouteSha256({ backend, paid }: Pick<FrozenRun, 'backend' | 'paid'>,
+  scope: Readonly<{ accountId: string; dataDomain: string }>): string {
+  return evidenceSha256(canonicalize({
+    backend, scope, billing: paid ? { routeId: paid.call.routeId, route: paid.route } : 'subscription',
   }));
 }
 
@@ -153,6 +178,74 @@ export function bindNativeExecutor(options: {
     };
   }
 
+  let workRunning = false;
+  const runWork: NativeWorkRunner = async (input, runtime) => {
+    const port = configured?.work;
+    const { signal } = input;
+    const request = { ...input.request };
+    const grant = structuredClone(input.grant);
+    const source = input.snapshot;
+    const resume = source.resume?.requested === true;
+    if (!port || workRunning || signal.aborted || runtime.principal.account_id !== accountId || source.controller !== 'run' ||
+        source.subject.kind !== 'work' || request.backend !== source.backend || request.operation !== grant.next_action ||
+        resume !== (source.session_id !== null) || request.mode !== (resume ? 'resume' : 'start') ||
+        !requests.has(canonicalize(request))) return;
+    try {
+      if (assertRunAdmission(runtime, grant) !== request.dataDomain) return;
+    } catch {
+      return;
+    }
+    const { paid, subject, deliveryPlan, ...snapshotFields } = source;
+    const snapshot: FrozenRun = {
+      ...snapshotFields, subject: structuredClone(subject), resume: structuredClone(source.resume),
+      paid: paid && { bridge: paid.bridge, call: { ...paid.call }, route: { ...paid.route } },
+      deliveryPlan: structuredClone(deliveryPlan),
+    };
+    if (request.authRouteSha256 !== nativeWorkRouteSha256(snapshot, { accountId, dataDomain: request.dataDomain })) return;
+    const { ledger_dir: ledgerRoot } = snapshot;
+    if (existsSync(ledgerPath(ledgerRoot, 'native_dispatch_claim', grant.attempt_id)) ||
+        existsSync(ledgerPath(ledgerRoot, 'terminal', grant.attempt_id))) return;
+    workRunning = true;
+    try {
+      const { readback } = await observe(request, signal);
+      if (!readback || readback.current.configSha256 !== snapshot.config_hash) return;
+      const { receipt, current } = readback;
+      return await runAttempt(snapshot, grant, {
+        ...runtime,
+        dataDomain: request.dataDomain,
+        assertCurrent() {
+          signal.throwIfAborted();
+          if (runtime.principal.account_id !== accountId) throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+          readCurrentSelection();
+        },
+        async launch(invocation, control) {
+          if (verify(request, receipt, current).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+          const prepared = await port.prepare({
+            workId: grant.work_id, generation: grant.generation, attemptId: grant.attempt_id,
+            invocation: structuredClone(invocation), signal,
+          }, structuredClone(current));
+          function assertPrepared() {
+            control.assertAllowed();
+            if (verify(request, receipt, prepared.runtime).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+          }
+          try {
+            assertPrepared();
+            persistRecord(ledgerRoot, 'native_dispatch_claim', grant.attempt_id, {
+              grantId: grant.grant_id, workId: grant.work_id, generation: grant.generation,
+              selectionSha256: selected.selectionSha256, request, permit: control.permit,
+            });
+            assertPrepared();
+            return await prepared.start(control.permit);
+          } finally {
+            prepared.close();
+          }
+        },
+      });
+    } finally {
+      workRunning = false;
+    }
+  };
+
   const inspect: ExecutorReadinessProbe = async (scope, signal) => {
     const defaults = await probeExecutorReadiness();
     if (scope.accountId !== accountId || !allowedDomains.has(scope.dataDomain)) return defaults;
@@ -170,7 +263,7 @@ export function bindNativeExecutor(options: {
     });
   };
 
-  return Object.freeze({ inspect, bindConsultation, async check(request: NativeExecutorAdmissionRequest, signal?: AbortSignal) {
+  return Object.freeze({ inspect, bindConsultation, runWork, async check(request: NativeExecutorAdmissionRequest, signal?: AbortSignal) {
     return (await observe(request, signal)).decision;
   } });
 }

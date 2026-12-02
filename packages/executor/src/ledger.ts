@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-type RecordKind = 'policy_wait' | 'terminal' | 'execution_claim';
+type RecordKind = 'policy_wait' | 'terminal' | 'execution_claim' | 'native_dispatch_claim';
 
 export function ledgerPath(dir: string, kind: RecordKind, attemptId: string): string {
   if (!/^[-A-Za-z0-9]+$/.test(attemptId)) throw new Error('UNPROCESSABLE');

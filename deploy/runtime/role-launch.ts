@@ -1170,9 +1170,12 @@ export async function runSupervisedServiceRole(registration: SupervisedServiceRe
       socket.destroy();
       stop();
     }
-    function assertSelected() {
+    function assertSupervised() {
       stopping.signal.throwIfAborted();
       binding.validate();
+    }
+    function assertSelected() {
+      assertSupervised();
       selection.assertCurrent();
     }
     async function observeSupervisor() {
@@ -1223,7 +1226,7 @@ export async function runSupervisedServiceRole(registration: SupervisedServiceRe
       if (typeof composition.createControllerSelectedServiceProvisioning !== 'function') throw new Error('INSTALLED_ROLE_ENTRYPOINT_REQUIRED');
       const input = await provision(selection.paths);
       assertSelected();
-      const provisioning = composition.createControllerSelectedServiceProvisioning(input, binding.value, challenge, frame);
+      const provisioning = composition.createControllerSelectedServiceProvisioning(input, binding.value, challenge, frame, assertSupervised);
       const entry: typeof import('./service.js') = await import(pathToFileURL(join(runtimeRoot, 'service.mjs')).href);
       assertSelected();
       startupAttempted = true;

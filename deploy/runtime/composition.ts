@@ -17,8 +17,9 @@ export {
 } from './role-launch.js';
 import type { SelectedRuntimePaths } from './role-launch.js';
 import { admitSupervisedServiceSelection, serviceIdentityDigest, type SupervisedServiceRegistration } from './service-handoff.js';
+import { createBudgetApi } from '../../packages/domain/src/budget.js';
 import { bindNativeExecutor, type NativeExecutorRegistration } from './native-executor.js';
-export { nativeConsultationRouteSha256, type NativeExecutorRegistration } from './native-executor.js';
+export { nativeConsultationRouteSha256, nativeWorkRouteSha256, type NativeExecutorRegistration } from './native-executor.js';
 export type {
   OwnerBootstrapUnavailableCode, ServiceHandoffAuthority, ServiceOwnerBootstrapResult, SupervisedServiceRegistration,
 } from './service-handoff.js';
@@ -132,6 +133,7 @@ export type RuntimeProvisioning = Readonly<{
 type NativeServicePorts = Readonly<{
   inspect: CreateAppOptions['executorProbes'];
   consultation: NonNullable<RuntimeProvisioningInput['worker']>['backend'];
+  work: CreateAppOptions['nativeWork'];
 }>;
 
 type RuntimeStorageOptions = Pick<CreateAppOptions, 'databasePath' | 'credentialDirectory' | 'recoveryRuntime' | 'assertStartupAllowed' | 'openMain' | 'signal'>;
@@ -1044,8 +1046,12 @@ export function createSelectedRuntimeProvisioning(input: RuntimeProvisioningInpu
 }
 
 export function createControllerSelectedServiceProvisioning(input: RuntimeProvisioningInput, host: SupervisedServiceRegistration,
-  challenge: string, signedSelection: unknown): RuntimeProvisioning {
-  const { paths, releaseRoot, signed, assertCurrent } = admitSupervisedServiceSelection(host, challenge, signedSelection);
+  challenge: string, signedSelection: unknown, assertRunning?: () => void): RuntimeProvisioning {
+  const { paths, releaseRoot, signed, assertCurrent: assertSelection } = admitSupervisedServiceSelection(host, challenge, signedSelection);
+  function assertCurrent() {
+    assertRunning?.();
+    assertSelection();
+  }
   const registration = bindRegistration(() => input.registration).value;
   if (realpathSync.native(dirname(fileURLToPath(import.meta.url))) !== join(releaseRoot, 'runtime') ||
       registration.profile === 'test' || registration.serviceUid !== host.uid ||
@@ -1064,6 +1070,15 @@ export function createControllerSelectedServiceProvisioning(input: RuntimeProvis
   }) : undefined;
   return provisionSelectedRuntime(input, registration, paths, assertCurrent, native && {
     inspect: native.inspect, consultation: native.bindConsultation(() => input.worker?.backend),
+    work(work, runtime) {
+      const paid = work.snapshot.paid;
+      return native.runWork({
+        ...work, snapshot: {
+          ...work.snapshot, ledger_dir: join(paths.dataRoot, 'native-executor-ledger'),
+          paid: paid && { ...paid, bridge: createBudgetApi(runtime.db, runtime.principal, { now: runtime.now }) },
+        },
+      }, runtime);
+    },
   });
 }
 
@@ -1248,6 +1263,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
   }
   const serviceOptions: CreateAppOptions = {
     ...storageOptions, browserAuthority, localAnswersPath, executorProbes: nativeExecutor?.inspect,
+    nativeWork: nativeExecutor?.work,
     openMain: maintenance && ((path) => maintenance.openMain('service', path)),
     openLocalAnswers: maintenance?.openLocalAnswers,
     recoveryRuntime: maintenance?.roleRuntime('service') ?? recoveryRuntime,
