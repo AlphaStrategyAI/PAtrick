@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { createServiceRuntime } from '../../apps/service/src/factory.js';
 import { issueCallerSession, OWNER_DOMAIN, ORIGIN, RP_ID, WEB_CALLER } from '../../apps/service/src/auth.js';
 import { createPrDeliveryService } from '../../apps/service/src/pr-delivery.js';
 import { ApiClient } from '../../apps/web/src/api/client.js';
+import { bindNativeExecutor, nativeWorkRouteSha256, type NativeExecutorRegistration } from '../../deploy/runtime/native-executor.js';
 import { createDelegationApi, type RunGrant } from '../../packages/domain/src/delegation.js';
 import { createStandardsApi } from '../../packages/domain/src/standards.js';
 import { createBlobStore } from '../../packages/storage/src/blob-store.js';
@@ -21,7 +22,9 @@ import { openDatabase, type MigrationEntry } from '../../packages/storage/src/da
 import { createEffectRepository } from '../../packages/domain/src/effects.js';
 import { createGitHubClient, createPrPublisher } from '../../packages/integrations/publisher/github.js';
 import { buildWorkspace, createPrBuildVerifier, gitBlobSha, planPath } from '../../packages/integrations/publisher/build.js';
-import { runAttempt } from '../../packages/executor/src/wrapper.js';
+import { evidenceSha256 } from '../../packages/executor/src/hash.js';
+import { nativeExecutorCapabilityBytes, type NativeExecutorAdmissionRequest, type NativeExecutorCapability } from '../../packages/executor/src/native-admission.js';
+import { runAttempt, type FrozenRun } from '../../packages/executor/src/wrapper.js';
 import { createOutcomeObserver } from '../../packages/integrations/publisher/outcomes.js';
 import {
   claimContinuation, confirmCollectedEvidence, INSERT_RESUME_SQL, recordCollectionRound, type ResumeKey,
@@ -321,6 +324,7 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
   const remote = createGitHubClient({ fetch: github.fetch, branchAuthority: AUTHORITY, writeAuthorization: () => 'fixture-write-credential', assertWriteAllowed() {} });
   const artifactsRoot = join(dir, 'jobs');
   const receiptsRoot = join(dir, 'receipts');
+  const nativeLedgerRoot = join(dir, 'native-ledger');
   const repository = () => createEffectRepository(db, principal, { ...options, target: TARGET,
     verifyBuild: createPrBuildVerifier(remote, { artifactsRoot, receiptsRoot, blobs }),
   });
@@ -329,7 +333,7 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
     expect(receipt.classification).toBe('agent_completed');
     if (recordExisting) caseId = await repository().prepareBuild({ workId, generation: GENERATION, grant, artifact });
   }
-  async function runLocalPlan(grant: RunGrant, source?: string, configHash = 'fixture-config', backend: 'codex' | 'grok' = 'codex') {
+  async function prepareLocalPlan(grant: RunGrant, source?: string, configHash = 'fixture-config', backend: 'codex' | 'grok' = 'codex') {
     if (grant.subject_kind !== 'work') throw new Error('expected work grant');
     const context = { workId, generation: GENERATION, attemptId: grant.attempt_id };
     const job = buildWorkspace(artifactsRoot, context);
@@ -370,14 +374,19 @@ const prompt = process.argv[process.argv.indexOf('--prompt-file') + 1];
 fs.writeFileSync(prompt, 'Replacement input');
 process.stdout.write(${JSON.stringify(JSON.stringify({ result: contents, stop_reason: 'end_turn', session_id: 'grok-fixture', usage: { input_tokens: 3, output_tokens: 3 } }))});
 `, { mode: 0o755 });
-    const receipt = await runAttempt({
+    const snapshot: FrozenRun = {
       backend, subject: { kind: 'work', work_id: workId, generation: GENERATION,
         next_action: grant.next_action, resume_phase: null, judgment_basis: { hash: grant.basis_hash, evidence_watermark: 0 } },
       home: job, config_hash: configHash, cwd: job, session_id: null, bundle_present: true, controller: 'run',
-      resume: null, ledger_dir: buildWorkspace(receiptsRoot, context), paid: null,
+      resume: null, ledger_dir: sourceIdentity === 'dispatched' ? nativeLedgerRoot : buildWorkspace(receiptsRoot, context), paid: null,
       deliveryPlan: { source_revision: sourceRevision, source_sha256: sourceHash, sourceBytes },
-    }, grant, { db, principal, now: NOW_FN, launch: fixtureLauncher(binaries) });
-    return { receipt, contents, job, sourceRevision, sourceHash, starts, received };
+    };
+    return { snapshot, launch: fixtureLauncher(binaries), contents, job, sourceRevision, sourceHash, starts, received };
+  }
+  async function runLocalPlan(...args: Parameters<typeof prepareLocalPlan>) {
+    const { snapshot, launch, ...plan } = await prepareLocalPlan(...args);
+    const receipt = await runAttempt(snapshot, args[0], { db, principal, now: NOW_FN, launch });
+    return { receipt, ...plan };
   }
   const publisher = () => createPrPublisher(repository(), remote);
   const observer = () => createOutcomeObserver(repository(), remote);
@@ -389,11 +398,11 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ result: contents, stop_re
     .map(({ event_id }) => event_id);
   let demandNumber = 0;
   return {
-    delegation, standards, github, publisher, observer, freeze, grant, prepare, runLocalPlan, repository, otherCase,
+    delegation, standards, github, publisher, observer, freeze, grant, prepare, prepareLocalPlan, runLocalPlan, repository, otherCase,
     get workId() { return workId; },
     location, dir,
     get caseId() { return caseId; },
-    artifactsRoot, receiptsRoot, blobs,
+    artifactsRoot, receiptsRoot, nativeLedgerRoot, blobs,
     async anotherWork(mandate?: string, separateSource = false) {
       const before = new Set(sourceWorkIds());
       if (separateSource) {
@@ -811,16 +820,73 @@ test.each([
     expect(fx.github.writes()).toEqual([]);
     return;
   }
-  await fx.prepare(delivery.grant);
-  const { intentId } = fx.freeze(delivery.grant);
-  expect((await fx.publisher().publishPr(intentId)).status).toBe('verified');
+  const { snapshot, launch } = await fx.prepareLocalPlan(delivery.grant, undefined, evidenceSha256('native config'));
+  const nativeLedgerRoot = join(realpathSync(fx.dir), 'native-ledger');
+  const directory = realpathSync(snapshot.cwd);
+  const scope = { accountId: principal.account_id, dataDomain: DOMAIN };
+  const request: NativeExecutorAdmissionRequest = {
+    backend: 'codex', operation: 'publish_pr', mode: 'start', dataDomain: DOMAIN,
+    authRouteSha256: nativeWorkRouteSha256(snapshot, scope), fileScopeSha256: evidenceSha256(directory),
+    destinationScopeSha256: evidenceSha256('fixture destinations'),
+  };
+  const selection = {
+    os: 'darwin', arch: 'arm64', hostId: 'mac', installationId: 'install', generationId: 'selected', serviceUid: 420,
+    identitySha256: evidenceSha256('identity'), selectionSha256: evidenceSha256('selection'), packageSha256: evidenceSha256('package'),
+  } as const;
+  const capability: NativeExecutorCapability = {
+    format: 'patrick-native-executor-capability-v1', evidenceSha256: evidenceSha256('observations'),
+    observedAt: '2026-11-16T11:50:00.000Z', expiresAt: '2026-11-16T13:00:00.000Z',
+    runtime: {
+      selection: { ...selection, desktopUid: 501 }, invocation: request, uid: 421, gid: 421, administrator: false,
+      version: 'fixture', binarySha256: evidenceSha256('binary'), profileSha256: evidenceSha256('profile'),
+      configSha256: snapshot.config_hash, policySha256: evidenceSha256('policy'),
+    },
+  };
+  const signingKey = generateKeyPairSync('ed25519');
+  const receipt = { capability, signature: sign(null, nativeExecutorCapabilityBytes(capability), signingKey.privateKey).toString('base64') };
+  let cwd = realpathSync(fx.artifactsRoot);
+  const enrollment: NativeExecutorRegistration = {
+    desktopUid: 501, requests: [request],
+    async read() { return { current: capability.runtime, receipt }; },
+    work: {
+      async readClaim(target) {
+        expect(target.outputDirectory).toBe(directory);
+        return { request, snapshot: { ...snapshot, cwd, home: join(fx.dir, 'executor-home'), paid: null } };
+      },
+      async prepare(input) {
+        expect(input.invocation.cwd).toBe(directory);
+        return { runtime: capability.runtime, start: () => launch(input.invocation, { permit: null, assertAllowed() {} }), close() {} };
+      },
+    },
+  };
+  const native = bindNativeExecutor({
+    registration: () => enrollment, identity: { accountId: scope.accountId, domains: [DOMAIN] }, selection,
+    publicKey: signingKey.publicKey.export({ type: 'spki', format: 'pem' }), now: NOW_FN, assertCurrent() {},
+  });
+  const claims = native.bindWorkClaims(nativeLedgerRoot, { domain: DOMAIN, artifactsRoot: fx.artifactsRoot })!;
+  const target = { ...scope, workId, generation: GENERATION, attemptId: delivery.grant.attempt_id, nextAction: 'publish_pr',
+    basisHash: delivery.grant.basis_hash, evidenceWatermark: 0, resumePhase: 'evidence_ready' as const };
+  const { signal } = new AbortController();
+  expect(await claims.inspect(target, signal)).toBe('unavailable');
+  cwd = directory;
+  expect(await claims.inspect(target, signal)).toBe('ready');
+  expect(await claims.launch({ db, principal, now: NOW_FN }, target, delivery.grant, signal, () => {})).toBe('started');
+  expect(claims.reconcile?.(target, delivery.grant.attempt_id)).toBe('started');
+  const worker = createPrDeliveryService(db, NOW_FN, {
+    accountId: principal.account_id, callerId: principal.caller_id, domain: DOMAIN, target: TARGET,
+    artifactsRoot: fx.artifactsRoot, receiptsRoot: fx.receiptsRoot, nativeLedgerRoot, blobs: fx.blobs,
+    fetch: fx.github.fetch, liveWrites: true, branchAuthority: AUTHORITY, writeAuthorization: () => 'fixture-only',
+  });
+  await worker.pollOnce();
+  expect(worker.errors).toEqual([]);
   expect(fx.deliveredCount()).toBe(1);
   const source = db.prepare('SELECT cause_event_id,source_revision FROM work_refs WHERE work_id=?').get(workId) as {
     cause_event_id: string; source_revision: string;
   };
   expect(db.prepare('SELECT source_revision_id FROM work_pr_builds WHERE work_id=?').get(workId))
     .toEqual({ source_revision_id: source.source_revision });
-  expect(db.prepare('SELECT root_id,source_revision_id FROM work_pr_cases WHERE case_id=?').get(fx.caseId))
+  expect(db.prepare(`SELECT p.root_id,p.source_revision_id FROM work_pr_cases p
+    JOIN effect_intents i ON i.case_id=p.case_id AND i.dataset_id=p.dataset_id WHERE i.work_id=?`).get(workId))
     .toEqual({ root_id: source.cause_event_id, source_revision_id: source.source_revision });
 });
 

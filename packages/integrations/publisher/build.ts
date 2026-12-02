@@ -6,7 +6,7 @@ import type { BuildContext, BuildVerifier } from '@patrick/domain/effects';
 import type { BlobStore } from '@patrick/storage';
 import type { GitHubClient, TreeEntry } from './github.js';
 
-import { readExactFile } from '../../executor/src/ledger.js';
+import { ledgerPath, readExactFile } from '../../executor/src/ledger.js';
 import { createDeliveryRequest, planLimit, sealDeliveryMarkdown, type DeliveryArtifact } from '../../executor/src/delivery-artifact.js';
 const sha256 = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 
@@ -52,16 +52,18 @@ export function hasExactPatch(base: Map<string, TreeEntry>, target: Map<string, 
 }
 
 /** The model can write its isolated plan, but only the fixed producer can approve its scoped commit. */
-export function createPrBuildVerifier(github: GitHubClient, options: { artifactsRoot: string; receiptsRoot: string; blobs: BlobStore }): BuildVerifier {
+export function createPrBuildVerifier(github: GitHubClient, options: {
+  artifactsRoot: string; receiptsRoot: string; nativeLedgerRoot?: string; blobs: BlobStore;
+}): BuildVerifier {
   const root = resolve(options.artifactsRoot);
   return async (target, context, candidate) => {
     if (!/^[-A-Za-z0-9]+$/.test(context.attemptId)) throw new Error('INVALID_BUILD_ATTEMPT');
     const outputs = await realpath(root);
-    const receipts = await realpath(options.receiptsRoot);
+    const receipts = await realpath(options.nativeLedgerRoot ?? options.receiptsRoot);
     if (outputs === receipts || outputs.startsWith(receipts + '/') || receipts.startsWith(outputs + '/')) throw new Error('BUILD_ROOTS_MUST_BE_SEPARATE');
     const jobs = buildWorkspace(outputs, context);
-    const ledger = buildWorkspace(receipts, context);
-    const terminal = readText(join(ledger, 'terminal', `${context.attemptId}.json`), 64 * 1024, 'supervisor_record');
+    const ledger = options.nativeLedgerRoot === undefined ? buildWorkspace(receipts, context) : receipts;
+    const terminal = readText(ledgerPath(ledger, 'terminal', context.attemptId), 64 * 1024, 'supervisor_record');
     const receipt = JSON.parse(terminal) as {
       classification?: string; origin?: string; attempt_id?: string; exit_code?: number | null; execution_binding?: string; delivery_artifact?: DeliveryArtifact;
       subject?: { kind?: string; work_id?: string; generation?: number; next_action?: string; judgment_basis?: { hash?: string } };
@@ -70,7 +72,7 @@ export function createPrBuildVerifier(github: GitHubClient, options: { artifacts
       || receipt.attempt_id !== context.attemptId || receipt.subject?.kind !== 'work' || receipt.subject.work_id !== context.workId
       || receipt.subject.generation !== context.generation || receipt.subject.next_action !== 'publish_pr'
       || receipt.subject.judgment_basis?.hash !== context.basisHash) throw new Error('BUILD_PRODUCER_MISMATCH');
-    const claim = JSON.parse(readText(join(ledger, 'execution_claim', `${context.attemptId}.json`), 64 * 1024, 'supervisor_record')) as {
+    const claim = JSON.parse(readText(ledgerPath(ledger, 'execution_claim', context.attemptId), 64 * 1024, 'supervisor_record')) as {
       binding?: string; attempt_id?: string; grant_id?: string; request_sha256?: string;
     };
     if (!receipt.execution_binding || !/^[a-f0-9]{64}$/.test(receipt.execution_binding) || claim.binding !== receipt.execution_binding

@@ -53,7 +53,7 @@ import { ServiceStartupError, createServiceRuntime, type CreateAppOptions, type 
 import { issueFirstOwnerBootstrapTicket, OWNER_DOMAIN, validateBrowserAuthority } from '../../apps/service/src/auth.js';
 import { createLocalHubPort, validateLocalHubAnswers, validateVerifiedLocalAnswerReceipts } from '@patrick/integrations/autoloop/answers';
 import { createAnswerGate } from '../../packages/domain/src/answer-gate.js';
-import { assertHubIdentity, createHubClient, PINNED_HUB_COMMIT, type HubKeys } from '@patrick/integrations/autoloop/client';
+import { assertHubIdentity, createHubClient, NATIVE_WORK_WORKER, PINNED_HUB_COMMIT, type HubKeys } from '@patrick/integrations/autoloop/client';
 import type { NativeWorkClaimOptions } from '@patrick/integrations/autoloop/native-work-runtime';
 import { readOptionalHubView } from '@patrick/integrations/autoloop/observer';
 import { createRecoveryBackupReader, createRecoveryOperations } from '../../packages/host/src/recovery/operations.js';
@@ -1072,9 +1072,14 @@ export function createControllerSelectedServiceProvisioning(input: RuntimeProvis
     },
   }) : undefined;
   const ledgerRoot = join(paths.dataRoot, 'native-executor-ledger');
-  return provisionSelectedRuntime(input, registration, paths, assertCurrent, native && {
+  const publisher = input.service.prDeliveryWorker;
+  const nativePublisher = native && input.worker?.nativeWorkKey && publisher?.callerId === NATIVE_WORK_WORKER &&
+    publisher.accountId === registration.identity.accountId && registration.identity.domains.includes(publisher.domain)
+    ? { ...publisher, nativeLedgerRoot: ledgerRoot } : undefined;
+  const service = nativePublisher ? { ...input.service, prDeliveryWorker: nativePublisher } : input.service;
+  return provisionSelectedRuntime({ ...input, service }, registration, paths, assertCurrent, native && {
     inspect: native.inspect, consultation: native.bindConsultation(() => input.worker?.backend),
-    claim: native.bindWorkClaims(ledgerRoot),
+    claim: native.bindWorkClaims(ledgerRoot, nativePublisher),
     work(work, runtime) {
       const paid = work.snapshot.paid;
       return native.runWork({

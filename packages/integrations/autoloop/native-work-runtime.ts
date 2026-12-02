@@ -18,6 +18,7 @@ export type NativeWorkTarget = {
   dataDomain: string;
   workId: string;
   generation: number;
+  attemptId: string;
   nextAction: string;
   basisHash: string;
   evidenceWatermark: number;
@@ -56,7 +57,6 @@ type Resolution = { status: 'wait' } | { status: 'blocked' } | {
   status: 'ready';
   target: NativeWorkTarget;
   principal: AdmissionPrincipal;
-  attemptId: string;
   sourceVersion: string | null;
   work: WorkLocation;
   resume: Resume | null;
@@ -139,15 +139,15 @@ async function claimOnce(db: SqliteDatabase, now: () => Date, options: NativeWor
     signal?.throwIfAborted();
     options.assertCurrent?.();
     const fresh = resolveClaim(db, options.scope, job);
-    if (fresh.status !== 'ready' || fresh.attemptId !== decision.attemptId || fresh.sourceVersion !== decision.sourceVersion
+    if (fresh.status !== 'ready' || fresh.sourceVersion !== decision.sourceVersion
       || JSON.stringify(fresh.target) !== JSON.stringify(decision.target)) throw new Error(CHANGED);
     return fresh;
   };
   const settleWork = (outcome: NativeWorkOutcome) => settle(outcome === 'started'
     ? { outcome: 'done', summary: 'native work finished' }
     : outcome === 'failed' ? { outcome: 'nothing', summary: 'native work did not finish' } : noop);
-  if (decision.work.current_attempt_id === decision.attemptId) {
-    const replay = options.reconcile?.(decision.target, decision.attemptId);
+  if (decision.work.current_attempt_id === decision.target.attemptId) {
+    const replay = options.reconcile?.(decision.target, decision.target.attemptId);
     if (replay) return settleWork(replay);
   }
 
@@ -180,8 +180,8 @@ async function claimOnce(db: SqliteDatabase, now: () => Date, options: NativeWor
 }
 
 async function authorizeClaim(db: SqliteDatabase, now: () => Date, current: () => Ready): Promise<ExecutionGrant | undefined> {
-  const { target, work, resume, principal, attemptId } = current();
-  const { workId, generation, dataDomain } = target;
+  const { target, work, resume, principal } = current();
+  const { workId, generation, dataDomain, attemptId } = target;
   if (resume?.state === 'claimed' || (!resume && work.current_attempt_id === attemptId)) {
     const delegation = createDelegationApi(db, principal, { now, domain: dataDomain });
     const grant = await delegation.activeWorkGrant(workId, generation);
@@ -255,9 +255,9 @@ function resolveClaim(db: SqliteDatabase, scope: NativeWorkClaimOptions['scope']
   if (first && work.awaiting_answer) return { status: 'wait' };
   if (resume?.state === 'claimed' && resume.attempt_id !== attemptId) return { status: 'blocked' };
   return {
-    status: 'ready', work, resume, attemptId, sourceVersion: source?.version ?? null,
+    status: 'ready', work, resume, sourceVersion: source?.version ?? null,
     target: {
-      accountId: work.account_id, dataDomain: work.data_domain, workId: located.work_id, generation: event.generation,
+      accountId: work.account_id, dataDomain: work.data_domain, workId: located.work_id, generation: event.generation, attemptId,
       nextAction: resume?.next_action ?? work.next_action, basisHash: work.basis_hash,
       evidenceWatermark: work.evidence_watermark, resumePhase: resume?.phase ?? null,
     },

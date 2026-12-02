@@ -1345,6 +1345,8 @@ RETURNING result_version;
 
 来源派工使用稳定 `work_id`。执行器与发布器按当前 `work_refs` 核对代次、触发事件和获准修订。资料变化使旧修订停止派发，案例按本次触发事件登记。已有以来源事件为工作 ID 的记录仍可读回。[派工与交付回归](../../tests/integration/T12.test.ts)
 
+受监督 Service 为原生 PR 交付选定逐 attempt 的产物目录，固定发布器从同一代次的私有执行账本读取启动认领及终态。T12 夹具验证了续办、目录不符时拒绝启动及固定发布器核验，真实宿主和远端回执由 T09 与 T25 验收。[原生角色登记](../operations/release-report.md#原生角色入口)
+
 - [x] 红测用 GitHub 协议夹具在创建 PR 后丢响应，重启后先让列表为空，再返回迟到成功；补 base/source 变化及冲突读回。运行 `npm exec -- vitest run tests/integration/T12.test.ts`，预期重复写、将空读判为未执行或缺读回核验。
 
 ~~~ts

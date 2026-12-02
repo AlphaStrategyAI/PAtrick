@@ -16,6 +16,7 @@ export type PrDeliveryOptions = {
   target: ApprovedPrTarget;
   artifactsRoot: string;
   receiptsRoot: string;
+  nativeLedgerRoot?: string;
   blobs: BlobStore;
   authorization?: Credential;
   writeAuthorization?: Credential;
@@ -55,7 +56,10 @@ export function createPrDeliveryService(db: SqliteDatabase, now: () => Date, opt
   });
   const target = { ...options.target };
   const { accountId, callerId, domain, signal, reportError } = options;
-  const verifyBuild = createPrBuildVerifier(github, { artifactsRoot: options.artifactsRoot, receiptsRoot: options.receiptsRoot, blobs: options.blobs });
+  const verifyBuild = createPrBuildVerifier(github, {
+    artifactsRoot: options.artifactsRoot, receiptsRoot: options.receiptsRoot,
+    nativeLedgerRoot: options.nativeLedgerRoot, blobs: options.blobs,
+  });
   let stageCursor = '';
   let cursor = '';
   let watchCursor = '';

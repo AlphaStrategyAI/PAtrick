@@ -246,6 +246,8 @@ Darwin 控制器的 `run-role service`、`run-role hub` 和 `run-role worker` �
 
 Service 以当前工作代次、冻结依据及专用身份绑定 grant，按实际路由预留预算，并在私有执行账本记录启动认领与终态。未获得快照或当前操作回执时，阶段保持待领。终态已持久化而 Hub 尚未结算时，使用账本补报结果。启用前须完成[登记原生执行回执](#登记原生执行回执)的实机验证。
 
+原生 PR 交付在 `service.prDeliveryWorker` 登记相同账号、资料域和 `callerId: 'patrick-native-work'`。Service 将当前代次的 `native-executor-ledger` 接到固定发布器，按同一 attempt 读取认领与终态。`readClaim` 收到 `attemptId` 和该次交付的 `outputDirectory`，宿主按已登记的产物根准备该目录。启动前复核工作目录的物理路径，发布器核验该次产物、发放的 grant 和当前来源修订。可写范围和发布权限仍按各自回执核对。[交付回归](../../tests/integration/T12.test.ts)
+
 ### 重启后的安装卷核验
 
 2026-12-01 在登记 Mac 上诊断重启后的 Service 故障时，安装根的 Darwin 设备编号已变化，inode 与纳秒创建时间读回匹配。可信宿主可在代次登记和 Service 角色登记中提供同一 `volume`。字段包括已独立复核的 `apfsUuid`、受保护控制器的 `controllerPath` 和 `controllerSha256`。控制器通过 `read-volume-uuid` 从继承的安装根目录描述符读取 APFS UUID。运行时将已登记设备编号关联到当前卷设备编号，每次核验仍检查物理路径、inode、创建时间、属主及权限。旧登记缺少 `volume` 时继续执行原有设备编号检查。

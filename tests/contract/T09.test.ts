@@ -472,6 +472,7 @@ test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-doma
       if (fromHub) {
         const work = snapshot.subject;
         const target = { accountId: principal.account_id, dataDomain: DOMAIN, workId: grant.work_id, generation: grant.generation,
+          attemptId: grant.attempt_id,
           nextAction: grant.next_action, basisHash: grant.basis_hash, evidenceWatermark: work.judgment_basis.evidence_watermark,
           resumePhase: null };
         const claim = native.bindWorkClaims(join(realpathSync(directory), 'private-ledger'))!;

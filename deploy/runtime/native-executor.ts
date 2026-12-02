@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { bindRegistration } from '../lib/doctor.mjs';
@@ -16,6 +16,7 @@ import { probeExecutorReadiness, type ExecutorReadinessProbe } from '../../packa
 import type { WorkSubject } from '../../packages/executor/src/types.js';
 import { runAttempt, type AttemptInvocation, type AttemptLauncher, type FrozenRun } from '../../packages/executor/src/wrapper.js';
 import type { NativeWorkClaimOptions, NativeWorkTarget } from '../../packages/integrations/autoloop/native-work-runtime.js';
+import { buildWorkspace } from '../../packages/integrations/publisher/build.js';
 
 type ConsultationSend = Parameters<ConsultationBackend['send']>[0];
 type WorkPermit = Parameters<AttemptLauncher>[1]['permit'];
@@ -40,7 +41,7 @@ export type NativeExecutorRegistration = Readonly<{
       }>>;
   }>;
   work?: Readonly<{
-    readClaim?(target: Readonly<NativeWorkTarget>, signal: AbortSignal): Promise<Readonly<{
+    readClaim?(target: Readonly<NativeWorkTarget & { outputDirectory?: string }>, signal: AbortSignal): Promise<Readonly<{
       request: NativeExecutorAdmissionRequest;
       snapshot: NativeClaimSnapshot;
     }> | undefined>;
@@ -191,7 +192,7 @@ export function bindNativeExecutor(options: {
   }
 
   let workRunning = false;
-  const runWork = async (input: NativeWorkDispatch, runtime: ExecutorRuntime, assertClaimCurrent?: () => void) => {
+  const runWork = async (input: NativeWorkDispatch, runtime: ExecutorRuntime, assertClaimCurrent?: () => void, outputDirectory?: string) => {
     const port = configured?.work;
     const { signal } = input;
     const request = { ...input.request };
@@ -232,7 +233,8 @@ export function bindNativeExecutor(options: {
           assertClaimCurrent?.();
         },
         async launch(invocation, control) {
-          if (verify(request, receipt, current).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+          if ((outputDirectory !== undefined && invocation.cwd !== outputDirectory) ||
+              verify(request, receipt, current).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
           const prepared = await port.prepare({
             workId: grant.work_id, generation: grant.generation, attemptId: grant.attempt_id,
             invocation: structuredClone(invocation), signal,
@@ -276,14 +278,23 @@ export function bindNativeExecutor(options: {
     });
   };
 
-  function bindWorkClaims(ledgerRoot: string): Pick<NativeWorkClaimOptions, 'inspect' | 'reconcile' | 'launch'> | undefined {
+  function bindWorkClaims(ledgerRoot: string, publisher?: Readonly<{ artifactsRoot: string; domain: string }>):
+    Pick<NativeWorkClaimOptions, 'inspect' | 'reconcile' | 'launch'> | undefined {
     const port = configured?.work;
     if (!port?.readClaim) return;
 
     const readClaim = async (target: NativeWorkTarget, signal: AbortSignal) => {
-      if (target.accountId !== accountId || !allowedDomains.has(target.dataDomain) || signal.aborted) return;
+      if (target.accountId !== accountId || !allowedDomains.has(target.dataDomain) || signal.aborted ||
+          !/^[-A-Za-z0-9]+$/.test(target.attemptId)) return;
       readCurrentSelection();
-      const selectedClaim = await port.readClaim?.(Object.freeze({ ...target }), signal);
+      let outputDirectory: string | undefined;
+      if (publisher && target.nextAction === 'publish_pr' && target.dataDomain === publisher.domain) {
+        const root = physicalDirectory(publisher.artifactsRoot);
+        if (!root) return;
+        if (!workspaceDisjoint(root, ledgerRoot)) return;
+        outputDirectory = buildWorkspace(root, target);
+      }
+      const selectedClaim = await port.readClaim?.(Object.freeze({ ...target, outputDirectory }), signal);
       if (!selectedClaim || signal.aborted) return;
       const { request, snapshot } = structuredClone(selectedClaim);
       const resume = snapshot.resume?.requested === true;
@@ -292,10 +303,11 @@ export function bindNativeExecutor(options: {
           request.authRouteSha256 !== nativeWorkRouteSha256(snapshot, { accountId, dataDomain: target.dataDomain }) ||
           snapshot.bundle_present !== true || !workspaceDisjoint(snapshot.home, ledgerRoot) ||
           !workspaceDisjoint(snapshot.cwd, ledgerRoot) || snapshot.home === snapshot.cwd) return;
+      if (outputDirectory && (snapshot.cwd !== outputDirectory || physicalDirectory(snapshot.cwd) !== outputDirectory)) return;
       if (target.nextAction === 'publish_pr' ? !snapshot.deliveryPlan || snapshot.backend === 'grok' : !snapshot.prompt?.trim()) return;
       const { readback } = await observe(request, signal);
       if (readback?.current.configSha256 !== snapshot.config_hash) return;
-      return { request, snapshot };
+      return { request, snapshot, outputDirectory };
     };
     const checked = new WeakMap<NativeWorkTarget, NonNullable<Awaited<ReturnType<typeof readClaim>>>>();
 
@@ -320,7 +332,8 @@ export function bindNativeExecutor(options: {
       },
       async launch(runtime, target, grant, signal, assertCurrent) {
         assertCurrent();
-        if (grant.work_id !== target.workId || grant.generation !== target.generation || grant.next_action !== target.nextAction ||
+        if (grant.work_id !== target.workId || grant.generation !== target.generation || grant.attempt_id !== target.attemptId ||
+            grant.next_action !== target.nextAction ||
             grant.basis_hash !== target.basisHash) return 'blocked';
         const before = checked.get(target);
         checked.delete(target);
@@ -329,7 +342,7 @@ export function bindNativeExecutor(options: {
         if (!selectedClaim) return;
         if (!isDeepStrictEqual(before, selectedClaim)) return 'blocked';
         assertCurrent();
-        const { request, snapshot: { paid, ...fields } } = selectedClaim;
+        const { request, outputDirectory, snapshot: { paid, ...fields } } = selectedClaim;
         const snapshot: FrozenRun = {
           ...fields, subject: claimSubject(target), controller: 'run', ledger_dir: ledgerRoot,
           paid: paid && {
@@ -338,7 +351,12 @@ export function bindNativeExecutor(options: {
             bridge: createBudgetApi(runtime.db, runtime.principal, { now: runtime.now }),
           },
         };
-        const result = await runWork({ request, snapshot, grant, signal }, runtime, assertCurrent);
+        const result = await runWork({ request, snapshot, grant, signal }, runtime, () => {
+          assertCurrent();
+          if (outputDirectory && physicalDirectory(snapshot.cwd) !== outputDirectory) {
+            throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+          }
+        }, outputDirectory);
         if (!result?.persisted_path) return;
         return result.classification === 'agent_completed' ? 'started' : 'failed';
       },
@@ -361,4 +379,9 @@ function workspaceDisjoint(path: string, ledgerRoot: string): boolean {
   if (!isAbsolute(path)) return false;
   const outside = (offset: string) => offset === '..' || offset.startsWith(`..${sep}`) || isAbsolute(offset);
   return outside(relative(ledgerRoot, path)) && outside(relative(path, ledgerRoot));
+}
+
+function physicalDirectory(path: string): string | undefined {
+  if (!isAbsolute(path)) return;
+  try { return realpathSync(path); } catch { return; }
 }
