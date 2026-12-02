@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import type { CallReservation } from '../../packages/domain/src/budget.js';
@@ -15,29 +15,18 @@ import {
 } from '../../packages/domain/src/delegation.js';
 import { sameProcessToolCall } from '../../packages/executor/src/backends/capability.js';
 import { codexInvocation } from '../../packages/executor/src/backends/codex.js';
-import { HARNESS_TOOLS, LOCKED_DSH_VERSION, dshInvocation, writeDshOverlay } from '../../packages/executor/src/backends/dsh.js';
+import { HARNESS_TOOLS, LOCKED_DSH_VERSION, dshInvocation, installDshProfile, writeDshOverlay } from '../../packages/executor/src/backends/dsh.js';
 import { grokInvocation, grokProbeInvocation, parseGrokTerminal } from '../../packages/executor/src/backends/grok.js';
 import { bundleFingerprint, evidenceSha256 } from '../../packages/executor/src/hash.js';
 import { processTreeStopped, stopProcessTreeAndWait } from '../../packages/executor/src/process-tree.js';
 import { assessProbe } from '../../packages/executor/src/probe.js';
-import { completedRun, resumeAllowed, runAttempt, type FrozenRun } from '../../packages/executor/src/wrapper.js';
+import { completedRun, resumeAllowed, runAttempt, type AttemptLauncher, type FrozenRun } from '../../packages/executor/src/wrapper.js';
 import type { ObservedProcess, ResumeProbe } from '../../packages/executor/src/types.js';
 import { patrickJudgment } from '../../packages/executor/harness/patrick-judgment.js';
 import { patrickMemory } from '../../packages/executor/harness/patrick-memory.js';
 import { dispatchPaidNext, type RouteProof } from '../../packages/executor/harness/patrick-bridge.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
-
-process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter((dir) => {
-  if (!dir) return false;
-  return !['codex', 'grok', 'dsh'].some((name) => {
-    try {
-      accessSync(join(dir, name), constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}).join(delimiter);
+import { fixtureLauncher } from '../support/executor-fixture.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HARNESS = fileURLToPath(new URL('../../packages/executor/harness/', import.meta.url));
@@ -99,7 +88,7 @@ test('a missing bundle is not success and does not send', async () => {
     const paid = blockingPaid();
     const receipt = await runWorkAttempt(workSnapshot(dir, observed(CODEX_OK, 0), { bundle_present: false, paid: paid.dispatch }));
     expect(receipt.classification).toBe('technical_failure');
-    expect(paid.sends).toEqual([]);
+    expect(paid.calls).toEqual([]);
     expect(bundleFingerprint(join(dir, 'missing-bundle')).present).toBe(false);
   });
 });
@@ -125,7 +114,7 @@ test('unsupported resume is not success and does not send', async () => {
       paid: paid.dispatch,
     }));
     expect(receipt.classification).toBe('technical_failure');
-    expect(paid.sends).toEqual([]);
+    expect(paid.calls).toEqual([]);
     expect(resumeAllowed(workSnapshot(dir, null), workGrant(), resumeProbe({ supported: false }))).toBe(false);
   });
 });
@@ -270,11 +259,7 @@ test('dsh starts from stdin in a dedicated home and the harness bundle is fixed'
   }, { workId: 'work-1', generation: 2 })).rejects.toThrow('BASIS_MISMATCH');
 });
 
-test('the executor wrapper uses the registered backend invocation and shared parsers', () => {
-  const wrapper = readFileSync(join(ROOT, 'packages/executor/src/wrapper.ts'), 'utf8');
-  expect(wrapper).toContain('dshInvocation');
-  expect(wrapper).toContain('findExecutable');
-  expect(wrapper).toContain('runClosed');
+test('the adapters use shared parsers and expose probes', () => {
   for (const name of ['codex.ts', 'grok.ts', 'dsh.ts']) {
     const source = readFileSync(join(ROOT, 'packages/executor/src/backends', name), 'utf8');
     expect(source).toContain("from './parse.js'");
@@ -283,46 +268,93 @@ test('the executor wrapper uses the registered backend invocation and shared par
   }
 });
 
-test('a present backend is drained before the terminal is classified', async () => {
+test('a controller-launched backend is drained before the terminal is classified', async () => {
   await withDir(async (dir) => {
     const codex = writeBackendStub(dir, 'codex', CODEX_OK, 0);
-    await withBackendPath(codex.bin, async () => {
-      const receipt = await runWorkAttempt(workSnapshot(dir, observed('not-live', 1)), 'attempt-live');
-      expect(receipt.classification).toBe('agent_completed');
-      expect(receipt.exit_code).toBe(0);
-      expect(receipt.session_id).toBe('thread-fixture');
-      expect(readFileSync(codex.args, 'utf8').trim().split('\n')).toEqual([
-        'exec', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"',
-      ]);
-      expect(readFileSync(`${codex.args}.codex`, 'utf8')).toBe(HOME);
-      writeFileSync(codex.args, 'not-run\n');
-      const waited = await runWorkAttempt(workSnapshot(dir, observed(CODEX_OK, 0), { controller: 'policy_wait' }), 'attempt-pw');
-      expect(waited.classification).toBe('policy_wait');
-      expect(readFileSync(codex.args, 'utf8')).toBe('not-run\n');
-    });
+    const launchCodex = fixtureLauncher(codex.bin);
+    const receipt = await runWorkAttempt(workSnapshot(dir, null), 'attempt-live', launchCodex);
+    expect(receipt.classification).toBe('agent_completed');
+    expect(receipt.exit_code).toBe(0);
+    expect(receipt.session_id).toBe('thread-fixture');
+    expect(readFileSync(codex.args, 'utf8').trim().split('\n')).toEqual([
+      'exec', '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"',
+    ]);
+    expect(readFileSync(`${codex.args}.codex`, 'utf8')).toBe(HOME);
+    writeFileSync(codex.args, 'not-run\n');
+    const waited = await runWorkAttempt(workSnapshot(dir, null, { controller: 'policy_wait' }), 'attempt-pw', launchCodex);
+    expect(waited.classification).toBe('policy_wait');
+    expect(readFileSync(codex.args, 'utf8')).toBe('not-run\n');
+
     const failed = writeBackendStub(dir, 'codex', CODEX_OK, 1);
-    await withBackendPath(failed.bin, async () => {
-      const receipt = await runWorkAttempt(workSnapshot(dir, observed(CODEX_OK, 0)), 'attempt-live-exit');
-      expect(receipt.classification).toBe('technical_failure');
-      expect(receipt.exit_code).toBe(1);
-    });
+    const failure = await runWorkAttempt(workSnapshot(dir, null), 'attempt-live-exit', fixtureLauncher(failed.bin));
+    expect(failure.classification).toBe('technical_failure');
+    expect(failure.exit_code).toBe(1);
+
     const dsh = writeBackendStub(dir, 'dsh', DSH_OK, 0);
     const dshHome = join(dir, 'dsh-home');
-    await withBackendPath(dsh.bin, async () => {
-      const receipt = await runWorkAttempt(workSnapshot(dir, observed('not-live', 1), { backend: 'dsh', home: dshHome }), 'attempt-dsh-live');
-      expect(receipt.classification).toBe('agent_completed');
-      expect(receipt.session_id).toBe('session-fixture');
-      const argv = readFileSync(dsh.args, 'utf8').trim().split('\n');
-      expect(argv).toEqual(['--profile', 'headless', '--json', '--approval-policy', 'never']);
-      expect(argv).not.toContain('--model');
-      expect(argv).not.toContain('--effort');
-      expect(readFileSync(`${dsh.args}.dsh`, 'utf8')).toBe(dshHome);
-      expect(existsSync(join(dshHome, 'profiles', 'headless', 'patrick-overlay.json'))).toBe(true);
-      for (const name of ['manifest.json', 'patrick-memory.ts', 'patrick-judgment.ts', 'patrick-bridge.ts']) {
-        expect(existsSync(join(dshHome, 'profiles', 'headless', 'bundle', name))).toBe(true);
-      }
-    });
+    installDshProfile(dshHome);
+    const dshReceipt = await runWorkAttempt(workSnapshot(dir, null, { backend: 'dsh', home: dshHome }),
+      'attempt-dsh-live', fixtureLauncher(dsh.bin));
+    expect(dshReceipt.classification).toBe('agent_completed');
+    expect(dshReceipt.session_id).toBe('session-fixture');
+    const args = readFileSync(dsh.args, 'utf8').trim().split('\n');
+    expect(args).toEqual(['--profile', 'headless', '--json', '--approval-policy', 'never']);
+    expect(readFileSync(`${dsh.args}.dsh`, 'utf8')).toBe(dshHome);
+    expect(existsSync(join(dshHome, 'profiles', 'headless', 'patrick-overlay.json'))).toBe(true);
+    for (const name of ['manifest.json', 'patrick-memory.ts', 'patrick-judgment.ts', 'patrick-bridge.ts']) {
+      expect(existsSync(join(dshHome, 'profiles', 'headless', 'bundle', name))).toBe(true);
+    }
   });
+});
+
+test.each(['denied', 'acquired', 'revoked'] as const)('a %s paid dispatch respects the actual executor launch boundary', async (scenario) => {
+  const fx = temporaryDatabase();
+  const now = () => new Date('2026-11-16T12:00:00.000Z');
+  try {
+    const { grant, budget, delegation } = await admitRunningWork(fx.db, now);
+    await withDir(async (dir) => {
+      const codex = writeBackendStub(dir, 'codex', CODEX_OK, 0);
+      const snapshot = workSnapshot(dir, null);
+      if (snapshot.subject.kind !== 'work') throw new Error('expected work snapshot');
+      snapshot.subject.judgment_basis.hash = grant.basis_hash;
+      let claims = 0;
+      const permits: string[] = [];
+      const launch = fixtureLauncher(codex.bin);
+      const receipt = await runAttempt({
+        ...snapshot,
+        paid: {
+          call: callFor(grant, 'route-work', 'call-work', 1000),
+          bridge: { ...budget, async claimPaidDispatch(...args) {
+            claims++;
+            if (scenario === 'denied') return 'denied';
+            const result = await budget.claimPaidDispatch(...args);
+            if (scenario === 'revoked') await delegation.revokeGrant(grant.grant_id);
+            return result;
+          } },
+          route: PI_AI,
+        },
+      }, grant, { db: fx.db, principal, now, async launch(invocation, control) {
+        if (!control.permit) throw new Error('paid launch requires a permit');
+        const row = fx.db.prepare<[string], { dispatched_at: string | null }>('SELECT dispatched_at FROM budget_reservations WHERE reservation_id=?')
+          .get(control.permit.reservationId);
+        if (!row?.dispatched_at) throw new Error('permit was not acquired');
+        permits.push(control.permit.reservationId);
+        const { terminal } = await launch(invocation, control);
+        return { terminal, usage: { usage_id: 'work-usage', amount_micros: 1000, proof: 'work-provider-proof' } };
+      } });
+      const started = scenario === 'acquired';
+      expect(receipt.classification).toBe(started ? 'agent_completed' : 'technical_failure');
+      expect(receipt.reservation_id).not.toBeNull();
+      expect(claims).toBe(1);
+      expect(permits).toEqual(started ? [receipt.reservation_id] : []);
+      expect(existsSync(codex.args)).toBe(started);
+      expect(fx.db.prepare('SELECT status FROM budget_reservations WHERE reservation_id=?').get(receipt.reservation_id)).toEqual({
+        status: scenario === 'denied' ? 'held' : scenario === 'revoked' ? 'uncertain' : 'settled',
+      });
+    });
+  } finally {
+    fx.close();
+  }
 });
 
 test('a probe is verified only for the locked pin plus isolation, terminal readback, and a live tool call', () => {
@@ -585,9 +617,12 @@ test('a consultation send uses its own request and still requires one acquired c
             amountMicros: 1000,
           },
           route: PI_AI,
-          network,
         },
-      }), consultation, { db: fx.db, principal, now });
+      }), consultation, { db: fx.db, principal, now, async launch(_invocation, { permit }) {
+        if (!permit) throw new Error('paid launch requires a permit');
+        const { usage } = await network.send(permit);
+        return { terminal: observed(GROK_OK, 0), usage };
+      } });
       expect(receipt.classification).toBe('agent_completed');
       expect(network.sends).toHaveLength(1);
       expect(receipt.reservation_id).toBe(network.sends[0]?.reservationId);
@@ -641,7 +676,9 @@ function consultationGrant(overrides: Partial<ConsultationGrant> = {}): Consulta
   };
 }
 
-function workSnapshot(dir: string, terminal: ObservedProcess | null, extras: Partial<FrozenRun> = {}): FrozenRun {
+type FixtureSnapshot = FrozenRun & { terminal: ObservedProcess | null };
+
+function workSnapshot(dir: string, terminal: ObservedProcess | null, extras: Partial<FrozenRun> = {}): FixtureSnapshot {
   return {
     backend: 'codex',
     subject: {
@@ -654,7 +691,7 @@ function workSnapshot(dir: string, terminal: ObservedProcess | null, extras: Par
     },
     home: HOME,
     config_hash: CONFIG,
-    cwd: '/var/lib/patrick-executor/output',
+    cwd: dir,
     session_id: null,
     bundle_present: true,
     controller: 'run',
@@ -666,7 +703,7 @@ function workSnapshot(dir: string, terminal: ObservedProcess | null, extras: Par
   };
 }
 
-function consultationSnapshot(dir: string, terminal: ObservedProcess | null, extras: Partial<FrozenRun> = {}): FrozenRun {
+function consultationSnapshot(dir: string, terminal: ObservedProcess | null, extras: Partial<FrozenRun> = {}): FixtureSnapshot {
   return {
     backend: 'grok',
     subject: {
@@ -705,12 +742,13 @@ function resumeProbe(overrides: Partial<ResumeProbe> = {}): ResumeProbe {
 }
 
 function blockingPaid() {
-  const sends: string[] = [];
+  const calls: string[] = [];
   return {
-    sends,
+    calls,
     dispatch: {
       bridge: {
         async reserveCall(): Promise<never> {
+          calls.push('reserve');
           throw new Error('reserve should not run');
         },
         async claimPaidDispatch(): Promise<never> {
@@ -729,12 +767,6 @@ function blockingPaid() {
         amountMicros: 1000,
       },
       route: PI_AI,
-      network: {
-        async send(item: { reservationId: string; callId: string }) {
-          sends.push(item.callId);
-          return { usage: null };
-        },
-      },
     },
   };
 }
@@ -779,23 +811,13 @@ function writeBackendStub(dir: string, name: string, stdout: string, exitCode: n
 printf '%s\\n' "$@" > ${shellQuote(argsFile)}
 printf '%s' "\${DSH_HOME-}" > ${shellQuote(`${argsFile}.dsh`)}
 printf '%s' "\${CODEX_HOME-}" > ${shellQuote(`${argsFile}.codex`)}
-cat ${shellQuote(stdoutFile)}
+/bin/cat ${shellQuote(stdoutFile)}
 exit ${exitCode}
 `;
   const path = join(bin, name);
   writeFileSync(path, script);
   chmodSync(path, 0o755);
   return { bin, args: argsFile };
-}
-
-async function withBackendPath<T>(bin: string, run: () => Promise<T>): Promise<T> {
-  const previous = process.env.PATH;
-  process.env.PATH = `${bin}${delimiter}${previous ?? ''}`;
-  try {
-    return await run();
-  } finally {
-    process.env.PATH = previous;
-  }
 }
 
 async function withDir(run: (dir: string) => Promise<void>) {
@@ -828,7 +850,7 @@ function temporaryDatabase(): { db: SqliteDatabase; close: () => void } {
   };
 }
 
-async function runWorkAttempt(snapshot: FrozenRun, attemptId = 'attempt-1') {
+async function runWorkAttempt({ terminal, ...snapshot }: FixtureSnapshot, attemptId = 'attempt-1', launch?: AttemptLauncher) {
   const fx = temporaryDatabase();
   const now = () => new Date('2026-11-16T12:00:00.000Z');
   try {
@@ -837,7 +859,7 @@ async function runWorkAttempt(snapshot: FrozenRun, attemptId = 'attempt-1') {
     return await runAttempt({
       ...snapshot,
       subject: { ...snapshot.subject, judgment_basis: { ...snapshot.subject.judgment_basis, hash: grant.basis_hash } },
-    }, grant, { db: fx.db, principal, now });
+    }, grant, { db: fx.db, principal, now, launch: launch ?? (terminal ? async () => ({ terminal, usage: null }) : undefined) });
   } finally {
     fx.close();
   }

@@ -1187,7 +1187,7 @@ RETURNING reservation_id;
 
 **文件** `packages/executor/src/wrapper.ts`、`packages/executor/src/backends/codex.ts`、`packages/executor/src/backends/grok.ts`、`packages/executor/src/backends/dsh.ts`、`packages/executor/harness/manifest.json`、`packages/executor/harness/patrick-memory.ts`、`packages/executor/harness/patrick-judgment.ts`、`packages/executor/harness/patrick-bridge.ts`、`packages/executor/src/probe.ts`、`packages/executor/src/readiness.ts`、`packages/executor/src/command.ts`、`packages/executor/src/process-tree.ts`、`tests/contract/T09.test.ts`、`tests/admission/T09.test.ts`。
 
-**交接** `runAttempt(snapshot: FrozenRun, grant: RunGrant): Promise<RunReceipt>` 返回 `agent_completed/policy_wait/technical_failure`。工作快照绑定 `work_id/generation`、冻结 `judgment_basis`、`next_action` 与恢复阶段；续跑从原快照读取版本，并重验当前授权和撤回。咨询快照绑定自身 `request_id/result_version` 和获准证据。各 adapter 暴露 `probe(): Promise<BackendCapability>`。计费桥按同一主体调用 T08 的 `reserveCall` 与 `claimPaidDispatch`。
+**交接** `runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: AttemptRuntime): Promise<RunReceipt>` 返回 `agent_completed/policy_wait/technical_failure`。工作快照绑定 `work_id/generation`、冻结 `judgment_basis`、`next_action` 与恢复阶段；续跑从原快照读取版本，并重验当前授权和撤回。咨询快照绑定自身 `request_id/result_version` 和获准证据。各 adapter 暴露 `probe(): Promise<BackendCapability>`。运行时通过显式启动端口交付终态与用量。计费桥按同一主体调用 T08 的 `reserveCall` 与 `claimPaidDispatch`，领取成功后才调用启动端口。
 
 - [x] 红测先发送 final 后 exit1、发送 final 后不退出、缺 bundle、空用量及不支持 resume。运行 `npm exec -- vitest run tests/contract/T09.test.ts`，预期出现误收成功或缺终态选择函数。
 
@@ -1216,6 +1216,7 @@ export function completedRun(input: {
 - [x] 接通 `doctor` 和受监督 Service 的逐项能力读回。两者使用同一签名核验，按当前选择、后台身份、后端二进制、配置、操作、资料域和权限范围校验。缺失、过期或绑定变化时保持受阻。设置按认证账号和资料域展示获准的读回，只读查询无需启动 CLI 或消耗额度。[受监督入口](../../deploy/runtime/role-launch.ts) · [能力读回测试](../../tests/unit/T09-native-readback.test.ts)
 - [x] 接通受监督 Service 的 `consult` 回执核验与启动端口。回执绑定代次和固定付费路由。端口在领取发送许可后准备本次启动并返回实际配置。Service 重验签名范围、代次和当前授权后才调用启动。夹具验证有效准入只派一次，缺少回执时保持排队，准备期间取消或配置变化时零次模型调用。宿主端口与隔离能力按下一项实测。[咨询派工回归](../../tests/integration/T11.runtime.test.ts)
 - [x] Grok 的启动、续办和探针统一指定 `--sandbox strict`。已用验签的 `1.0.88` 在临时目录运行只读配置检查，观察到普通宿主进程可启动，无法应用沙箱的受限进程拒绝启动。[参数回归](../../tests/contract/T09.test.ts)
+- [x] 工作 wrapper 由显式启动端口运行固定适配器。付费启动绑定工作、grant、attempt 和预留回执，领取后再次核验当前授权。夹具验证预算被拒和领取后撤权均零启动，获准才启动一次并结算，领取后无法确认用量时保留待对账额度。[派工边界回归](../../tests/contract/T09.test.ts)
 - [ ] 由登记 Mac 的真实控制器提供签名和现场身份读回。首次派工与续办在同一代次围栏内核对相同回执、当前授权与预算，并按实际文件与网络范围启动。覆盖身份、配置、目的地和代次在排队期间变化时的拒绝。
 - [ ] 启动器按 §6.1 传入白名单环境，并以专用账户运行 CLI、MCP 工具及其子进程。先验 Codex 能读一份获准快照并通过随包工具生成方案。观察宿主拦截相邻样本读取、越界写入和受保护凭据读取。分别留存本人拒绝扩大范围的回执和实际边界拦截记录。取消后核实整棵树已停，重启后用原授权范围复验。
 - [ ] 分别验 Grok 终端 CLI 显式启用沙箱、DSH 锁定 headless 配置和工具装载。在各后端验收 CLI 本体、工具和子进程的出站控制，记录获准端点成功，以及未授权公网、内网和本机服务被拒。每个后端独立记录终态、用量、权限及能力缺项。

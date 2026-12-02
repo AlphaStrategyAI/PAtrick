@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import { canonicalPayload, workScopeProposalSchema, workScopeViewSchema, type Json } from '@patrick/contracts';
 import { createCredentialStore } from '@patrick/host';
 import { createServiceRuntime } from '../../apps/service/src/factory.js';
@@ -25,6 +25,7 @@ import { createOutcomeObserver } from '../../packages/integrations/publisher/out
 import {
   claimContinuation, confirmCollectedEvidence, INSERT_RESUME_SQL, recordCollectionRound, type ResumeKey,
 } from '../../packages/domain/src/work-continuation.js';
+import { fixtureLauncher } from '../support/executor-fixture.js';
 
 const NOW = '2026-11-16T12:00:00.000Z';
 const UPDATE = '2026-11-16T14:00:00.000Z';
@@ -356,17 +357,14 @@ const prompt = process.argv[process.argv.indexOf('--prompt-file') + 1];
 fs.writeFileSync(prompt, 'Replacement input');
 process.stdout.write(${JSON.stringify(JSON.stringify({ result: contents, stop_reason: 'end_turn', session_id: 'grok-fixture', usage: { input_tokens: 3, output_tokens: 3 } }))});
 `, { mode: 0o755 });
-    vi.stubEnv('PATH', binaries);
-    try {
-      const receipt = await runAttempt({
-        backend, subject: { kind: 'work', work_id: workId, generation: GENERATION,
-          next_action: grant.next_action, resume_phase: null, judgment_basis: { hash: grant.basis_hash, evidence_watermark: 0 } },
-        home: job, config_hash: configHash, cwd: job, session_id: null, bundle_present: true, controller: 'run',
-        terminal: null, resume: null, ledger_dir: buildWorkspace(receiptsRoot, context), paid: null,
-        deliveryPlan: { source_revision: sourceRevision, source_sha256: sourceHash, sourceBytes },
-      }, grant, { db, principal, now: NOW_FN });
-      return { receipt, contents, job, sourceRevision, sourceHash, starts, received };
-    } finally { vi.unstubAllEnvs(); }
+    const receipt = await runAttempt({
+      backend, subject: { kind: 'work', work_id: workId, generation: GENERATION,
+        next_action: grant.next_action, resume_phase: null, judgment_basis: { hash: grant.basis_hash, evidence_watermark: 0 } },
+      home: job, config_hash: configHash, cwd: job, session_id: null, bundle_present: true, controller: 'run',
+      resume: null, ledger_dir: buildWorkspace(receiptsRoot, context), paid: null,
+      deliveryPlan: { source_revision: sourceRevision, source_sha256: sourceHash, sourceBytes },
+    }, grant, { db, principal, now: NOW_FN, launch: fixtureLauncher(binaries) });
+    return { receipt, contents, job, sourceRevision, sourceHash, starts, received };
   }
   const publisher = () => createPrPublisher(repository(), remote);
   const observer = () => createOutcomeObserver(repository(), remote);

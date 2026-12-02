@@ -1,6 +1,4 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
-import { delimiter, join } from 'node:path';
 import type { CommandResult, ObservedProcess } from './types.js';
 
 export type ClosedProcess = ObservedProcess & { error: string | null };
@@ -17,21 +15,6 @@ export type CommandOptions = {
   /** Reports each error chunk as it arrives, before the process closes. */
   onStderr?: (chunk: string) => void;
 };
-
-export function findExecutable(command: string, pathEnv = process.env.PATH ?? ''): string | null {
-  const candidates = command.includes('/')
-    ? [command]
-    : pathEnv.split(delimiter).filter(Boolean).map((dir) => join(dir, command));
-  for (const candidate of candidates) {
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // This PATH entry does not have the command.
-    }
-  }
-  return null;
-}
 
 export function runClosed(
   command: string,

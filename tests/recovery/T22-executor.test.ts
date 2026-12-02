@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createDelegationApi, type AdmissionPrincipal, type RunGrant } from '../../packages/domain/src/delegation.js';
 import * as command from '../../packages/executor/src/command.js';
-import { runAttempt, type FrozenRun, type RunReceipt } from '../../packages/executor/src/wrapper.js';
-import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
+import { runAttempt, type AttemptRuntime, type FrozenRun, type RunReceipt } from '../../packages/executor/src/wrapper.js';
+import { openDatabase } from '../../packages/storage/src/database.js';
 import { createRecoveryRuntimeGate } from '../../packages/storage/src/recovery-gate.js';
+import { fixtureLauncher } from '../support/executor-fixture.js';
 
 const preparation = vi.hoisted(() => ({ close: undefined as (() => void | Promise<void>) | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -29,13 +30,11 @@ const principal: AdmissionPrincipal = {
   account_id: 'owner', caller_id: 'service', auth_epoch: 1,
   domains: [DOMAIN, OTHER], operations: ['owner'],
 };
-type Runtime = { db: SqliteDatabase; principal: AdmissionPrincipal; now: () => Date };
 const invoke = runAttempt;
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   preparation.close = undefined;
   vi.restoreAllMocks();
-  vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -105,11 +104,10 @@ require('node:fs').appendFileSync(${JSON.stringify(starts)}, 'start\\n');
 require('node:fs').readFileSync(0, 'utf8');
 process.stdout.write(${JSON.stringify(terminal)});
 `, { mode: 0o755 });
-  vi.stubEnv('PATH', bin);
   const sourceBytes = Buffer.from('admitted source');
   const snapshot: FrozenRun = {
     backend: 'codex', subject, home: join(root, 'home'), config_hash: 'config', cwd: output,
-    session_id: null, bundle_present: true, controller: 'run', terminal: null, resume: null,
+    session_id: null, bundle_present: true, controller: 'run', resume: null,
     ledger_dir: join(root, 'ledger'), paid: null,
     ...(kind === 'delivery' ? { deliveryPlan: {
       source_revision: 'rev_fixture', source_sha256: createHash('sha256').update(sourceBytes).digest('hex'), sourceBytes,
@@ -126,7 +124,7 @@ process.stdout.write(${JSON.stringify(terminal)});
   };
   activate();
   if (kind === 'consultation') activate(OTHER);
-  const runtime = { db, principal, now };
+  const runtime: AttemptRuntime = { db, principal, now, launch: fixtureLauncher(bin) };
   return {
     db, location, root, grant, snapshot, starts, output, runtime, gate, activate, delegation,
     run: (overrides: Partial<FrozenRun> = {}, selectedGrant = grant, authority = runtime) =>
@@ -170,7 +168,7 @@ test('legacy databases require persisted delegation rather than a permissive run
 
 test('an absent mandatory database authority cannot launch', async () => {
   const fx = await fixture('delivery');
-  noStart(fx, await invoke(fx.snapshot, fx.grant, undefined as unknown as Runtime));
+  noStart(fx, await invoke(fx.snapshot, fx.grant, undefined as unknown as AttemptRuntime));
   expect(existsSync(fx.claim)).toBe(false);
 });
 

@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
+import type { Usage } from '../../domain/src/budget.js';
 import type { RunGrant } from '../../domain/src/delegation.js';
 import { codexInvocation, parseCodexTerminal } from './backends/codex.js';
-import { dshInvocation, installDshProfile, parseDshTerminal } from './backends/dsh.js';
+import { dshInvocation, parseDshTerminal } from './backends/dsh.js';
 import { grokInvocation, parseGrokTerminal } from './backends/grok.js';
 import { dispatchPaidNext, type PaidDispatch } from '../harness/patrick-bridge.js';
 import { assertRunAdmission, type ExecutorRuntime } from './admission.js';
-import { findExecutable, runClosed } from './command.js';
 import { ensureLedgerDirectory, ledgerPath, persistRecord, readExactFile, syncDirectory } from './ledger.js';
 import { assertDeliveryBinding, createDeliveryRequest, planLimit, sealDeliveryMarkdown, type DeliveryArtifact, type DeliveryBinding, type DeliverySource } from './delivery-artifact.js';
 import type {
@@ -32,12 +32,33 @@ export type FrozenRun = {
   session_id: string | null;
   bundle_present: boolean;
   controller: 'run' | 'policy_wait';
-  terminal: ObservedProcess | null;
   resume: ResumeProbe | null;
   ledger_dir: string;
-  paid: PaidDispatch | null;
+  paid: Pick<PaidDispatch, 'bridge' | 'call' | 'route'> | null;
   deliveryPlan?: DeliverySource & { sourceBytes: Uint8Array };
 };
+
+export type AttemptInvocation = Readonly<{
+  cwd: string;
+  command: string;
+  args: readonly string[];
+  env: Readonly<Record<string, string>>;
+  pipeStdin: boolean;
+  stdinText?: string;
+}>;
+
+export type AttemptLauncher = (
+  invocation: AttemptInvocation,
+  control: Readonly<{
+    permit: Readonly<{ reservationId: string; callId: string }> | null;
+    assertAllowed(): void;
+  }>,
+) => Promise<{ terminal: ObservedProcess; usage: Usage | null }>;
+
+export type AttemptRuntime = ExecutorRuntime & Readonly<{
+  launch?: AttemptLauncher;
+  assertCurrent?(): void;
+}>;
 
 export type RunReceipt = {
   classification: RunClassification;
@@ -69,8 +90,12 @@ export function resumeAllowed(snapshot: FrozenRun, grant: RunGrant, probe: Resum
   return !snapshot.subject.admitted_evidence.some((evidenceId) => probe.withdrawnEvidence.includes(evidenceId));
 }
 
-export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: ExecutorRuntime): Promise<RunReceipt> {
+export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: AttemptRuntime): Promise<RunReceipt> {
   if (!runtime?.db || !runtime.principal || typeof runtime.now !== 'function') return unavailableReceipt(grant);
+  function assertAllowed() {
+    runtime.assertCurrent?.();
+    assertRunAdmission(runtime, grant);
+  }
   const delivery = (snapshot.subject.kind === 'work' && snapshot.subject.next_action === 'publish_pr')
     || (grant.subject_kind === 'work' && grant.next_action === 'publish_pr');
   if ((!delivery || snapshot.controller !== 'run') && existsSync(ledgerPath(snapshot.ledger_dir, 'execution_claim', grant.attempt_id))) {
@@ -80,14 +105,14 @@ export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: 
   if (delivery && snapshot.controller === 'run') {
     try {
       execution = await prepareDelivery(snapshot, grant);
-      const replay = claimDelivery(execution, snapshot, grant, runtime);
+      const replay = claimDelivery(execution, snapshot, grant, assertAllowed);
       if (replay) return replay;
     } catch {
       return unavailableReceipt(grant);
     }
   }
   try {
-    assertRunAdmission(runtime, grant);
+    assertAllowed();
   } catch {
     return unavailableReceipt(grant);
   }
@@ -97,7 +122,7 @@ export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: 
   ) => {
     if (classification === 'agent_completed') {
       try {
-        assertRunAdmission(runtime, grant);
+        assertAllowed();
       } catch {
         classification = 'technical_failure';
         artifact = undefined;
@@ -116,29 +141,22 @@ export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: 
     });
     return receipt('policy_wait', grant.attempt_id, null, null, path, path, null, null);
   }
-  if (!sameSubject(snapshot, grant) || (snapshot.resume?.requested && !resumeAllowed(snapshot, grant, snapshot.resume))) {
+  if (!sameSubject(snapshot, grant) || (snapshot.session_id !== null && !snapshot.resume?.requested)
+    || (snapshot.resume?.requested && !resumeAllowed(snapshot, grant, snapshot.resume))) {
     return finish('technical_failure', null, null, null);
   }
-  if (!snapshot.bundle_present) {
-    return finish('technical_failure', snapshot.terminal?.exitCode ?? null, null, null);
-  }
-  const terminal = await observeTerminal(snapshot, grant, runtime, execution).catch(() => null);
-  if (!terminal) {
+  if (!snapshot.bundle_present || !runtime.launch || (execution && snapshot.backend === 'grok')) {
     return finish('technical_failure', null, null, null);
   }
-  let reservationId: string | null = null;
-  if (snapshot.paid) {
-    try {
-      assertRunAdmission(runtime, grant);
-      const paid = await dispatchPaidNext(snapshot.paid);
-      reservationId = paid.reservationId;
-      if (!paid.sent || paid.settled !== 'settled') {
-        return finish('technical_failure', terminal.exitCode, null, reservationId);
-      }
-    } catch {
-      return finish('technical_failure', terminal.exitCode, null, reservationId);
-    }
-  }
+  const invocation = backendInvocation(snapshot, execution?.request.text, execution?.outputRoot ?? snapshot.cwd);
+  const launch = runtime.launch;
+  const observed = await observeTerminal(snapshot, grant, assertAllowed, permit => {
+    assertAllowed();
+    return launch(invocation, { permit, assertAllowed });
+  }).catch(() => null);
+  const terminal = observed?.terminal;
+  const reservationId = observed?.reservationId ?? null;
+  if (!terminal || !observed?.accounted) return finish('technical_failure', terminal?.exitCode ?? null, null, reservationId);
   const parsed = parseTerminal(snapshot.backend, terminal.stdout);
   const outputsValid = snapshot.bundle_present && parsed.outputsValid;
   const finished = completedRun({
@@ -152,7 +170,7 @@ export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: 
   const classification = finished && parsed.usage !== null ? 'agent_completed' : 'technical_failure';
   if (execution && classification === 'agent_completed') {
     try {
-      const output = sealPlan(execution, parsed.answerText, grant, runtime);
+      const output = sealPlan(execution, parsed.answerText, assertAllowed);
       return finish(classification, terminal.exitCode, parsed, reservationId, output);
     } catch {
       return finish('technical_failure', terminal.exitCode, parsed, reservationId);
@@ -198,14 +216,14 @@ async function prepareDelivery(snapshot: FrozenRun, grant: RunGrant): Promise<De
   return { outputRoot, ledgerRoot, binding, request, bindingHash };
 }
 
-function claimDelivery(execution: DeliveryExecution, snapshot: FrozenRun, grant: RunGrant, runtime: ExecutorRuntime): RunReceipt | null {
+function claimDelivery(execution: DeliveryExecution, snapshot: FrozenRun, grant: RunGrant, assertAllowed: () => void): RunReceipt | null {
   const path = ledgerPath(execution.ledgerRoot, 'terminal', grant.attempt_id);
   const claimPath = ledgerPath(execution.ledgerRoot, 'execution_claim', grant.attempt_id);
   const key = { binding: execution.bindingHash, attempt_id: grant.attempt_id, grant_id: grant.grant_id,
     request_sha256: execution.request.sha256 };
   if (!existsSync(path)) {
     try {
-      assertRunAdmission(runtime, grant);
+      assertAllowed();
       persistRecord(execution.ledgerRoot, 'execution_claim', grant.attempt_id, key);
       if (!existsSync(path)) return null;
       throw new Error('DELIVERY_TERMINAL_PREEXISTED');
@@ -239,53 +257,78 @@ function claimDelivery(execution: DeliveryExecution, snapshot: FrozenRun, grant:
 }
 
 async function observeTerminal(
-  snapshot: FrozenRun, grant: RunGrant, runtime: ExecutorRuntime, execution?: DeliveryExecution,
-): Promise<ObservedProcess | null> {
-  assertRunAdmission(runtime, grant);
-  // Grok's file prompt lives in an executor-writable workspace; it cannot attest a delivery input.
-  if (execution && snapshot.backend === 'grok') return null;
-  const prompt = execution?.request.text;
-  const invocation = backendInvocation(snapshot);
-  const binary = findExecutable(invocation.command);
-  if (!binary) return execution ? null : snapshot.terminal;
-  if (snapshot.backend === 'dsh') {
-    assertRunAdmission(runtime, grant);
-    installDshProfile(snapshot.home);
+  { paid, subject }: FrozenRun, grant: RunGrant, assertAllowed: () => void,
+  launch: (permit: Parameters<AttemptLauncher>[1]['permit']) => ReturnType<AttemptLauncher>,
+): Promise<{ terminal: ObservedProcess | null; reservationId: string | null; accounted: boolean }> {
+  if (!paid) {
+    const { terminal } = await launch(null);
+    return { terminal, reservationId: null, accounted: true };
   }
-  const args = prompt && snapshot.backend === 'codex' ? [...invocation.args, '-'] : invocation.args;
-  return runClosed(binary, args, {
-    cwd: execution?.outputRoot,
-    env: { ...process.env, ...invocation.env },
-    pipeStdin: invocation.stdin,
-    stdinText: invocation.stdin ? prompt : undefined,
-    beforeSpawn: () => assertRunAdmission(runtime, grant),
-  });
+  const { bridge, call, route } = paid;
+  const businessId = subject.kind === 'work' ? `work:${subject.work_id}` : `consultation:${subject.request_id}`;
+  if (call.businessId !== businessId || call.grantId !== grant.grant_id || call.attemptId !== grant.attempt_id
+    || (route.perHttpAccounted && route.verifiedMaxSends !== 1)) {
+    return { terminal: null, reservationId: null, accounted: false };
+  }
+  let terminal: ObservedProcess | null = null;
+  let reservationId: string | null = null;
+  const result = await dispatchPaidNext({
+    call, route,
+    bridge: {
+      async reserveCall(request) {
+        assertAllowed();
+        const row = await bridge.reserveCall(request);
+        if (row.business_id !== request.businessId || row.call_id !== request.callId || row.grant_id !== request.grantId ||
+          row.attempt_id !== request.attemptId || row.route_id !== request.routeId || row.amount_micros !== request.amountMicros) {
+          throw new Error('EXECUTOR_RESERVATION_MISMATCH');
+        }
+        reservationId = row.reservation_id;
+        return row;
+      },
+      claimPaidDispatch(...args) {
+        assertAllowed();
+        return bridge.claimPaidDispatch(...args);
+      },
+      settleCall: (id, usage) => bridge.settleCall(id, usage),
+    },
+    network: {
+      async send(permit) {
+        try {
+          const observed = await launch(permit);
+          terminal = observed.terminal;
+          return { usage: observed.usage };
+        } catch {
+          return { usage: null };
+        }
+      },
+    },
+  }).catch(() => null);
+  return { terminal, reservationId, accounted: result?.sent === true && result.settled === 'settled' };
 }
 
-function sealPlan(execution: DeliveryExecution, markdown: string | undefined, grant: RunGrant, runtime: ExecutorRuntime): DeliveryArtifact {
+function sealPlan(execution: DeliveryExecution, markdown: string | undefined, assertAllowed: () => void): DeliveryArtifact {
   if (markdown === undefined) throw new Error('DELIVERY_PLAN_MISSING');
   const { bytes, artifact } = sealDeliveryMarkdown(markdown, execution.binding, execution.request.sha256);
-  assertRunAdmission(runtime, grant);
+  assertAllowed();
   writeFileSync(join(execution.outputRoot, 'plan.md'), bytes, { flag: 'wx', mode: 0o600, flush: true });
   syncDirectory(execution.outputRoot);
   return artifact;
 }
 
-function backendInvocation(snapshot: FrozenRun): {
-  command: string;
-  args: readonly string[];
-  env: Readonly<Record<string, string>>;
-  stdin: boolean;
-} {
-  if (snapshot.backend === 'dsh') return dshInvocation(snapshot.home);
-  if (snapshot.backend === 'codex') {
-    return codexInvocation({ home: snapshot.home, resumeSession: snapshot.session_id });
-  }
-  return grokInvocation({
-    home: snapshot.home,
-    resumeSession: snapshot.session_id,
-    promptFile: join(snapshot.cwd, 'prompt.txt'),
-  });
+function backendInvocation(snapshot: FrozenRun, prompt: string | undefined, cwd: string): AttemptInvocation {
+  const options = { home: snapshot.home, resumeSession: snapshot.session_id };
+  const invocation = snapshot.backend === 'dsh' ? dshInvocation(snapshot.home) :
+    snapshot.backend === 'codex' ? codexInvocation(options) : grokInvocation({
+      ...options, promptFile: join(cwd, 'prompt.txt'),
+    });
+  return {
+    cwd,
+    command: invocation.command,
+    args: prompt !== undefined && snapshot.backend === 'codex' ? [...invocation.args, '-'] : invocation.args,
+    env: invocation.env,
+    pipeStdin: invocation.stdin,
+    stdinText: invocation.stdin ? prompt : undefined,
+  };
 }
 
 export function parseTerminal(backend: BackendId, stdout: string): TerminalParse {

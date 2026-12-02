@@ -12,6 +12,7 @@ import {
 import { createGitHubClient, createPrPublisher } from '../../packages/integrations/publisher/github.js';
 import { buildWorkspace, createPrBuildVerifier, gitBlobSha, planPath } from '../../packages/integrations/publisher/build.js';
 import { runAttempt } from '../../packages/executor/src/wrapper.js';
+import { fixtureLauncher } from './executor-fixture.js';
 import { createSourceRegistry } from '../../packages/integrations/sources/registry.js';
 import { createBlobStore } from '../../packages/storage/src/blob-store.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
@@ -170,17 +171,13 @@ async function scene(options: { root: string; now: () => Date }, route: PilotTra
     writeFileSync(join(binaries, 'codex'), `#!${process.execPath}
 process.stdout.write(${JSON.stringify(eventLines)});
 `, { mode: 0o755 });
-    const previousPath = process.env.PATH;
-    process.env.PATH = binaries;
-    try {
-      return await runAttempt({
-        backend: 'codex', subject: { kind: 'work', work_id: workId, generation: GENERATION,
-          next_action: grant.next_action, resume_phase: null, judgment_basis: { hash: grant.basis_hash, evidence_watermark: 0 } },
-        home: job, config_hash: 'rehearsal-config', cwd: job, session_id: null, bundle_present: true, controller: 'run',
-        terminal: null, resume: null, ledger_dir: buildWorkspace(receiptsRoot, context), paid: null,
-        deliveryPlan: { source_revision: sourceRevision, source_sha256: sourceHash, sourceBytes },
-      }, grant, { db, principal: owner, now: options.now });
-    } finally { process.env.PATH = previousPath; }
+    return runAttempt({
+      backend: 'codex', subject: { kind: 'work', work_id: workId, generation: GENERATION,
+        next_action: grant.next_action, resume_phase: null, judgment_basis: { hash: grant.basis_hash, evidence_watermark: 0 } },
+      home: job, config_hash: 'rehearsal-config', cwd: job, session_id: null, bundle_present: true, controller: 'run',
+      resume: null, ledger_dir: buildWorkspace(receiptsRoot, context), paid: null,
+      deliveryPlan: { source_revision: sourceRevision, source_sha256: sourceHash, sourceBytes },
+    }, grant, { db, principal: owner, now: options.now, launch: fixtureLauncher(binaries) });
   }
   return {
     db,
