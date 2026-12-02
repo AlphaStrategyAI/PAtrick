@@ -335,6 +335,14 @@ Service 监督入口启动时，通过登记端点发送随机值，并要求接
 
 可信宿主预先准备 Caddy 的专用账号、目录、回环配置和对应证书。登记端核对已批准的 Caddy 二进制和 Caddyfile 字节，并检查该账号可读证书与私钥。返回的清单可纳入独立签名的启停和卸载操作。测试在临时目录核对逐份写入、重复调用、发布中断和冲突拦截。2026-12-03，以当前用户解析生成的 Caddy plist 并按其参数启动已签候选的 Caddy，在临时回环环境观察到登记源返回 `200`、错误 Host 返回 `421`。系统域启动、本人通行密钥与整机重启仍待实机读回。[落盘回归](../../tests/admission/T23-launchd-install.test.ts)
 
+宿主可从已验签的 `runtime/cli.mjs` 完成选代与启动的交接。
+
+1. 读回已批准的发行发布操作，再调用 `prepareFirstInstallGeneration` 取得首代次的文件身份。将返回的 `InstalledGeneration` 登记到 `GenerationEnrollment.generations`，并登记 Service 和 Hub 写者围栏。
+2. 用 `firstInstallSelectionOrder` 为首代次和独立的选择操作号取得选择记录。以代次选择密钥签署记录的规范 JSON 字节，并用同一字节的 SHA-256 生成 `firstInstallRoleApproval`。由原首装批准签名端单独签署角色登记。
+3. 以 `activateDarwinFirstInstall` 提交两份签批、持久选代记录签名端、启动日志签名端和宿主就绪探针。启动日志目录由 root 私有持有，使用与代次 `history` 分离的物理目录。激活先核对预备代次和两份签批，在写者围栏内确认选择，再登记六份作业并执行签名启动。
+
+重试使用同一组操作号。已确认的选择和已完成的启动从磁盘读回。已有启动认领时，须凭相同的持久观察补记回执。选代尚无持久确认或缺少启动观察时，保留现场和不确定状态，由可信宿主核验。统一入口的 `verify` 与 `stage` 负责验签及暂存。系统域的账户、TLS、就绪探针、激活和本人首登由登记宿主执行并取证。[激活顺序回归](../../tests/admission/T23-first-install-activation.test.ts)
+
 ### 已登记实例的启停
 
 已安装的 `patrick` 维护入口通过 `roleLifecycleOperations` 支持已登记 Mac 的 `start` 和 `stop`。root 控制器使用 `roleLifecyclePlanSha256` 绑定命令、安装身份、当前签名选择和 `launchd` 作业文件的物理身份与摘要，再通过 `createDarwinRoleLifecycleEnrollment` 登记操作。启动按依赖顺序加载系统域作业，并在租约外调用宿主登记的只读探针，核对 Service、Hub、Worker 对同一代次和进程的就绪状态。写入启动观察前再次核对签名选择和进程。

@@ -67,7 +67,8 @@ const entries = Object.freeze({
   cli: 'deploy/runtime/cli.ts',
   worker: 'deploy/runtime/worker.ts',
 });
-const hostSources = ['deploy/host/launchd.ts', 'deploy/host/registry.ts', 'deploy/host/restore.ts', 'deploy/host/role-lifecycle.ts', 'deploy/host/uninstall.ts'];
+const hostSources = ['deploy/host/first-install-activation.ts', 'deploy/host/launchd.ts', 'deploy/host/registry.ts',
+  'deploy/host/restore.ts', 'deploy/host/role-lifecycle.ts', 'deploy/host/uninstall.ts'];
 const maintenanceReadbackSource = 'deploy/runtime/maintenance-readback.ts';
 const nativeExecutorSource = 'deploy/runtime/native-executor.ts';
 const upgradeResearchSource = 'deploy/runtime/upgrade-research.ts';

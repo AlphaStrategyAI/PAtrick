@@ -1030,29 +1030,6 @@ function describeUpgrade(installationId: string, current: Entry, targetSchema: n
  * The controller signs an exact order only after its command claim and applicable
  * migration, snapshot, role stop and witness checks. This storage API does no admission.
  */
-function installationRecord(e: GenerationEnrollment) {
-  const key = createPublicKey(e.publicKey);
-  requireValue(key.asymmetricKeyType === 'ed25519' && e.root !== sep && resolve(e.root) === e.root);
-  token(e.installationId);
-  token(e.hostId);
-  const identity = projectIdentity(e.identity);
-  requireValue(canonicalize(identity) === canonicalize(e.identity) && e.target.os === 'darwin' && ['arm64', 'x64'].includes(e.target.arch));
-  return digest({ format, installationId: e.installationId, hostId: e.hostId, identity,
-    target: e.target, root: e.root, rootNode: e.rootNode, stores: e.stores,
-    ...(e.ownerLockNode === undefined ? {} : { ownerLockNode: e.ownerLockNode }),
-    publicKeySha256: sha256(key.export({ format: 'der', type: 'spki' })) });
-}
-
-export function installedGenerationOrder(registration: GenerationEnrollment, operationId: string, previous: string | null,
-  generationId: string): GenerationOrder {
-  token(operationId);
-  if (previous !== null) hash(previous);
-  const generation = registration.generations.find(candidate => candidate.id === generationId);
-  requireValue(generation);
-  return { format, installationSha256: installationRecord(registration), operationId, previous, generation: structuredClone(generation),
-    ...(registration.hubRole ? { hubRoleSha256: generationHubRoleDigest(registration) } : {}),
-    ...(registration.serviceRole ? { serviceRoleSha256: serviceRoleDigest(registration.serviceRole) } : {}) };
-}
 function generationStorage(registration: GenerationEnrollment, suppliedOwner?: ExclusiveRuntimeStaging, signer?: GenerationRecordSigner,
   validateRegistration?: () => void) {
   const binding = bindRegistration(() => registration);
@@ -1939,9 +1916,14 @@ export function runInstalledUpgradeRelease(registration: UpgradeReleaseEnrollmen
     .prepareUpgradeRelease(targetSchema, stagingNode, cut, action, backup, databases, selection);
 }
 
-export function createGenerationStore(registration: GenerationEnrollment, owner: ExclusiveRuntimeStaging | undefined, signer: GenerationRecordSigner) {
+export function firstInstallSelectionOrder(registration: GenerationEnrollment, operationId: string, generationId: string) {
+  return generationStorage(registration).store.order(operationId, null, generationId);
+}
+
+export function createGenerationStore(registration: GenerationEnrollment, owner: ExclusiveRuntimeStaging | undefined,
+  signer: GenerationRecordSigner, validateRegistration?: () => void) {
   requireValue(signer && (typeof signer === 'object' || typeof signer === 'function'));
-  return generationStorage(registration, owner, signer).store;
+  return generationStorage(registration, owner, signer, validateRegistration).store;
 }
 
 /** Public-only restart surface. The controller provisions read-only filesystem access for this process. */

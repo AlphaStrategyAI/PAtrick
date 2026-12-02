@@ -1,89 +1,110 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, expect, test, vi } from 'vitest';
-import type { ExclusiveRuntimeStaging } from '../../deploy/lib/emitted-release.mjs';
-import { canonicalize } from '../../deploy/lib/release.mjs';
-import { createDarwinFirstInstallActivation } from '../../deploy/host/first-install-activation.js';
-import type { GenerationEnrollment, InstalledGeneration } from '../../deploy/runtime/lifecycle-generation.js';
-import { installedGenerationOrder } from '../../deploy/runtime/lifecycle-generation.js';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { canonicalize, sha256 } from '../../deploy/lib/release.mjs';
+import { activateDarwinFirstInstall, type FirstInstallActivationRegistration } from '../../deploy/runtime/cli.js';
+import type { GenerationOrder, InstalledGeneration } from '../../deploy/runtime/lifecycle-generation.js';
 
-const temporary: string[] = [];
-afterEach(() => { for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true }); });
+const steps = vi.hoisted(() => ({
+  admit: vi.fn(), store: vi.fn(), prepare: vi.fn(), register: vi.fn(), enrollStart: vi.fn(), start: vi.fn(),
+}));
+vi.mock('../../deploy/runtime/install-preview.js', async load => ({
+  ...await load<typeof import('../../deploy/runtime/install-preview.js')>(),
+  admitFirstInstallRoleRegistration: steps.admit,
+  prepareFirstInstallGeneration: steps.prepare,
+  registerFirstInstallRoleJobs: steps.register,
+}));
+vi.mock('../../deploy/runtime/lifecycle-generation.js', async load => ({
+  ...await load<typeof import('../../deploy/runtime/lifecycle-generation.js')>(),
+  createGenerationStore: steps.store,
+}));
+vi.mock('../../deploy/host/role-lifecycle.js', async load => ({
+  ...await load<typeof import('../../deploy/host/role-lifecycle.js')>(),
+  createDarwinRoleLifecycleEnrollment: steps.enrollStart,
+  runRoleLifecycle: steps.start,
+}));
+let historyPath: string;
+beforeEach(() => {
+  vi.resetAllMocks();
+  historyPath = mkdtempSync(join(realpathSync.native(tmpdir()), 'patrick-first-start-'));
+});
+afterEach(() => rmSync(historyPath, { recursive: true, force: true }));
 
-function node(path: string) {
-  const info = lstatSync(path, { bigint: true });
-  return { device: String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs) };
+function fixture() {
+  const keys = generateKeyPairSync('ed25519');
+  const signRecord = vi.fn(async (bytes: Uint8Array) => sign(null, bytes, keys.privateKey).toString('base64'));
+  const generation = { id: 'first', packageSha256: 'a'.repeat(64), schema: 1 } as InstalledGeneration;
+  const order: GenerationOrder = {
+    format: 'patrick-installed-selection-v1', installationSha256: 'b'.repeat(64),
+    operationId: 'selection-1', previous: null, generation,
+  };
+  const orderBytes = Buffer.from(canonicalize(order));
+  const signature = sign(null, orderBytes, keys.privateKey).toString('base64');
+  const selectionSha256 = sha256(orderBytes);
+  const chosen = { current: { order, sha256: selectionSha256 }, pending: null };
+  const identity = { accountId: 'owner', scopeId: 'scope', deviceId: 'mac', configRevision: 'first', domains: ['personal'] };
+  const roles = {
+    install: { installationId: 'installation', releaseId: 'release', firstGenerationId: generation.id, identity },
+    generation: { root: '/installation', publicKey: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString() },
+    operation: { generation: { id: generation.id } }, operationId: 'install-1', selectionSha256,
+  } as FirstInstallActivationRegistration['roles'];
+  const readReady = vi.fn(async () => true);
+  const startSigner = { sign: signRecord };
+  const history = lstatSync(historyPath);
+  const registration: FirstInstallActivationRegistration = {
+    roles, selection: { authorization: { order, signature }, signer: { signRecord } },
+    start: { operationId: 'start-1', root: { path: historyPath, device: history.dev, inode: history.ino },
+      authority: { keyId: 'start', async verify() { return true; } }, signer: startSigner, readReady },
+  };
+  const observation = vi.fn().mockResolvedValue({ current: null, pending: null });
+  const select = vi.fn().mockResolvedValue(chosen);
+  steps.store.mockReturnValue({ order: () => order, observe: observation, select });
+  steps.prepare.mockResolvedValue(generation);
+  const jobs = { launchDaemons: { path: '/Library/LaunchDaemons', device: 1, inode: 3 },
+    jobs: [{ label: 'com.patrick.service', device: 1, inode: 4, sha256: 'c'.repeat(64) }] };
+  steps.register.mockResolvedValue(jobs);
+  steps.enrollStart.mockImplementation(enrollment => enrollment);
+  const startup = { status: 'completed', receipt: { evidenceId: 'start' } };
+  steps.start.mockResolvedValue(startup);
+  return { registration, chosen, observation, select, jobs, startup, readReady, envelope: canonicalize({ order, signature }) };
 }
 
-test('first install starts roles only after the signed generation selection is confirmed', async () => {
-  const fixture = mkdtempSync(join(realpathSync.native(tmpdir()), 'patrick-first-install-activation-'));
-  temporary.push(fixture);
-  const root = join(fixture, 'installation');
-  mkdirSync(root, { mode: 0o700 });
-  const stores = Object.fromEntries(['releases', 'packages', 'data', 'history'].map(name => {
-    const path = join(root, name);
-    mkdirSync(path, { mode: 0o700 });
-    return [name, node(path)];
-  })) as GenerationEnrollment['stores'];
-  const digest = 'a'.repeat(64);
-  const data = join(root, 'data', 'first');
-  mkdirSync(join(root, 'releases', digest), { mode: 0o700 });
-  for (const name of ['credentials', 'projections', 'blobs']) mkdirSync(join(data, name), { recursive: true, mode: 0o700 });
-  for (const name of ['service.sqlite', 'answers.sqlite', 'hub.sqlite']) new DatabaseSync(join(data, name)).close();
-  const generation: InstalledGeneration = {
-    id: 'first', schema: 1, packageSha256: digest, releaseRoot: node(join(root, 'releases', digest)), dataRoot: node(data),
-    roles: Object.fromEntries(['service.sqlite', 'answers.sqlite', 'hub.sqlite', 'credentials', 'projections', 'blobs']
-      .map(name => [name, node(join(data, name))])) as InstalledGeneration['roles'],
-  };
-  const keys = generateKeyPairSync('ed25519');
-  const lock = join(fixture, 'owner.lock');
-  const owner: ExclusiveRuntimeStaging = { async withExclusiveReadRoot(use) {
-    const { closeSync, openSync, unlinkSync } = await import('node:fs');
-    const descriptor = openSync(lock, 'wx', 0o600);
-    try { return await use(root); } finally { closeSync(descriptor); unlinkSync(lock); }
-  } };
-  const enrollment: GenerationEnrollment = {
-    root, rootNode: node(root), stores, installationId: 'install', hostId: 'mac',
-    identity: { accountId: 'owner', scopeId: 'scope', deviceId: 'device', configRevision: '1', domains: ['personal'] },
-    target: { os: 'darwin', arch: 'arm64' }, publicKey: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-    releases: [{ expected: { profile: 'deployment-complete', target: { os: 'darwin', arch: 'arm64' }, packageSha256: digest, schema: { min: 1, max: 1 } },
-      policy: {} } as GenerationEnrollment['releases'][number]], generations: [generation],
-  };
-  const signer = { async signRecord(bytes: Uint8Array) { return sign(null, bytes, keys.privateKey).toString('base64'); } };
-  const order = installedGenerationOrder(enrollment, 'select-first', null, generation.id);
-  const envelope = canonicalize({ order, signature: await signer.signRecord(Buffer.from(canonicalize(order))) });
-  const select = vi.fn(async () => {
-    rolesSelected = true;
-    return { current: { order, sha256: 'b'.repeat(64) }, pending: null, historical: null };
-  });
-  const selectionStore = { select };
-  let rolesSelected = false;
-  const started: unknown[] = [];
-  const registration = {
-    enrollment, owner, signer, selectionStore, operationId: 'select-first', generationId: generation.id,
-    observe: async () => ({ current: rolesSelected ? { order, sha256: 'b'.repeat(64) } : null, pending: null, historical: null }),
-    async startRoles(selection: { generationId: string; selectionSha256: string }) {
-      started.push(selection);
-      return { pids: { 'com.patrick.service': 41 } };
-    },
-  };
-  const activation = createDarwinFirstInstallActivation(registration);
-  const selected = await activation.activate();
+test('prepares and confirms the exact signed first selection before registering and starting jobs', async () => {
+  const { registration, select, jobs, startup, readReady, envelope } = fixture();
+  await expect(activateDarwinFirstInstall(registration)).resolves.toMatchObject({ generationId: 'first', startup });
   expect(select).toHaveBeenCalledWith(envelope);
-  expect(selected).toEqual({ status: 'selected', generationId: 'first', selectionSha256: 'b'.repeat(64), roles: { pids: { 'com.patrick.service': 41 } } });
-  expect(started).toEqual([{ generationId: 'first', selectionSha256: selected.selectionSha256 }]);
-  await expect(activation.activate()).resolves.toEqual(selected);
-  expect(select).toHaveBeenCalledTimes(1);
-  expect(started).toHaveLength(1);
+  expect(steps.prepare.mock.invocationCallOrder[0]).toBeLessThan(select.mock.invocationCallOrder[0]!);
+  expect(select.mock.invocationCallOrder[0]).toBeLessThan(steps.register.mock.invocationCallOrder[0]!);
+  expect(steps.enrollStart).toHaveBeenCalledWith(expect.objectContaining({
+    ...jobs, operationId: registration.start.operationId, selectionSha256: registration.roles.selectionSha256,
+    journal: expect.objectContaining({ plan: expect.objectContaining({ command: 'start', expectedGeneration: 'first' }) }),
+  }), registration.roles.generation, undefined, readReady);
+  expect(steps.start).toHaveBeenCalledWith(expect.anything(), registration.roles.install.identity, 'start', 'start-1', 'execute',
+    expect.any(Function));
+});
 
-  select.mockReset();
-  select.mockRejectedValueOnce(new Error('GENERATION_SELECTION_UNCERTAIN'));
-  const blockedStart = vi.fn(async () => { throw new Error('roles must remain stopped'); });
-  await expect(createDarwinFirstInstallActivation({ ...registration, startRoles: blockedStart,
-    observe: async () => ({ current: null, pending: null, historical: null }) }).activate())
-    .rejects.toThrow('GENERATION_SELECTION_UNCERTAIN');
-  expect(blockedStart).not.toHaveBeenCalled();
+test('a fresh controller resumes the same selected generation through the persisted start operation', async () => {
+  const { registration, observation, chosen, select } = fixture();
+  observation.mockResolvedValue(chosen);
+  steps.start.mockResolvedValueOnce({ status: 'running_or_uncertain' });
+  await expect(activateDarwinFirstInstall(registration)).resolves.toMatchObject({ startup: { status: 'running_or_uncertain' } });
+  await expect(activateDarwinFirstInstall(registration)).resolves.toMatchObject({ startup: { status: 'completed' } });
+  expect(steps.prepare).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(steps.start.mock.calls[0]?.[0]).toEqual(steps.start.mock.calls[1]?.[0]);
+});
+
+test.each(['signature', 'pending', 'prepared', 'selection', 'start journal'] as const)('does not register jobs when %s cannot be verified', async failure => {
+  const { registration, chosen, observation, select } = fixture();
+  if (failure === 'signature') registration.selection.authorization.signature = Buffer.alloc(64).toString('base64');
+  if (failure === 'pending') observation.mockResolvedValue({ ...chosen, pending: chosen.current });
+  if (failure === 'prepared') steps.prepare.mockResolvedValue({ ...chosen.current.order.generation, schema: 2 });
+  if (failure === 'selection') select.mockRejectedValue(new Error('GENERATION_SELECTION_UNCERTAIN'));
+  if (failure === 'start journal') chmodSync(historyPath, 0o755);
+  await expect(activateDarwinFirstInstall(registration)).rejects.toThrow();
+  if (failure !== 'selection') expect(select).not.toHaveBeenCalled();
+  expect(steps.register).not.toHaveBeenCalled();
+  expect(steps.start).not.toHaveBeenCalled();
 });

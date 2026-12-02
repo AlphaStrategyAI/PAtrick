@@ -588,9 +588,8 @@ async function verifyFirstInstallCaddy(install: InstallPreviewEnrollment, binary
   return () => { executable.validate(); config.validate(); certificate.validate(); key.validate(); verifyStateDirectories(); };
 }
 
-export async function registerFirstInstallRoleJobs(registration: FirstInstallRoleRegistration) {
-  const binding = bindRegistration(() => registration);
-  const { install, operationId, operation, generation, selectionSha256, launchDaemons, registry, caddy } = binding.value;
+export function admitFirstInstallRoleRegistration(registration: FirstInstallRoleRegistration) {
+  const { install, operation, generation, selectionSha256, launchDaemons, registry, caddy } = registration;
   const { deployment, firstGenerationId } = install;
   if (process.platform !== 'darwin' || process.getuid?.() !== 0 || process.geteuid?.() !== 0 ||
       launchDaemons.path !== systemLaunchDaemons || registry.registryRoot !== hostRegistryRoot ||
@@ -608,14 +607,27 @@ export async function registerFirstInstallRoleJobs(registration: FirstInstallRol
     canonicalize(generation.hubOwner) === canonicalize(install.hubOwner) &&
     canonicalize(generation.ownerLockNode) === canonicalize(install.ownerLockNode) &&
     canonicalize(generation.rootNode) === canonicalize(install.rootNode) &&
+    canonicalize(generation.stores) === canonicalize(install.stores) &&
     canonicalize(generation.volume ?? null) === canonicalize(install.volume ?? null) &&
     canonicalize(generation.target) === canonicalize(install.expected.target));
 
   const plan = planHostRegistry(registry);
   requireFact(verifyInstallSignature(installVerificationKey(operation.approvalPublicKey),
-    firstInstallRoleApproval(binding.value, plan), binding.value.approval));
+    firstInstallRoleApproval(registration, plan), registration.approval));
+  return plan;
+}
+
+export async function registerFirstInstallRoleJobs(registration: FirstInstallRoleRegistration, validateRegistration?: () => void) {
+  const binding = bindRegistration(() => registration);
+  const { install, operationId, operation, generation, selectionSha256, launchDaemons, registry, caddy } = binding.value;
+  function validate() {
+    validateRegistration?.();
+    binding.validate();
+  }
+  validate();
+  const plan = admitFirstInstallRoleRegistration(binding.value);
   const publication = await runInstallOperation(() => install, install.releaseId, operationId, 'use-published-release', operation,
-    binding.validate, async admitted => renderInstallDeployment(admitted));
+    validate, async admitted => renderInstallDeployment(admitted));
   requireFact('plists' in publication);
   const { plists } = publication;
   requireFact(plists.hubSupervisor && plists.serviceSupervisor && !plists.workerSupervisor);
@@ -628,12 +640,12 @@ export async function registerFirstInstallRoleJobs(registration: FirstInstallRol
     'com.patrick.caddy': renderCaddyLaunchdPlist(caddy.path, publication.caddyProcess),
   };
   return withConfirmedGeneration(generation, undefined, async (current, release, guard) => {
-    const confirm = () => { binding.validate(); guard(); };
+    const confirm = () => { validate(); guard(); };
     confirm();
     requireFact(current.sha256 === selectionSha256 && current.order.previous === null &&
       current.order.serviceRoleSha256 === serviceRoleDigest(generation.serviceRole) &&
       current.order.hubRoleSha256 === generationHubRoleDigest(generation) &&
-      current.order.generation.id === firstGenerationId && release.packageSha256 === install.expected.packageSha256);
+      current.order.generation.id === install.firstGenerationId && release.packageSha256 === install.expected.packageSha256);
     for (const role of hostRegistryRoles) {
       const identity = registry.roles[role];
       requireFact(identity.uid === roleAccountId(install, role, '-u') && identity.gid === roleAccountId(install, role, '-g'));
