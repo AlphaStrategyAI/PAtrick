@@ -402,6 +402,13 @@ describe('T23 installed runtime build and bootstrap', () => {
     expect(inventory.files.every((file) =>
       !file.path.startsWith('/') && !file.path.includes('..') && file.bytes >= 0 &&
       /^[a-f0-9]{64}$/.test(file.sha256) && /^(100644|100755)$/.test(file.mode))).toBe(true);
+    const complete = join(temporary, 'complete-entry-graph');
+    const completeSelection = ['--source-root', root, '--source-commit', sourceCommit, '--profile', 'deployment-complete'];
+    const completeSnapshot = runNode([buildScript, 'snapshot', ...completeSelection]);
+    expect(completeSnapshot.status, output(completeSnapshot)).toBe(0);
+    const completeBuild = runNode([buildScript, 'build', ...completeSelection, '--output-root', complete,
+      '--source-snapshot', JSON.parse(String(completeSnapshot.stdout)).snapshotSha256]);
+    expect(completeBuild.status, output(completeBuild)).toBe(0);
 
     const verified = runNode([buildScript, 'verify', '--artifact-root', relocated]);
     expect(verified.status, output(verified)).toBe(0);

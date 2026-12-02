@@ -102,7 +102,7 @@ function materialGraph(files, rows) {
     const body = files.get(path).toString('utf8').replace(/^import \{[\w\s,$]*\} from "([^"\n]+)";$/gm, (_text, specifier) => {
       imports.push(specifier);
       return '';
-    });
+    }).replace(/\b(?:Buffer|Uint8Array|Array)\.from\(/g, 'constructorCall(');
     check(!/\b(?:import|require|from)\b/.test(body.replaceAll('import.meta.url', '')), 'unsupported runtime entry graph');
     const locals = imports.filter(name => !/^node:(?:crypto|fs|fs\/promises|http|path|stream|stream\/promises|url)$/.test(name));
     equal(locals, ['./' + chunks[0].path.slice('runtime/'.length)], 'runtime entry graph mismatch');
