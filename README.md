@@ -109,7 +109,19 @@ Use Obsidian when you want to edit originals, supplements, or standards drafts. 
 
 ## Install and run
 
-To run the source demo with sample data, use Node.js 26.13.0 and npm 11 or later. Run these commands at the root of a local checkout.
+### Signed Mac installation
+
+The first-release target runs natively on one registered Mac. It removes Lima and all other VM paths from installation, startup, on-demand execution, and fallback. One signed installer automatically selects `arm64` or `x64` and supplies a pinned Node runtime, the matching native SQLite module, the Web workbench, and Autoloop. It configures `launchd`, a local HTTPS origin shared by the Web app and API, and owner passkey enrollment. Signed `local_only` RecoverySets stay on that Mac for isolated same-host recovery. [Runtime build](docs/operations/runtime-build-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
+
+The target workbench opens with zero execution CLIs and shows status and configuration sources. When you first need a model, choose one CLI. Reuse a compatible installation or install just the selected backend, then connect its dedicated execution account and authorize a verified capability. Codex CLI is first in line for acceptance and uses PAtrick's bundled knowledge MCP. Connect Feishu, an editor or Vault, corporate VPN, and GitHub PR delivery as needed for each feature. Private source reads and PR writes use separate grants.
+
+Work within a valid grant and verified capability proceeds automatically. If a step needs broader access, a new external write, or additional spending, the authenticated workbench shows the scope, target, version, diff, and cost. You can allow the action once or grant a scoped, time-limited project delegation. Host acceptance must verify enforced file and network limits for the executor and its subprocesses before enabling the capability. Refusing or deferring blocks that step and the work that depends on it. Settings shows any missing host evidence. [Settings and authorization](docs/operations/维护手册.md#按功能接入与授权)
+
+Signed `arm64` and `x64` candidates have passed signature verification. The records also cover partial system-domain installation and startup, and an upgrade preflight on a registered Mac. The source candidate remains `installable: false`. Full host acceptance is pending. The first live check starts on a clean Mac and reaches the workbench with zero CLIs, authorizes only Codex and one sample to draft a proposal, denies an out-of-scope action, and resumes after reboot. [Release evidence](docs/operations/release-report.md) · [First live acceptance](docs/operations/维护手册.md#首项真实验收)
+
+### Run the source demo
+
+The development demo uses sample data and requires Node.js 26.13.0 and npm 11 or later. Run these commands at the root of a local checkout.
 
 ```sh
 npm ci
@@ -125,14 +137,6 @@ npm run lint
 npm run typecheck
 npm run test:unit
 ```
-
-The first-release target runs natively on one registered Mac. It removes Lima and all other VM paths from installation, startup, on-demand execution, and fallback. One signed installer automatically selects `arm64` or `x64` and supplies a pinned Node runtime, the matching native SQLite module, the Web workbench, and Autoloop. It configures `launchd`, a local HTTPS origin shared by the Web app and API, and owner passkey enrollment. Signed `local_only` RecoverySets stay on that Mac for isolated same-host recovery. [Runtime build](docs/operations/runtime-build-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
-
-The target workbench opens with zero execution CLIs and shows status and configuration sources. When you first need a model, choose one CLI. Reuse a compatible installation or install just the selected backend, then connect its dedicated execution account and authorize a verified capability. Codex CLI is first in line for acceptance and uses PAtrick's bundled knowledge MCP. Connect Feishu, an editor or Vault, corporate VPN, and GitHub PR delivery as needed for each feature. Private source reads and PR writes use separate grants.
-
-Work within a valid grant and verified capability proceeds automatically. If a step needs broader access, a new external write, or additional spending, the authenticated workbench shows the scope, target, version, diff, and cost. You can allow the action once or grant a scoped, time-limited project delegation. The Mac enforces file and network limits for the executor and its subprocesses. Refusing or deferring blocks that step and the work that depends on it. Settings shows any missing host evidence. [Settings and authorization](docs/operations/维护手册.md#按功能接入与授权)
-
-Signed `arm64` and `x64` candidates have passed signature verification. The records also cover partial system-domain installation and startup, and an upgrade preflight on a registered Mac. The source candidate remains `installable: false`. Full host acceptance is pending. The first live check starts on a clean Mac and reaches the workbench with zero CLIs, authorizes only Codex and one sample to draft a proposal, denies an out-of-scope action, and resumes after reboot. [Release evidence](docs/operations/release-report.md) · [First live acceptance](docs/operations/维护手册.md#首项真实验收)
 
 ## Repository map
 

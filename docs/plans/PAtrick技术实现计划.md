@@ -732,7 +732,7 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 
 §10 的复选框记录各步骤的实施和验收状态。剩余步骤在取得对应的真实验收证据后勾选。本地测试结果和实机证据分别记录。
 
-`doctor`、设置和受监督 Service 的付费咨询派工共用签名逐操作回执的核验规则。默认检查直接报告未验证的能力，无需启动 CLI。真实启动端口、工作派工与续办仍由 T09 接通并验收。发布采集和最终发布已要求 `executor-production-admission` 对应独立审核的原生执行回执，须从登记 Mac 的实际启动入口取证。零 CLI 工作台单独验收。[设置检查](../../packages/executor/src/readiness.ts) · [咨询调度](../operations/咨询调度.md) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
+`doctor`、设置和受监督 Service 的付费咨询共用签名逐操作回执的核验规则。默认检查直接报告未验证的能力，无需启动 CLI。付费咨询启动端口已用夹具验证。T09 仍须接通宿主实际启动器，在登记 Mac 上验证咨询、工作派工和续办的执行身份、环境、文件和网络限制。发布采集和最终发布已要求 `executor-production-admission` 对应独立审核的原生执行回执，须从实际启动入口取证。零 CLI 工作台单独验收。[设置检查](../../packages/executor/src/readiness.ts) · [咨询调度](../operations/咨询调度.md) · [原生回执合同](../operations/release-report.md#登记原生执行回执)
 
 | 未完成步骤 | 缺少的前提 | 证据清单中的状态 |
 |---|---|---|
