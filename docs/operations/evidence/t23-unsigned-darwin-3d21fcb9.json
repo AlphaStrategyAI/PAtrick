@@ -1,0 +1,49 @@
+{
+  "observedOn": "2026-12-02",
+  "status": "verified-unsigned-signing-material",
+  "sourceCommit": "3d21fcb9160c23a50432aafa779827d461567edd",
+  "run": 46835443668,
+  "runUrl": "https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46835443668",
+  "runtime": {
+    "node": "v26.13.0",
+    "nodeModules": "147",
+    "sqlite": "3.53.2",
+    "caddy": "2.11.9"
+  },
+  "architectures": {
+    "arm64": {
+      "job": 143302607668,
+      "payloadFiles": 489,
+      "archiveSha256": "821926e313bba11a5c54e7407c17b8f12b436e38e4ea81c8b022a5f54e345c8e",
+      "inventorySha256": "617f3a5d818f73271b7e2f3c6c73e044117a96273ba0d62e1c50b43d848dfc47",
+      "manifestSha256": "da423009f2333521d8f8796a30a3000932ea655e2d98f0075123704fa91b0adb",
+      "executionReportSha256": "df43edc1df58dca8f1a976e0b8287e0bc25b1aa5120b8842802b7e8067d47984",
+      "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+      "sqliteSha256": "cd436871f37c9db23609f1c52d1ac134d4b0243834139b97e7d7f5d10097ab0d",
+      "nodeArchiveSha256": "6f5b3187d9df9fc007e881167905bc7d69ad26450ddc377c83d63256a2495b6e",
+      "caddyArchiveSha256": "d075afc620376679a77b453399bf7ada264cab3280b2833e4ed1372abc0c1c13"
+    },
+    "x64": {
+      "job": 143302607946,
+      "payloadFiles": 489,
+      "archiveSha256": "e004afafa43a7b6a4efc0bdb649922175e387fdf7834fca1f10084007ddf53a3",
+      "inventorySha256": "e72b8a663e9913dc82ae7397192e9f6d77e77e9b53621034ba66cb3540020345",
+      "manifestSha256": "394879a34e77c966f6ead19c707101f3e33b654e5ff89390a8358f6e37e8447c",
+      "executionReportSha256": "c066710c06395a152f2f90c51b9e3a8d28ae2997a055f802ef50e37184553135",
+      "controllerSha256": "6ce55dc5f9ab4abefe186f18b8069c6ce8675157f9b466eca104d8fa6f9a4aa4",
+      "sqliteSha256": "52ee7e68839aef1cb09a5acb1bd3d05e28b7259e8f0c18d9a760500efbf09211",
+      "nodeArchiveSha256": "8bd636bc981a92e1ab930c02340eece2076eb1aaf94d14e421cdeeddc1292298",
+      "caddyArchiveSha256": "22af256a2cc45606f6bfa8786cd89130529331319665926f4e972234a658fb30"
+    }
+  },
+  "preSigningScenariosVerifiedPerArchitecture": [
+    "relocated-node-import",
+    "service-cli-drain",
+    "sqlite-migrate-reopen",
+    "worker-role-readback"
+  ],
+  "installerAdmissionTestsPassedPerArchitecture": 11,
+  "runtimeSigning": "pending",
+  "installerSigning": "pending",
+  "registeredHostActivation": "pending"
+}
