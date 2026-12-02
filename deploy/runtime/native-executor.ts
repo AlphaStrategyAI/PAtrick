@@ -8,6 +8,8 @@ import {
 } from '../../packages/executor/src/native-admission.js';
 import { probeExecutorReadiness, type ExecutorReadinessProbe } from '../../packages/executor/src/readiness.js';
 
+type ConsultationSend = Parameters<ConsultationBackend['send']>[0];
+
 export type NativeExecutorRegistration = Readonly<{
   desktopUid: number;
   requests: readonly NativeExecutorAdmissionRequest[];
@@ -17,8 +19,12 @@ export type NativeExecutorRegistration = Readonly<{
   }>>;
   consultation?: Readonly<{
     request: NativeExecutorAdmissionRequest;
-    launch(input: Parameters<ConsultationBackend['send']>[0], runtime: NativeExecutorReadback):
-      ReturnType<ConsultationBackend['send']>;
+    prepare(input: Pick<ConsultationSend, 'requestId' | 'resultVersion' | 'signal'>,
+      expected: NativeExecutorReadback): Promise<Readonly<{
+        runtime: NativeExecutorReadback;
+        start(input: Omit<ConsultationSend, 'assertDispatchAllowed'>): ReturnType<ConsultationBackend['send']>;
+        close(): void;
+      }>>;
   }>;
 }>;
 
@@ -121,14 +127,21 @@ export function bindNativeExecutor(options: {
         const { readback } = await observe(request, input.signal);
         if (!readback) throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
         const { receipt, current } = readback;
-        const assertDispatchAllowed = () => {
+        const { assertDispatchAllowed, ...dispatch } = input;
+        owner.validate();
+        assertDispatchAllowed();
+        const prepared = await port.prepare({
+          requestId: dispatch.requestId, resultVersion: dispatch.resultVersion, signal: dispatch.signal,
+        }, structuredClone(current));
+        try {
           input.signal.throwIfAborted();
           owner.validate();
-          input.assertDispatchAllowed();
-          if (verify(request, receipt, current).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
-        };
-        assertDispatchAllowed();
-        return port.launch({ ...input, assertDispatchAllowed }, structuredClone(current));
+          assertDispatchAllowed();
+          if (verify(request, receipt, prepared.runtime).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+          return await prepared.start(dispatch);
+        } finally {
+          prepared.close();
+        }
       },
     };
   }

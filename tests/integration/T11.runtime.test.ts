@@ -12,7 +12,7 @@ import { createConsultationApi } from '../../packages/domain/src/consultations.j
 import { createDelegationApi } from '../../packages/domain/src/delegation.js';
 import { fixedConsultationQuoteHash, type ConsultationBackend, type FixedConsultationQuoteTerms } from '../../packages/executor/src/consultation.js';
 import {
-  nativeExecutorCapabilityBytes, type NativeExecutorAdmissionRequest, type NativeExecutorCapability,
+  nativeExecutorCapabilityBytes, type NativeExecutorAdmissionRequest, type NativeExecutorCapability, type NativeExecutorReadback,
 } from '../../packages/executor/src/native-admission.js';
 import { createCredentialStore } from '../../packages/host/src/credentials.js';
 import { CONSULTATION_RULE, HUB_SOURCE, type HubClient, type HubWireEvent } from '../../packages/integrations/autoloop/client.js';
@@ -65,7 +65,8 @@ function backend(send: (signal: AbortSignal) => Promise<{ exitCode: number; prov
   };
 }
 
-function nativeLane(configured: ConsultationBackend, now: () => Date, launch: ConsultationBackend['send']) {
+function nativeLane(configured: ConsultationBackend, now: () => Date,
+  prepare = async (runtime: NativeExecutorReadback) => runtime) {
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   const selection = {
     os: 'darwin', arch: 'arm64', hostId: 'registered-mac', installationId: 'install', generationId: 'generation',
@@ -86,7 +87,7 @@ function nativeLane(configured: ConsultationBackend, now: () => Date, launch: Co
   };
   const key = generateKeyPairSync('ed25519');
   const receipt = { capability, signature: sign(null, nativeExecutorCapabilityBytes(capability), key.privateKey).toString('base64') };
-  const state = { available: false, checks: 0, legacyLaunches: 0 };
+  const state = { available: false, checks: 0, legacyLaunches: 0, closedPreparations: 0 };
   const legacy: ConsultationBackend = {
     ...configured,
     async send(input) {
@@ -95,7 +96,19 @@ function nativeLane(configured: ConsultationBackend, now: () => Date, launch: Co
     },
   };
   const registration = {
-    desktopUid: 501, requests: [request], consultation: { request, launch },
+    desktopUid: 501, requests: [request],
+    consultation: {
+      request,
+      async prepare(_input: unknown, expected: NativeExecutorReadback) {
+        return {
+          runtime: await prepare(expected),
+          start(input: Omit<Parameters<ConsultationBackend['send']>[0], 'assertDispatchAllowed'>) {
+            return configured.send({ ...input, assertDispatchAllowed() {} });
+          },
+          close() { state.closedPreparations += 1; },
+        };
+      },
+    },
     async read() {
       state.checks += 1;
       return { current: capability.runtime, receipt: state.available ? receipt : undefined };
@@ -296,10 +309,7 @@ test('keeps a consultation queued and the budget untouched until native launch i
     sends += 1;
     return { exitCode: 0, provedUsage: true };
   });
-  const { state, paid } = nativeLane(provider, fx.now, (input) => {
-    input.assertDispatchAllowed();
-    return provider.send(input);
-  });
+  const { state, paid } = nativeLane(provider, fx.now);
   try {
     const requestId = await createThroughHttp(fx.start(hub, paid), fx);
     await expect.poll(() => hub.posted.length).toBe(1);
@@ -313,12 +323,13 @@ test('keeps a consultation queued and the budget untouched until native launch i
     expect(paidLedger(fx, requestId)).toMatchObject({ status: 'settled', spent_micros: 137 });
     expect(sends).toBe(1);
     expect(state.legacyLaunches).toBe(0);
+    expect(state.closedPreparations).toBe(1);
   } finally {
     fx.close();
   }
 });
 
-test('refuses to start the native model after the consultation was cancelled during launch preparation', async () => {
+test.each(['cancelled consultation', 'changed executor configuration'])('refuses to launch after %s during preparation', async (reason) => {
   const fx = fixture();
   const hub = hubBoundary();
   let entered!: () => void;
@@ -330,23 +341,27 @@ test('refuses to start the native model after the consultation was cancelled dur
     sends += 1;
     return { exitCode: 0, provedUsage: true };
   });
-  const { state, paid } = nativeLane(provider, fx.now, async (input) => {
+  const { state, paid } = nativeLane(provider, fx.now, async (runtime) => {
     entered();
     await unblocked;
-    input.assertDispatchAllowed();
-    return provider.send(input);
+    return reason === 'changed executor configuration'
+      ? { ...runtime, configSha256: createHash('sha256').update('different config').digest('hex') }
+      : runtime;
   });
   try {
     state.available = true;
     const requestId = await createThroughHttp(fx.start(hub, paid), fx);
     await preparing;
     expect(paidLedger(fx, requestId)).toMatchObject({ dispatched_at: NOW, spent_micros: 0 });
-    expect(await createConsultationApi(fx.db, { now: fx.now }).cancelConsultation(owner, requestId, 0)).toBe(true);
+    if (reason === 'cancelled consultation') {
+      expect(await createConsultationApi(fx.db, { now: fx.now }).cancelConsultation(owner, requestId, 0)).toBe(true);
+    }
     release();
     await expect.poll(() => hub.settled.size).toBe(1);
     expect(paidLedger(fx, requestId)).toMatchObject({ status: 'uncertain', spent_micros: 0 });
     expect(sends).toBe(0);
     expect(state.legacyLaunches).toBe(0);
+    expect(state.closedPreparations).toBe(1);
   } finally {
     release();
     fx.close();
