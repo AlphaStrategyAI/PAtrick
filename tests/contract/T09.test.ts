@@ -18,6 +18,7 @@ import { sameProcessToolCall } from '../../packages/executor/src/backends/capabi
 import { codexInvocation } from '../../packages/executor/src/backends/codex.js';
 import { HARNESS_TOOLS, LOCKED_DSH_VERSION, dshInvocation, installDshProfile, writeDshOverlay } from '../../packages/executor/src/backends/dsh.js';
 import { grokInvocation, grokProbeInvocation, parseGrokTerminal } from '../../packages/executor/src/backends/grok.js';
+import { runClosed } from '../../packages/executor/src/command.js';
 import { bundleFingerprint, evidenceSha256 } from '../../packages/executor/src/hash.js';
 import { nativeExecutorCapabilityBytes, type NativeExecutorAdmissionRequest,
   type NativeExecutorCapability } from '../../packages/executor/src/native-admission.js';
@@ -85,6 +86,21 @@ test('a final message without process exit is not success', async () => {
     expect(receipt.exit_code).toBeNull();
   });
 });
+
+test.skipIf(process.platform === 'win32')('a command timeout stops a tool holding the output pipes after the CLI exits', async () => {
+  const launcher = `
+    const { spawn } = require('node:child_process');
+    spawn(process.execPath, ['-e', process.argv[1]], { stdio: 'inherit' }).unref();
+  `;
+  const tool = `
+    console.log('tool ready');
+    setTimeout(() => console.log('tool survived timeout'), 3500);
+  `;
+  const result = await runClosed(process.execPath, ['-e', launcher, tool], { timeoutMs: 2000 });
+  expect(result).toEqual({
+    closed: true, drained: true, exitCode: null, stdout: 'tool ready\n', stderr: '', error: 'timeout 2000ms',
+  });
+}, 8000);
 
 test('a missing bundle is not success and does not send', async () => {
   await withDir(async (dir) => {

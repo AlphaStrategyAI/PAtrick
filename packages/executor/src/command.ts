@@ -34,14 +34,24 @@ export function runClosed(
       resolve(result);
     };
     options.beforeSpawn?.();
+    const ownProcessGroup = process.platform !== 'win32';
     const child = spawn(command, [...args], {
       cwd: options.cwd,
       env: options.env,
+      detached: ownProcessGroup,
       stdio: [options.pipeStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      if (!ownProcessGroup || child.pid === undefined) {
+        child.kill('SIGKILL');
+        return;
+      }
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill('SIGKILL');
+      }
     }, timeoutMs);
     const stdoutStream = child.stdout;
     const stderrStream = child.stderr;
