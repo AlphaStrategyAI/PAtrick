@@ -1,0 +1,45 @@
+{
+  "format": "patrick-t23-signed-darwin-v1",
+  "observedAt": "2026-12-02T14:09:21.572Z",
+  "sourceCommit": "e2fd3be755bc68d447e55222ed3b6024bcc606d4",
+  "hostedRunId": "46892629047",
+  "signer": {
+    "keyId": "patrick-darwin-release-2026-12",
+    "publicKeySpkiSha256": "d2c92413a9cf864c542e93ab9c0b8c59146ad6d7f02721566a1f4014e306d6d7"
+  },
+  "pairedVerification": "verified-signed-darwin-assets",
+  "verificationRejected": [
+    "wrong-signer",
+    "swapped-architectures"
+  ],
+  "architectures": {
+    "arm64": {
+      "packageSha256": "96e9463085942d073a9cd61bc9a25019dfd775edc532da3fc77ddee05630e6f0",
+      "manifestSha256": "23869b573f62be92ee71c006341b9fba2ef7d3174c315583b404e892e6b565d0",
+      "materialSha256": "4dcdcdf639e3a9517b456fb62eb97889d56fd53693b78d636ce6008e21f3fece",
+      "inventorySha256": "6a4e3e2a668c1490ef9bf5f6f3262ee511b7eb76e290dc3b71dc23d73f9bf18b",
+      "nativeSha256": "cd436871f37c9db23609f1c52d1ac134d4b0243834139b97e7d7f5d10097ab0d",
+      "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    },
+    "x64": {
+      "packageSha256": "00016ec986b6f16b142ab3414126624a1aabb1db868be7494649eb3e0b9ce28f",
+      "manifestSha256": "da258b6f861fb24b57c8f41a9bbf5a2d1e6070eafe7a06aeb5c558de26c34c1a",
+      "materialSha256": "903b063fde7c6d4b0ca842f1528e7d1a3981cd6f30ab881e4a225821e88d8338",
+      "inventorySha256": "b3fe6e019820ee152748a4fec4169a5061e915fe2379072fb96a646cbf59a0b0",
+      "nativeSha256": "52ee7e68839aef1cb09a5acb1bd3d05e28b7259e8f0c18d9a760500efbf09211",
+      "controllerSha256": "6ce55dc5f9ab4abefe186f18b8069c6ce8675157f9b466eca104d8fa6f9a4aa4",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    }
+  },
+  "targetMacFixtures": {
+    "isolatedRecoveryTestsPassed": null,
+    "isolatedSystemInstallTestsPassed": null,
+    "registeredServiceUidVaultTestsPassed": null
+  },
+  "installedHostAcceptance": "pending",
+  "providerPilotAcceptance": "pending",
+  "promotion": "pending"
+}

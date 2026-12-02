@@ -4,6 +4,12 @@
 
 `source-candidate` 的 `installable` 仍为 `false`。T23 已有双架构签名部署候选、系统域安装和启动的部分实测，以及登记 Mac 的升级预检。2026-12-01 宿主预检读回原代次，写者围栏预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。干净 Mac 的统一签名入口、零 CLI 首登、原生 Codex 和重启续用仍待验收。下文候选记录按各自包摘要、身份和实际检查范围使用。[双架构签名及宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
 
+## 2026-12-02 双架构正式签名
+
+提交 `e2fd3be7` 的 `arm64` 与 `x64` 托管构建均通过。独立下载后各复核归档摘要、读回回执、清单摘要、原生控制器架构和随包 Node/SQLite 版本，再用本机专用发布密钥签出两份正式包。两份包按同一份独立登记的验收文件联合验签通过，错签名方与互换架构均被拒绝。签名包摘要固定为 `arm64` `96e94630…` 与 `x64` `00016ec9…`，后续 T25 与 T26 必须引用这两个摘要。[双架构正式签名回执](evidence/t23-signed-darwin-e2fd3be7.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46892629047)
+
+同日在登记 Mac 上以管理员只读方式取得两份脱敏启动日志。Service 的失败阶段定位到 `validateSupervisedServiceAccount` 的安装根节点核验：登记的 `rootNode` 仍记录重启前的设备号，而当前卷设备号已变化，因此按节点身份比较拒绝启动。Hub 的失败发生在 `runSupervisedHubRole` 打开 `/dev/fd/3` 时返回 `EACCES`：登记的 `role-client.mjs` 仍是用旧版先重开描述符的实现。两项都落在旧安装包 `de58e40d` 的代码路径上，宿主登记需按新签名的后继包更新，而不是修改运行时判断。
+
 ## 2026-12-02 原生候选签前复核
 
 提交 `3d21fcb9` 的 `arm64` 与 `x64` 托管构建均通过。独立下载后，各复核 489 个归档文件、四项签前执行回执、SQLite 模块和原生控制器架构，以及 Node 与 Caddy 的官方归档和固定摘要。两种架构的安装器准入各通过 11 项。两份待签清单与各自作业记录的摘要一致。[签前复核回执](evidence/t23-unsigned-darwin-3d21fcb9.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46835443668)
