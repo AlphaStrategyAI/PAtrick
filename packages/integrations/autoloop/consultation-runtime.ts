@@ -189,11 +189,12 @@ function createConsultationWorkerRuntime(
       const attemptId = `attempt:${requestId}`;
       const grant = await delegation.authorizeConsultation(requestId, attemptId);
       const budget = createBudgetApi(db, principal, { now });
+      const hasCurrentScope = () => !signal.aborted && admittedConsultation(db, requestId, now().toISOString()) !== null;
       let produced = '';
       const outcome = await runPaidConsultation({
         backend, grant, scope, text, signal,
         assertDispatchAllowed() {
-          signal.throwIfAborted();
+          if (!hasCurrentScope()) throw new Error('EXECUTOR_ADMISSION_DENIED');
           assertRunAdmission({ db, principal, now }, grant);
         },
         // The answer is recorded as it is produced, so the owner can read it while
@@ -208,8 +209,7 @@ function createConsultationWorkerRuntime(
         },
         billing: {
           reserveCall: budget.reserveCall,
-          claimPaidDispatch: (...args) => budget.claimPaidDispatch(...args,
-            () => !signal.aborted && admittedConsultation(db, requestId, now().toISOString()) !== null),
+          claimPaidDispatch: (...args) => budget.claimPaidDispatch(...args, hasCurrentScope),
           settleCall: budget.settleCall,
         },
         settleResult: (reservationId, usage, result) => budget.settleCall(reservationId, usage,

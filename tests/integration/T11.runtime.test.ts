@@ -329,7 +329,7 @@ test('keeps a consultation queued and the budget untouched until native launch i
   }
 });
 
-test.each(['cancelled consultation', 'changed executor configuration'])('refuses to launch after %s during preparation', async (reason) => {
+test.each(['cancelled consultation', 'changed executor configuration', 'revoked MCP scope'])('refuses to launch after %s during preparation', async (reason) => {
   const fx = fixture();
   const hub = hubBoundary();
   let entered!: () => void;
@@ -350,16 +350,25 @@ test.each(['cancelled consultation', 'changed executor configuration'])('refuses
   });
   try {
     state.available = true;
-    const requestId = await createThroughHttp(fx.start(hub, paid), fx);
+    const app = fx.start(hub, paid);
+    const requestId = reason === 'revoked MCP scope'
+      ? (await fx.enqueueThroughMcp()).request_id
+      : await createThroughHttp(app, fx);
     await preparing;
     expect(paidLedger(fx, requestId)).toMatchObject({ dispatched_at: NOW, spent_micros: 0 });
     if (reason === 'cancelled consultation') {
       expect(await createConsultationApi(fx.db, { now: fx.now }).cancelConsultation(owner, requestId, 0)).toBe(true);
     }
+    if (reason === 'revoked MCP scope') {
+      const revoked = fx.db.prepare(`UPDATE caller_scopes SET revoked_at = ?
+        WHERE account_id = ? AND caller_id = ? AND data_domain = ? AND permission = 'mcp:consult' AND revoked_at IS NULL`)
+        .run(NOW, owner.account_id, owner.caller_id, DOMAIN);
+      expect(revoked.changes).toBe(1);
+    }
     release();
     await expect.poll(() => hub.settled.size).toBe(1);
-    expect(paidLedger(fx, requestId)).toMatchObject({ status: 'uncertain', spent_micros: 0 });
     expect(sends).toBe(0);
+    expect(paidLedger(fx, requestId)).toMatchObject({ status: 'uncertain', spent_micros: 0 });
     expect(state.legacyLaunches).toBe(0);
     expect(state.closedPreparations).toBe(1);
   } finally {
