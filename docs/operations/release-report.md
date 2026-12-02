@@ -4,9 +4,15 @@
 
 `source-candidate` 的 `installable` 仍为 `false`。T23 已有双架构签名部署候选、系统域安装和启动的部分实测，以及登记 Mac 的升级预检。2026-12-01 宿主预检读回原代次，写者围栏预检返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。干净 Mac 的统一签名入口、零 CLI 首登、原生 Codex 和重启续用仍待验收。下文候选记录按各自包摘要、身份和实际检查范围使用。[双架构签名及宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
 
-## 2026-12-02 双架构正式签名
+## 2026-12-02 宿主维护候选签名
 
-提交 `e2fd3be7` 的 `arm64` 与 `x64` 托管构建均通过。独立下载后各复核归档摘要、读回回执、清单摘要、原生控制器架构和随包 Node/SQLite 版本，再用本机专用发布密钥签出两份正式包。两份包按同一份独立登记的验收文件联合验签通过，错签名方与互换架构均被拒绝。签名包摘要固定为 `arm64` `96e94630…` 与 `x64` `00016ec9…`，后续 T25 与 T26 必须引用这两个摘要。[双架构正式签名回执](evidence/t23-signed-darwin-e2fd3be7.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46892629047)
+提交 `dc264205` 包含旧宿主登记的维护 CLI 补装。`arm64` 与 `x64` 托管作业均通过。下载后以本地源码快照和两份构建日志交叉核对提交与待签清单，复核每套 489 个载荷文件、四项签前执行回执及锁定的 Node 和 Caddy 归档。用同一专用发布密钥签出两份运行时和统一安装归档，并从签名目录复读三份资产联合验签。[签名回执](evidence/t23-signed-darwin-dc264205.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46908243269)
+
+统一入口从归档重新解包后，在 `PATH=/usr/bin:/bin` 环境选择 `arm64`，读回随包 Node `v26.13.0`、SQLite `3.53.2`、Caddy `v2.11.9`、首装 CLI 和 Autoloop 材料。入口拒绝篡改的签名和放入 `arm64` 槽位的 `x64` 载荷。同一签名包的隔离 HTTPS 回环实测中，健康页和工作台返回 `200`，匿名会话返回 `401`，错 Host 返回 `421`，未受信证书连接被拒。可信分发、宿主登记更新、系统域启动和本人首登待验收。[本机读回](evidence/t23-signed-darwin-dc264205.json)
+
+## 2026-12-02 前序双架构候选
+
+提交 `e2fd3be7` 的 `arm64` 与 `x64` 托管构建均通过。独立下载后各复核归档摘要、读回回执、清单摘要、原生控制器架构和随包 Node/SQLite 版本，再用本机专用发布密钥签出两份正式包。两份包按同一份独立登记的验收文件联合验签通过，错签名方与互换架构均被拒绝。该批签名包摘要为 `arm64` `96e94630…` 与 `x64` `00016ec9…`。[双架构正式签名回执](evidence/t23-signed-darwin-e2fd3be7.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46892629047)
 
 同日用该专用发布密钥签出通用 `patrick-install`。入口内置同一公钥，绑定两份已签载荷、各自控制器、随包 Node/Caddy、清单和 SBOM。归档解包后复验入口签名，并拒绝改动签名与放入 `arm64` 槽位的 `x64` 载荷。`arm64` 运行时探针加载 Node `v26.13.0`、SQLite `3.53.2`、Caddy `v2.11.9`、首装 CLI 和 Autoloop 闭包。用同一包的 Caddy、Service、Web 和临时本机证书完成隔离 HTTPS 验证，健康页和工作台返回 `200`，匿名会话返回 `401`，错 Host 返回 `421`，不信任证书的客户端连接被拒。可信分发、系统登记和本人首登待验收。[通用入口读回](evidence/t23-signed-universal-installer-e2fd3be7.json)
 

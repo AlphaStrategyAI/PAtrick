@@ -1,0 +1,70 @@
+{
+  "format": "patrick-t23-signed-darwin-v1",
+  "observedAt": "2026-12-02T15:27:45.418Z",
+  "sourceCommit": "dc2642057ada35e13b0de821e28fecda35299d9c",
+  "sourceSnapshotSha256": "a66f764766cea7adde3b773c59d13558567996561eb354c837fcfea832d99414",
+  "hostedRunId": "46908243269",
+  "signer": {
+    "publicKeySpkiSha256": "d2c92413a9cf864c542e93ab9c0b8c59146ad6d7f02721566a1f4014e306d6d7"
+  },
+  "pairedVerification": "verified-signed-darwin-assets",
+  "architectures": {
+    "arm64": {
+      "packageSha256": "59de5d5a920ebae54ed645a7512176aa4b295b3200a6e65869f04917e600e6fd",
+      "manifestSha256": "58732f0e7302717181cf90465e2b7294fedd3f7958fba0d75d5e86ef93077794",
+      "materialSha256": "2276d6f13713a2b345a8556b8770f3963e16cf7330a38e87226cdfd95675fc8e",
+      "inventorySha256": "b1ffa549d9e9aaa79b67382b3a2eb69c77f4e601a02efedc36c2510b582d14fe",
+      "nativeSha256": "cd436871f37c9db23609f1c52d1ac134d4b0243834139b97e7d7f5d10097ab0d",
+      "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    },
+    "x64": {
+      "packageSha256": "a76ee19afd0f2c47dd0cea14d31c9e5d9fb71771c0e480e3772c981666b7eada",
+      "manifestSha256": "41bbf34d9fe2746e33554ef2abfad888430e898d2b7f4d1b78692997e9380247",
+      "materialSha256": "86c6dd419effbe0c309bd2a7bd6861b358a4690914da315e83b1a236d10f2623",
+      "inventorySha256": "216b6610171eab4f2c7a965fc5c4d010b126ba8ddd88e8f347e15e01b51bcc2f",
+      "nativeSha256": "52ee7e68839aef1cb09a5acb1bd3d05e28b7259e8f0c18d9a760500efbf09211",
+      "controllerSha256": "6ce55dc5f9ab4abefe186f18b8069c6ce8675157f9b466eca104d8fa6f9a4aa4",
+      "verifiedPayloadFiles": 489,
+      "passedPresigningScenarios": 4
+    }
+  },
+  "installer": {
+    "archiveSha256": "1d802c69a5f2c4d071788bd673d44f768eadfdcdbcf3e7afb51b17eacd200dfe",
+    "archiveBytes": 156799051,
+    "manifestSha256": "05fd919bf53b4b5ebf508cce820be1828b76546d5f544756882d70cbaed61007",
+    "entrySha256": "86dfe11188a488d72ac34800defe4675714501aa27ea975d6615ab19608ca28b",
+    "entrySlices": ["arm64", "x86_64"],
+    "distribution": "local-archive-pending-trusted-channel",
+    "readback": {
+      "architecture": "arm64",
+      "packageSha256": "59de5d5a920ebae54ed645a7512176aa4b295b3200a6e65869f04917e600e6fd",
+      "path": "/usr/bin:/bin",
+      "node": "v26.13.0",
+      "modules": "147",
+      "sqlite": "3.53.2",
+      "caddy": "v2.11.9",
+      "controllerUsageExit": 64,
+      "firstInstallCli": "loaded",
+      "autoloop": "closure-verified"
+    },
+    "verificationRejected": {
+      "alteredSignature": "INSTALLER_SIGNATURE",
+      "wrongArchitectureSlot": "INSTALLER_SIZE"
+    }
+  },
+  "httpsReadback": {
+    "environment": "isolated-candidate-loopback",
+    "packageSha256": "59de5d5a920ebae54ed645a7512176aa4b295b3200a6e65869f04917e600e6fd",
+    "exitCode": 0,
+    "health": 200,
+    "web": 200,
+    "anonymousSession": 401,
+    "wrongHost": 421,
+    "untrustedCertificate": "rejected"
+  },
+  "installedHostAcceptance": "pending",
+  "providerPilotAcceptance": "pending",
+  "promotion": "pending"
+}
