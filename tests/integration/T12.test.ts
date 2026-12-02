@@ -16,6 +16,7 @@ import { createDelegationApi, type RunGrant } from '../../packages/domain/src/de
 import { createStandardsApi } from '../../packages/domain/src/standards.js';
 import { createBlobStore } from '../../packages/storage/src/blob-store.js';
 import { createSourceRegistry } from '../../packages/integrations/sources/registry.js';
+import { dispatchSourceWork } from '../../packages/integrations/sources/work-dispatch.js';
 import { openDatabase, type MigrationEntry } from '../../packages/storage/src/database.js';
 import { createEffectRepository } from '../../packages/domain/src/effects.js';
 import { createGitHubClient, createPrPublisher } from '../../packages/integrations/publisher/github.js';
@@ -255,7 +256,8 @@ ${body.message}
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RESOURCE, approval?: 'target' | 'effect') {
+async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RESOURCE, approval?: 'target' | 'effect',
+  sourceIdentity: 'legacy-event' | 'dispatched' = 'legacy-event') {
   const dir = mkdtempSync(join(tmpdir(), 'patrick-t12-'));
   const location = join(dir, 'state.sqlite');
   let db = openDatabase(location);
@@ -274,7 +276,8 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
   });
   async function collect() { await registry.collectSource(source.sourceId, source.configRevision); }
   await collect();
-  let { event_id: workId } = db.prepare("SELECT event_id FROM outbox WHERE destination = 'source-work'").get() as { event_id: string };
+  let { event_id: sourceEventId } = db.prepare("SELECT event_id FROM outbox WHERE destination = 'source-work'").get() as { event_id: string };
+  let workId = sourceEventId;
   const delegation = () => createDelegationApi(db, principal, options);
   const standards = () => createStandardsApi(db, principal, options);
   const seeded = await standards().seedProductDataset();
@@ -295,7 +298,17 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
       phase, next_action: phase === 'delivery' ? 'publish_pr' : 'judge', budget_micros: 5000 });
     if (phase === 'delivery') await delegation().setWorkGate(workId, GENERATION, { evidence_ready: true });
   }
-  await openWork();
+  if (sourceIdentity === 'dispatched') {
+    const result = await dispatchSourceWork(db, {
+      postEvent: async () => ({ event: 1, duplicate: false, routed: ['来源变化'] }),
+    }, { now: NOW_FN });
+    expect(result.deferred).toEqual([]);
+    expect(result.dispatched).toHaveLength(1);
+    workId = result.dispatched[0]!.work_id;
+    expect(workId).not.toBe(sourceEventId);
+  } else {
+    await openWork();
+  }
   async function grant(prepareExisting = true) {
     const granted = await delegation().authorizeAction({
       work_id: workId, generation: GENERATION, attempt_id: phase, phase,
@@ -320,7 +333,7 @@ async function scene(phase: 'delivery' | 'judgment' = 'delivery', resource = RES
     if (grant.subject_kind !== 'work') throw new Error('expected work grant');
     const context = { workId, generation: GENERATION, attemptId: grant.attempt_id };
     const job = buildWorkspace(artifactsRoot, context);
-    const sourceRevision = workId.slice('work:'.length);
+    const sourceRevision = sourceEventId.slice('work:'.length);
     const { content_hash: sourceHash } = db.prepare('SELECT content_hash FROM source_revisions WHERE revision_id = ?')
       .get(sourceRevision) as { content_hash: string };
     const sourceBytes = source === undefined ? await blobs.readBlob(sourceHash) : Buffer.from(source);
@@ -397,7 +410,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify({ result: contents, stop_re
       }
       const next = sourceWorkIds().filter((id) => !before.has(id));
       expect(next).toHaveLength(1);
-      workId = next[0]!;
+      sourceEventId = next[0]!;
+      workId = sourceEventId;
       await openWork(mandate);
     },
     addCoveredMandate: () => delegation().openMandate({ ...scope, mandate_id: 'covered', type_id: 'type',
@@ -759,8 +773,11 @@ test('T08 rejects consultation and unapproved repo grants even if a work ID is p
 
 });
 
-test('T10 waits for verified evidence, then dispatches with its real continuation grant', async () => {
-  const fx = await scene('judgment');
+test.each([
+  { label: 'delivers the admitted revision', sourceChanged: false },
+  { label: 'blocks a superseded revision before start', sourceChanged: true },
+])('a dispatched source work $label under its continuation grant', async ({ sourceChanged }) => {
+  const fx = await scene('judgment', RESOURCE, undefined, 'dispatched');
   const judgeGrant = await fx.grant();
   if (judgeGrant.subject_kind !== 'work') throw new Error('judgment grant absent');
   const db = fx.db();
@@ -785,10 +802,26 @@ test('T10 waits for verified evidence, then dispatches with its real continuatio
   closeAttempt(db, workId);
   const delivery = claimContinuation(db, principal, DOMAIN, { ...key, phase: 'evidence_ready' }, 'delivery', NOW_FN());
   if (delivery.status !== 'claimed') throw new Error('T10 delivery grant absent');
+  if (sourceChanged) {
+    await fx.changeSource();
+    const { receipt, starts } = await fx.runLocalPlan(delivery.grant);
+    expect(receipt.classification).toBe('technical_failure');
+    expect(existsSync(starts)).toBe(false);
+    expect(() => fx.freeze(delivery.grant)).toThrow(/BUILD_PROOF_REQUIRED/);
+    expect(fx.github.writes()).toEqual([]);
+    return;
+  }
   await fx.prepare(delivery.grant);
   const { intentId } = fx.freeze(delivery.grant);
   expect((await fx.publisher().publishPr(intentId)).status).toBe('verified');
   expect(fx.deliveredCount()).toBe(1);
+  const source = db.prepare('SELECT cause_event_id,source_revision FROM work_refs WHERE work_id=?').get(workId) as {
+    cause_event_id: string; source_revision: string;
+  };
+  expect(db.prepare('SELECT source_revision_id FROM work_pr_builds WHERE work_id=?').get(workId))
+    .toEqual({ source_revision_id: source.source_revision });
+  expect(db.prepare('SELECT root_id,source_revision_id FROM work_pr_cases WHERE case_id=?').get(fx.caseId))
+    .toEqual({ root_id: source.cause_event_id, source_revision_id: source.source_revision });
 });
 
 test('outcome observations attach only to the verified original case; later edits preserve proof', async () => {

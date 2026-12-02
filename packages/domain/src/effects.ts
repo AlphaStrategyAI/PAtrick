@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { canonicalPayload, type workScopeReviewSchema, type workScopeViewSchema } from '@patrick/contracts';
 import { assertRecoveryWriteAllowed, appendDomainEvent, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
 import { dispatchAllowed, projectEffectScope, workCapabilityAllows, type AdmissionPrincipal, type ExecutionGrant, type RunGrant } from './delegation.js';
+import { readCurrentDeliveryBasis, type DeliveryBasis } from './delivery-basis.js';
 import { createStandardsApi, type CaseOutcome } from './standards.js';
 export type { CaseOutcome } from './standards.js';
 import { deliveryEvidenceCurrent } from './work-continuation.js';
@@ -50,8 +51,6 @@ export type ApprovedPatch = { path: string; before: string | null; after: string
 export type BuildVerifier = (target: ApprovedPrTarget, context: BuildContext, candidate: BuildCandidate) => Promise<{ artifact: BuiltArtifact; patch: ApprovedPatch }>;
 type BuildRow = { build_id: string; grant_id: string; attempt_id: string; source_revision_id: string; source_config_revision: number;
   source_hash: string; basis_hash: string; repo_id: string; base_ref: string; artifact: string; patch: string };
-type BuildBasis = { root_id: string; source_id: string; source_target: string; revision_id: string; content_hash: string;
-  config_revision: number; basis_hash: string; evidence_watermark: number; attempt_id: string; created_at: string };
 type DeliveryGrant = { attempt_id: string; mandate_id: string; permission_revision: number; scope_hash: string;
   work_revision: number; covered: number; expires_at: string; mandate_expires_at: string };
 type EffectStatus = 'pending' | 'blocked' | 'uncertain' | 'conflict' | 'verified';
@@ -184,21 +183,8 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       && (grant.covered || projectEffectScope(db, principal, domain, grant.mandate_id, action, resource))) return grant;
   }
 
-  function currentBuildBasis(workId: string, generation: number): BuildBasis | undefined {
-    return db.prepare(`SELECT w.root_id,s.source_id,s.normalized_target AS source_target,sr.revision_id,sr.content_hash,
-      s.config_revision,b.basis_hash,b.evidence_watermark,w.current_attempt_id AS attempt_id,w.created_at
-      FROM work_generations w JOIN judgment_bases b ON b.work_id = w.work_id AND b.generation = w.generation
-      JOIN domain_events e ON e.event_id = w.root_id AND e.account_id = w.account_id AND e.data_domain = w.data_domain
-      JOIN outbox o ON o.event_id = e.event_id AND o.destination = 'source-work'
-      JOIN source_revisions sr ON e.event_id = 'work:' || sr.revision_id AND sr.object_id = e.aggregate_id AND sr.observed_seq = e.aggregate_version
-      JOIN source_objects so ON so.source_id = sr.source_id AND so.object_id = sr.object_id AND so.observed_seq = sr.observed_seq
-      JOIN source_configs s ON s.source_id = sr.source_id
-      WHERE w.work_id = ? AND w.generation = ? AND w.account_id = ? AND w.data_domain = ?
-      AND b.account_id = w.account_id AND b.data_domain = w.data_domain
-      AND sr.account_id = w.account_id AND sr.data_domain = w.data_domain
-      AND s.account_id = w.account_id AND s.data_domain = w.data_domain AND s.enabled = 1
-      AND sr.tombstone = 0 AND so.tombstone = 0 AND json_extract(e.payload, '$.admitted') = 1`)
-      .get(workId, generation, principal.account_id, domain) as BuildBasis | undefined;
+  function currentBuildBasis(workId: string, generation: number): DeliveryBasis | undefined {
+    return readCurrentDeliveryBasis(db, { workId, generation, accountId: principal.account_id, domain });
   }
 
   function assertWorkRecovery(workId: string, generation: number): void {
@@ -275,8 +261,8 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       projectScope: project.scope, review: { ...review, preview_hash: previewHash } } };
   }
 
-  function originalCase(basis: BuildBasis, stamp: string) {
-    const caseId = 'work-case:' + hash(canonicalPayload([principal.account_id, domain, basis.root_id]));
+  function originalCase(basis: DeliveryBasis, stamp: string) {
+    const caseId = 'work-case:' + hash(canonicalPayload([principal.account_id, domain, basis.source_event_id]));
     const datasetId = 'work-feedback:' + hash(canonicalPayload([principal.account_id, domain]));
     const policy = db.prepare(`SELECT policy_id, policy_version FROM evaluation_policies WHERE data_domain = ?
       ORDER BY policy_id, policy_version DESC LIMIT 1`).get(domain) as { policy_id: string; policy_version: number } | undefined;
@@ -288,9 +274,9 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
     db.prepare(`INSERT INTO cases
       (dataset_id, case_id, data_domain, role, situation, visible_evidence, options_json, expected_choice, case_version, schema_version, created_at)
       VALUES (?, ?, ?, 'training', ?, ?, '[]', 'unobserved', 1, '1.0', ?) ON CONFLICT DO NOTHING`)
-      .run(datasetId, caseId, domain, basis.root_id, basis.revision_id, stamp);
+      .run(datasetId, caseId, domain, basis.source_event_id, basis.revision_id, stamp);
     db.prepare(`INSERT INTO work_pr_cases (root_id, dataset_id, case_id, source_revision_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-      .run(basis.root_id, datasetId, caseId, basis.revision_id);
+      .run(basis.source_event_id, datasetId, caseId, basis.revision_id);
     return { datasetId, caseId };
   }
 
@@ -329,13 +315,14 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
       assertArtifact(supplied);
       if (!verifyBuild || grant.subject_kind !== 'work' || !buildGrant(workId, generation, grant.grant_id, stamped())) throw new Error('DENIED');
       const basis = currentBuildBasis(workId, generation);
-      if (!basis || !basis.attempt_id || basis.attempt_id !== grant.attempt_id) throw new Error('SOURCE_NOT_CURRENT');
+      const attemptId = basis?.attempt_id;
+      if (!basis || !attemptId || attemptId !== grant.attempt_id) throw new Error('SOURCE_NOT_CURRENT');
       const { artifact, patch } = await verifyBuild({ ...target }, {
-        workId, generation, attemptId: basis.attempt_id, grantId: grant.grant_id, sourceRevision: basis.revision_id, sourceHash: basis.content_hash, basisHash: basis.basis_hash, evidenceWatermark: basis.evidence_watermark, createdAt: basis.created_at,
+        workId, generation, attemptId, grantId: grant.grant_id, sourceRevision: basis.revision_id, sourceHash: basis.content_hash, basisHash: basis.basis_hash, evidenceWatermark: basis.evidence_watermark, createdAt: basis.created_at,
       }, supplied);
       return transaction(() => {
         const stamp = stamped();
-        const candidate: BuildRow = { build_id: '', grant_id: grant.grant_id, attempt_id: basis.attempt_id,
+        const candidate: BuildRow = { build_id: '', grant_id: grant.grant_id, attempt_id: attemptId,
           source_revision_id: basis.revision_id, source_config_revision: basis.config_revision, source_hash: basis.content_hash,
           basis_hash: basis.basis_hash, repo_id: target.repoId, base_ref: target.baseRef,
           artifact: canonicalPayload(artifact), patch: canonicalPayload(patch) };
@@ -367,7 +354,7 @@ export function createEffectRepository(db: SqliteDatabase, principal: AdmissionP
         const basis = currentBuildBasis(workId, generation);
         if (!build || !basis || !buildCurrent(workId, generation, grantId, build)) throw new Error('BUILD_PROOF_REQUIRED');
         const original = db.prepare(`SELECT p.case_id, p.dataset_id FROM work_pr_cases p JOIN cases c USING (dataset_id, case_id)
-          WHERE p.root_id = ? AND p.source_revision_id = ? AND c.data_domain = ?`).get(basis.root_id, basis.revision_id, domain) as
+          WHERE p.root_id = ? AND p.source_revision_id = ? AND c.data_domain = ?`).get(basis.source_event_id, basis.revision_id, domain) as
           { case_id: string; dataset_id: string } | undefined;
         if (!original) throw new Error('WORK_CASE_REQUIRED');
         const { case_id: caseId, dataset_id: datasetId } = original;

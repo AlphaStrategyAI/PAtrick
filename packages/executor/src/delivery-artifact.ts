@@ -28,7 +28,8 @@ ${JSON.stringify({ content: data })}`;
 
 export function assertDeliveryBinding(input: DeliveryBinding): void {
   const { source_revision, source_sha256, work_id, generation, attempt_id, basis_hash, evidence_watermark } = input;
-  if (!/^rev_[A-Za-z0-9_-]+$/.test(source_revision) || work_id !== 'work:' + source_revision
+  if (!/^rev_[A-Za-z0-9_-]+$/.test(source_revision)
+    || (work_id !== 'work:' + source_revision && !/^W-[0-9A-F]{12}$/.test(work_id))
     || !/^[a-f0-9]{64}$/.test(source_sha256) || !/^[a-f0-9]{64}$/.test(basis_hash) || !/^[-A-Za-z0-9]+$/.test(attempt_id)
     || !Number.isSafeInteger(generation) || generation < 0 || !Number.isSafeInteger(evidence_watermark) || evidence_watermark < 0) {
     throw new Error('INVALID_DELIVERY_SOURCE');

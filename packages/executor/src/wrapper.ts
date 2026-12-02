@@ -4,6 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import type { Usage } from '../../domain/src/budget.js';
 import type { RunGrant } from '../../domain/src/delegation.js';
+import { readCurrentDeliveryBasis } from '../../domain/src/delivery-basis.js';
 import { codexInvocation, parseCodexTerminal } from './backends/codex.js';
 import { dshInvocation, parseDshTerminal } from './backends/dsh.js';
 import { grokInvocation, parseGrokTerminal } from './backends/grok.js';
@@ -94,17 +95,26 @@ export function resumeAllowed(snapshot: FrozenRun, grant: RunGrant, probe: Resum
 
 export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: AttemptRuntime): Promise<RunReceipt> {
   if (!runtime?.db || !runtime.principal || typeof runtime.now !== 'function') return unavailableReceipt(grant);
+  let execution: DeliveryExecution | undefined;
   function assertAllowed() {
     runtime.assertCurrent?.();
     const domain = assertRunAdmission(runtime, grant);
     if (runtime.dataDomain !== undefined && runtime.dataDomain !== domain) throw new Error('EXECUTOR_ADMISSION_DENIED');
+    const binding = execution?.binding;
+    if (binding && binding.work_id !== `work:${binding.source_revision}`) {
+      const basis = readCurrentDeliveryBasis(runtime.db, {
+        workId: binding.work_id, generation: binding.generation, accountId: runtime.principal.account_id, domain,
+      });
+      if (!basis || basis.revision_id !== binding.source_revision || basis.content_hash !== binding.source_sha256
+        || basis.attempt_id !== binding.attempt_id || basis.basis_hash !== binding.basis_hash
+        || basis.evidence_watermark !== binding.evidence_watermark) throw new Error('EXECUTOR_ADMISSION_DENIED');
+    }
   }
   const delivery = (snapshot.subject.kind === 'work' && snapshot.subject.next_action === 'publish_pr')
     || (grant.subject_kind === 'work' && grant.next_action === 'publish_pr');
   if ((!delivery || snapshot.controller !== 'run') && existsSync(ledgerPath(snapshot.ledger_dir, 'execution_claim', grant.attempt_id))) {
     return unavailableReceipt(grant); // Other routes cannot take over a claimed delivery attempt.
   }
-  let execution: DeliveryExecution | undefined;
   if (delivery && snapshot.controller === 'run') {
     try {
       execution = await prepareDelivery(snapshot, grant);

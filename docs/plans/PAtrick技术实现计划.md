@@ -1343,6 +1343,8 @@ RETURNING result_version;
 
 首项 Codex 样例的本地方案作为安装与执行器验收产物，可在工作台查看。约定交付 PR 的业务须在远端核验后才记录 `work.delivered`。请求创建 PR 时核对仓库、分支、base、待提交内容与现有委托，缺写许可则回到认证工作台。私有来源的读凭据、执行器身份和固定发布器的 GitHub 写凭据各自登记。
 
+来源派工使用稳定 `work_id`。执行器与发布器按当前 `work_refs` 核对代次、触发事件和获准修订。资料变化使旧修订停止派发，案例按本次触发事件登记。已有以来源事件为工作 ID 的记录仍可读回。[派工与交付回归](../../tests/integration/T12.test.ts)
+
 - [x] 红测用 GitHub 协议夹具在创建 PR 后丢响应，重启后先让列表为空，再返回迟到成功；补 base/source 变化及冲突读回。运行 `npm exec -- vitest run tests/integration/T12.test.ts`，预期重复写、将空读判为未执行或缺读回核验。
 
 ~~~ts
