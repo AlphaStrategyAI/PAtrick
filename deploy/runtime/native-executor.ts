@@ -1,21 +1,27 @@
 import { existsSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { bindRegistration } from '../lib/doctor.mjs';
 import { canonicalize } from '../lib/release.mjs';
-import { assertRunAdmission } from '../../packages/executor/src/admission.js';
-import type { ExecutionGrant } from '../../packages/domain/src/delegation.js';
+import { createBudgetApi } from '../../packages/domain/src/budget.js';
+import { assertRunAdmission, type ExecutorRuntime } from '../../packages/executor/src/admission.js';
 import { evidenceSha256 } from '../../packages/executor/src/hash.js';
 import { consultationBackendAdmitted, type ConsultationBackend } from '../../packages/executor/src/consultation.js';
-import { ledgerPath, persistRecord } from '../../packages/executor/src/ledger.js';
+import { ledgerPath, persistRecord, readExactFile } from '../../packages/executor/src/ledger.js';
 import {
   verifyNativeExecutorAdmission, type NativeExecutorAdmission, type NativeExecutorAdmissionRequest, type NativeExecutorReadback,
-  type NativeExecutorSelection, type NativeWorkDispatch, type NativeWorkRunner,
+  type NativeExecutorSelection, type NativeWorkDispatch,
 } from '../../packages/executor/src/native-admission.js';
 import { probeExecutorReadiness, type ExecutorReadinessProbe } from '../../packages/executor/src/readiness.js';
+import type { WorkSubject } from '../../packages/executor/src/types.js';
 import { runAttempt, type AttemptInvocation, type AttemptLauncher, type FrozenRun } from '../../packages/executor/src/wrapper.js';
+import type { NativeWorkClaimOptions, NativeWorkTarget } from '../../packages/integrations/autoloop/native-work-runtime.js';
 
 type ConsultationSend = Parameters<ConsultationBackend['send']>[0];
 type WorkPermit = Parameters<AttemptLauncher>[1]['permit'];
+type PaidWork = NonNullable<FrozenRun['paid']>;
+type ClaimBilling = { call: Pick<PaidWork['call'], 'routeId' | 'callId' | 'amountMicros'>; route: PaidWork['route'] };
+type NativeClaimSnapshot = Omit<FrozenRun, 'subject' | 'controller' | 'ledger_dir' | 'paid'> & { paid: ClaimBilling | null };
 
 export type NativeExecutorRegistration = Readonly<{
   desktopUid: number;
@@ -34,6 +40,10 @@ export type NativeExecutorRegistration = Readonly<{
       }>>;
   }>;
   work?: Readonly<{
+    readClaim?(target: Readonly<NativeWorkTarget>, signal: AbortSignal): Promise<Readonly<{
+      request: NativeExecutorAdmissionRequest;
+      snapshot: NativeClaimSnapshot;
+    }> | undefined>;
     prepare(input: Readonly<{
       workId: string;
       generation: number;
@@ -46,19 +56,6 @@ export type NativeExecutorRegistration = Readonly<{
       close(): void;
     }>>;
   }>;
-  /** Dedicated-account paths and the config hash frozen when this operation was admitted. */
-  workspace?: Readonly<{ home: string; cwd: string; configSha256: string }>;
-}>;
-
-type ClaimedNativeWork = Readonly<{
-  accountId: string;
-  dataDomain: string;
-  workId: string;
-  generation: number;
-  nextAction: string;
-  basisHash: string;
-  evidenceWatermark: number;
-  resumePhase: 'answer' | 'evidence_ready' | null;
 }>;
 
 type Decision = NativeExecutorAdmission | Readonly<{
@@ -74,7 +71,7 @@ export function nativeConsultationRouteSha256(backend: ConsultationBackend): str
   }));
 }
 
-export function nativeWorkRouteSha256({ backend, paid }: Pick<FrozenRun, 'backend' | 'paid'>,
+export function nativeWorkRouteSha256({ backend, paid }: Pick<FrozenRun, 'backend'> & { paid: ClaimBilling | null },
   scope: Readonly<{ accountId: string; dataDomain: string }>): string {
   return evidenceSha256(canonicalize({
     backend, scope, billing: paid ? { routeId: paid.call.routeId, route: paid.route } : 'subscription',
@@ -194,7 +191,7 @@ export function bindNativeExecutor(options: {
   }
 
   let workRunning = false;
-  const runWork: NativeWorkRunner = async (input, runtime) => {
+  const runWork = async (input: NativeWorkDispatch, runtime: ExecutorRuntime, assertClaimCurrent?: () => void) => {
     const port = configured?.work;
     const { signal } = input;
     const request = { ...input.request };
@@ -232,6 +229,7 @@ export function bindNativeExecutor(options: {
           signal.throwIfAborted();
           if (runtime.principal.account_id !== accountId) throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
           readCurrentSelection();
+          assertClaimCurrent?.();
         },
         async launch(invocation, control) {
           if (verify(request, receipt, current).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
@@ -278,48 +276,89 @@ export function bindNativeExecutor(options: {
     });
   };
 
-  function claimedRequest(target: ClaimedNativeWork): NativeExecutorAdmissionRequest | undefined {
-    return [...requests.values()].find((item) => item.dataDomain === target.dataDomain
-      && item.operation === target.nextAction && item.mode === 'start');
-  }
+  function bindWorkClaims(ledgerRoot: string): Pick<NativeWorkClaimOptions, 'inspect' | 'reconcile' | 'launch'> | undefined {
+    const port = configured?.work;
+    if (!port?.readClaim) return;
 
-  async function inspectClaim(target: ClaimedNativeWork, signal?: AbortSignal): Promise<'ready' | 'changed' | 'unavailable'> {
-    const workspace = configured?.workspace;
-    const request = claimedRequest(target);
-    if (!workspace || !configured?.work || !request || !isAbsolute(workspace.home) || !isAbsolute(workspace.cwd)
-      || workspace.home === workspace.cwd || workspace.configSha256.length !== 64) return 'unavailable';
-    const subscription = nativeWorkRouteSha256({ backend: request.backend, paid: null },
-      { accountId: target.accountId, dataDomain: request.dataDomain });
-    if (request.authRouteSha256 !== subscription) return 'unavailable';
-    const observed = await observe(request, signal);
-    if (observed.decision.status !== 'verified' || !observed.readback) return 'unavailable';
-    const current = observed.readback.current;
-    if (current.configSha256 !== workspace.configSha256 || current.administrator || current.uid === current.selection.desktopUid
-      || current.invocation.fileScopeSha256 !== request.fileScopeSha256
-      || current.invocation.destinationScopeSha256 !== request.destinationScopeSha256
-      || current.invocation.operation !== target.nextAction || current.invocation.dataDomain !== target.dataDomain) return 'changed';
-    return 'ready';
-  }
-
-  async function prepareClaim(target: ClaimedNativeWork, grant: ExecutionGrant, signal: AbortSignal): Promise<NativeWorkDispatch | undefined> {
-    if (grant.work_id !== target.workId || grant.generation !== target.generation || grant.next_action !== target.nextAction
-      || grant.basis_hash !== target.basisHash || await inspectClaim(target, signal) !== 'ready') return undefined;
-    const request = claimedRequest(target);
-    const workspace = configured?.workspace;
-    if (!request || !workspace) return undefined;
-    const snapshot: FrozenRun = {
-      backend: request.backend,
-      subject: {
-        kind: 'work', work_id: target.workId, generation: target.generation, next_action: grant.next_action,
-        judgment_basis: { hash: target.basisHash, evidence_watermark: target.evidenceWatermark }, resume_phase: target.resumePhase,
-      },
-      home: workspace.home, config_hash: workspace.configSha256, cwd: workspace.cwd, session_id: null, bundle_present: true,
-      controller: 'run', resume: null, ledger_dir: workspace.cwd, paid: null,
+    const readClaim = async (target: NativeWorkTarget, signal: AbortSignal) => {
+      if (target.accountId !== accountId || !allowedDomains.has(target.dataDomain) || signal.aborted) return;
+      readCurrentSelection();
+      const selectedClaim = await port.readClaim?.(Object.freeze({ ...target }), signal);
+      if (!selectedClaim || signal.aborted) return;
+      const { request, snapshot } = structuredClone(selectedClaim);
+      const resume = snapshot.resume?.requested === true;
+      if (request.backend !== snapshot.backend || request.dataDomain !== target.dataDomain || request.operation !== target.nextAction ||
+          resume !== (snapshot.session_id !== null) || request.mode !== (resume ? 'resume' : 'start') ||
+          request.authRouteSha256 !== nativeWorkRouteSha256(snapshot, { accountId, dataDomain: target.dataDomain }) ||
+          snapshot.bundle_present !== true || !workspaceDisjoint(snapshot.home, ledgerRoot) ||
+          !workspaceDisjoint(snapshot.cwd, ledgerRoot) || snapshot.home === snapshot.cwd) return;
+      if (target.nextAction === 'publish_pr' ? !snapshot.deliveryPlan || snapshot.backend === 'grok' : !snapshot.prompt?.trim()) return;
+      const { readback } = await observe(request, signal);
+      if (readback?.current.configSha256 !== snapshot.config_hash) return;
+      return { request, snapshot };
     };
-    return { request, snapshot, grant, signal };
+    const checked = new WeakMap<NativeWorkTarget, NonNullable<Awaited<ReturnType<typeof readClaim>>>>();
+
+    return {
+      async inspect(target, signal) {
+        checked.delete(target);
+        const claim = await readClaim(target, signal);
+        if (!claim) return 'unavailable';
+        checked.set(target, claim);
+        return 'ready';
+      },
+      reconcile(target, attemptId) {
+        const path = ledgerPath(ledgerRoot, 'terminal', attemptId);
+        if (!existsSync(path)) return;
+        const record = JSON.parse(Buffer.from(readExactFile(path, 64 * 1024, 'supervisor_record')).toString('utf8'));
+        if (record?.origin !== 'wrapper' || record.attempt_id !== attemptId ||
+            canonicalize(record.subject) !== canonicalize(claimSubject(target)) ||
+            (record.classification !== 'agent_completed' && record.classification !== 'technical_failure')) {
+          throw new Error('NATIVE_WORK_TERMINAL_INVALID');
+        }
+        return record.classification === 'agent_completed' ? 'started' : 'failed';
+      },
+      async launch(runtime, target, grant, signal, assertCurrent) {
+        assertCurrent();
+        if (grant.work_id !== target.workId || grant.generation !== target.generation || grant.next_action !== target.nextAction ||
+            grant.basis_hash !== target.basisHash) return 'blocked';
+        const before = checked.get(target);
+        checked.delete(target);
+        if (!before) return;
+        const selectedClaim = await readClaim(target, signal);
+        if (!selectedClaim) return;
+        if (!isDeepStrictEqual(before, selectedClaim)) return 'blocked';
+        assertCurrent();
+        const { request, snapshot: { paid, ...fields } } = selectedClaim;
+        const snapshot: FrozenRun = {
+          ...fields, subject: claimSubject(target), controller: 'run', ledger_dir: ledgerRoot,
+          paid: paid && {
+            route: paid.route,
+            call: { ...paid.call, businessId: `work:${grant.work_id}`, grantId: grant.grant_id, attemptId: grant.attempt_id },
+            bridge: createBudgetApi(runtime.db, runtime.principal, { now: runtime.now }),
+          },
+        };
+        const result = await runWork({ request, snapshot, grant, signal }, runtime, assertCurrent);
+        if (!result?.persisted_path) return;
+        return result.classification === 'agent_completed' ? 'started' : 'failed';
+      },
+    };
   }
 
-  return Object.freeze({ inspect, bindConsultation, runWork, inspectClaim, prepareClaim, async check(request: NativeExecutorAdmissionRequest, signal?: AbortSignal) {
+  return Object.freeze({ inspect, bindConsultation, runWork, bindWorkClaims, async check(request: NativeExecutorAdmissionRequest, signal?: AbortSignal) {
     return (await observe(request, signal)).decision;
   } });
+}
+
+function claimSubject(target: NativeWorkTarget): WorkSubject {
+  return {
+    kind: 'work', work_id: target.workId, generation: target.generation, next_action: target.nextAction,
+    judgment_basis: { hash: target.basisHash, evidence_watermark: target.evidenceWatermark }, resume_phase: target.resumePhase,
+  };
+}
+
+function workspaceDisjoint(path: string, ledgerRoot: string): boolean {
+  if (!isAbsolute(path)) return false;
+  const outside = (offset: string) => offset === '..' || offset.startsWith(`..${sep}`) || isAbsolute(offset);
+  return outside(relative(ledgerRoot, path)) && outside(relative(path, ledgerRoot));
 }

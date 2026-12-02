@@ -2,7 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CONSULTATION_WORKER, NOTIFICATION_WORKER, WEEKLY_MAINTENANCE_WORKER, createHubClient, hubRules, PINNED_HUB_COMMIT, type HubClient, type HubKeys } from '../../packages/integrations/autoloop/client.js';
+import { CONSULTATION_WORKER, NATIVE_WORK_WORKER, NOTIFICATION_WORKER, WEEKLY_MAINTENANCE_WORKER, createHubClient, hubRules, PINNED_HUB_COMMIT, type HubClient, type HubKeys } from '../../packages/integrations/autoloop/client.js';
 
 const REMOTE = 'https://github.com/KKKKhazix/agent-autoloop.git';
 
@@ -31,6 +31,7 @@ else {
   keys = {
     owner: runtime.addKey('owner', 'owner'),
     worker: runtime.addKey('worker', 'w1'),
+    ...(process.env.PATRICK_PROBE_NATIVE_WORK === '1' ? { nativeWork: runtime.addKey('worker', '${NATIVE_WORK_WORKER}') } : {}),
     consultationWorker: runtime.addKey('worker', '${CONSULTATION_WORKER}'),
     notificationWorker: runtime.addKey('worker', '${NOTIFICATION_WORKER}'),
     ...(process.env.PATRICK_PROBE_WEEKLY_SLOT ? { weeklyMaintenance: runtime.addKey('worker', '${WEEKLY_MAINTENANCE_WORKER}') } : {}),
@@ -104,6 +105,7 @@ export type PinnedHub = {
   client: HubClient;
   consultationClient: HubClient;
   notificationClient: HubClient;
+  nativeWorkClient?: HubClient;
   weeklyMaintenanceKey?: string;
   keys: HubKeys;
   stop: () => Promise<void>;
@@ -143,7 +145,9 @@ export function pinnedAutoloopSource(): string {
   return cachedSource = dir;
 }
 
-export async function startPinnedHub(existingHome?: string, options: { notifications?: boolean; weeklyMaintenanceAt?: string } = {}): Promise<PinnedHub> {
+export async function startPinnedHub(existingHome?: string, options: {
+  notifications?: boolean; weeklyMaintenanceAt?: string; nativeWork?: boolean;
+} = {}): Promise<PinnedHub> {
   const source = pinnedAutoloopSource();
   const home = existingHome ?? mkdtempSync(join(tmpdir(), 'patrick-t04-hub-'));
   mkdirSync(home, { recursive: true });
@@ -165,12 +169,13 @@ export async function startPinnedHub(existingHome?: string, options: { notificat
       PATRICK_PROBE_SCRIPT: script,
       PATRICK_PROBE_NOTIFICATION_CRON: options.notifications ? '1' : '0',
       PATRICK_PROBE_WEEKLY_SLOT: options.weeklyMaintenanceAt ?? '',
+      PATRICK_PROBE_NATIVE_WORK: options.nativeWork ? '1' : '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
     const ready = JSON.parse(await readStdoutLine(child, command)) as {
-      port: number; consultationWorker: string; notificationWorker: string; weeklyMaintenance?: string;
+      port: number; consultationWorker: string; notificationWorker: string; weeklyMaintenance?: string; nativeWork?: string;
     } & HubKeys;
     const url = `http://127.0.0.1:${ready.port}`;
     const client = createHubClient(url, ready);
@@ -181,6 +186,7 @@ export async function startPinnedHub(existingHome?: string, options: { notificat
       client,
       consultationClient: createHubClient(url, { ...ready, worker: ready.consultationWorker }),
       notificationClient: createHubClient(url, { ...ready, worker: ready.notificationWorker }),
+      nativeWorkClient: ready.nativeWork && createHubClient(url, { ...ready, worker: ready.nativeWork }) || undefined,
       weeklyMaintenanceKey: ready.weeklyMaintenance,
       keys: { owner: ready.owner, worker: ready.worker, source: ready.source },
       stop: () => stopChild(child),

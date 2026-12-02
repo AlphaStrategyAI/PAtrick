@@ -136,7 +136,7 @@ type NativeServicePorts = Readonly<{
   inspect: CreateAppOptions['executorProbes'];
   consultation: NonNullable<RuntimeProvisioningInput['worker']>['backend'];
   work: CreateAppOptions['nativeWork'];
-  claim?: Pick<NonNullable<CreateAppOptions['nativeWorkClaim']>, 'inspect' | 'launch'>;
+  claim?: Pick<NativeWorkClaimOptions, 'inspect' | 'reconcile' | 'launch'>;
 }>;
 
 type RuntimeStorageOptions = Pick<CreateAppOptions, 'databasePath' | 'credentialDirectory' | 'recoveryRuntime' | 'assertStartupAllowed' | 'openMain' | 'signal'>;
@@ -1071,13 +1071,15 @@ export function createControllerSelectedServiceProvisioning(input: RuntimeProvis
       packageSha256: paths.packageSha256, serviceUid: selection.uid,
     },
   }) : undefined;
+  const ledgerRoot = join(paths.dataRoot, 'native-executor-ledger');
   return provisionSelectedRuntime(input, registration, paths, assertCurrent, native && {
     inspect: native.inspect, consultation: native.bindConsultation(() => input.worker?.backend),
+    claim: native.bindWorkClaims(ledgerRoot),
     work(work, runtime) {
       const paid = work.snapshot.paid;
       return native.runWork({
         ...work, snapshot: {
-          ...work.snapshot, ledger_dir: join(paths.dataRoot, 'native-executor-ledger'),
+          ...work.snapshot, ledger_dir: ledgerRoot,
           paid: paid && { ...paid, bridge: createBudgetApi(runtime.db, runtime.principal, { now: runtime.now }) },
         },
       }, runtime);
@@ -1301,8 +1303,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
         hub: nativeWorkHub(registrationData.operationalHub, { ...worker.keys, worker: worker.nativeWorkKey }),
         scope: { accountId: identity.accountId, domains: identity.domains },
         assertCurrent: assertServiceSelected,
-        inspect: nativeExecutor.claim.inspect,
-        launch: nativeExecutor.claim.launch,
+        ...nativeExecutor.claim,
       },
     } : {}),
     bindRecoveryOperations(resources) {

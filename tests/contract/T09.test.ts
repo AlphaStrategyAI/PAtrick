@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -361,7 +361,8 @@ test.each(['denied', 'acquired', 'revoked'] as const)('a %s paid dispatch respec
 });
 
 test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-domain', 'wrong-route', 'config-changed',
-  'destination-changed', 'identity-changed', 'generation-changed', 'revoked', 'cancelled', 'budget-denied'] as const)(
+  'destination-changed', 'identity-changed', 'generation-changed', 'revoked', 'cancelled', 'budget-denied',
+  'claim-ready', 'claim-paid', 'claim-missing-snapshot', 'claim-source-changed', 'claim-input-changed'] as const)(
   'native work dispatch handles %s', async (scenario) => {
   const fx = temporaryDatabase();
   const now = () => new Date('2026-11-16T12:00:00.000Z');
@@ -372,9 +373,11 @@ test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-doma
     await withDir(async (directory) => {
       const configHash = evidenceSha256('native config');
       const session = scenario === 'resume' ? 'thread-fixture' : null;
+      const fromHub = scenario.startsWith('claim-');
       const snapshot = workSnapshot(directory, null, {
         config_hash: configHash, session_id: session, resume: session ? resumeProbe({ configHash }) : null,
-        paid: scenario === 'subscription-replayed' ? null : {
+        cwd: fromHub ? join(directory, 'work') : directory,
+        paid: (fromHub && scenario !== 'claim-paid') || scenario === 'subscription-replayed' ? null : {
           call: callFor(grant, 'work-route', 'native-work-call', 1000),
           route: PI_AI,
           bridge: { ...budget, async claimPaidDispatch(...args) {
@@ -406,12 +409,23 @@ test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-doma
       };
       const receipt = { capability, signature: sign(null, nativeExecutorCapabilityBytes(capability), key.privateKey).toString('base64') };
       let selected = true;
+      let sourceCurrent = true;
+      let snapshotReads = 0;
       let started = 0;
       let closed = 0;
       const registration: NativeExecutorRegistration = {
         desktopUid: 501, requests: [request],
         async read() { return { current: capability.runtime, receipt }; },
         work: {
+          async readClaim() {
+            if (scenario === 'claim-missing-snapshot') return;
+            snapshotReads += 1;
+            const { paid, ...fields } = snapshot;
+            const prompt = scenario === 'claim-input-changed' && snapshotReads === 2 ? 'Different inputs.' : 'Use the admitted snapshot.';
+            return { request, snapshot: { ...fields, prompt, paid: paid && {
+              route: paid.route, call: { routeId: paid.call.routeId, callId: paid.call.callId, amountMicros: paid.call.amountMicros },
+            } } };
+          },
           async prepare(input, current) {
             expect(input.workId).toBe(grant.work_id);
             expect(input.generation).toBe(grant.generation);
@@ -421,6 +435,8 @@ test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-doma
             if (scenario === 'cancelled') signal.abort();
             if (scenario === 'generation-changed') selected = false;
             if (scenario === 'config-changed') current = { ...current, configSha256: evidenceSha256('new config') };
+            if (scenario === 'claim-source-changed') sourceCurrent = false;
+            if (fromHub) expect(input.invocation.stdinText).toBe('Use the admitted snapshot.');
             if (scenario === 'identity-changed') current = { ...current, uid: current.uid + 1 };
             if (scenario === 'destination-changed') current = { ...current, invocation: {
               ...current.invocation, destinationScopeSha256: evidenceSha256('new destinations'),
@@ -429,7 +445,7 @@ test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-doma
               runtime: current,
               async start(permit) {
                 started++;
-                if (scenario === 'subscription-replayed') {
+                if (!snapshot.paid) {
                   expect(permit).toBeNull();
                 } else {
                   expect(permit?.callId).toBe('native-work-call');
@@ -453,6 +469,28 @@ test.each(['start', 'resume', 'subscription-replayed', 'wrong-mode', 'wrong-doma
       });
       const dispatch = { request, snapshot, grant, signal: signal.signal };
       const runtime = { db: fx.db, principal, now };
+      if (fromHub) {
+        const work = snapshot.subject;
+        const target = { accountId: principal.account_id, dataDomain: DOMAIN, workId: grant.work_id, generation: grant.generation,
+          nextAction: grant.next_action, basisHash: grant.basis_hash, evidenceWatermark: work.judgment_basis.evidence_watermark,
+          resumePhase: null };
+        const claim = native.bindWorkClaims(join(realpathSync(directory), 'private-ledger'))!;
+        const available = scenario !== 'claim-missing-snapshot';
+        expect(await claim.inspect(target, signal.signal)).toBe(available ? 'ready' : 'unavailable');
+        const result = await claim.launch(runtime, target, grant, signal.signal, () => {
+          if (!sourceCurrent) throw new Error('NATIVE_WORK_ADMISSION_CHANGED');
+        });
+        const expected = scenario === 'claim-ready' || scenario === 'claim-paid' ? 'started'
+          : scenario === 'claim-input-changed' ? 'blocked' : available ? 'failed' : undefined;
+        expect(result).toBe(expected);
+        expect(claim.reconcile?.(target, grant.attempt_id)).toBe(expected === 'blocked' ? undefined : expected);
+        expect(started).toBe(expected === 'started' ? 1 : 0);
+        expect(closed).toBe(available && expected !== 'blocked' ? 1 : 0);
+        if (scenario === 'claim-paid') {
+          expect(fx.db.prepare('SELECT status FROM budget_reservations').get()).toEqual({ status: 'settled' });
+        }
+        return;
+      }
       const active = native.runWork(dispatch, runtime);
       if (scenario === 'subscription-replayed') expect(await native.runWork(dispatch, runtime)).toBeUndefined();
       const result = await active;

@@ -36,6 +36,7 @@ export type FrozenRun = {
   ledger_dir: string;
   paid: Pick<PaidDispatch, 'bridge' | 'call' | 'route'> | null;
   deliveryPlan?: DeliverySource & { sourceBytes: Uint8Array };
+  prompt?: string;
 };
 
 export type AttemptInvocation = Readonly<{
@@ -150,7 +151,7 @@ export async function runAttempt(snapshot: FrozenRun, grant: RunGrant, runtime: 
   if (!snapshot.bundle_present || !runtime.launch || (execution && snapshot.backend === 'grok')) {
     return finish('technical_failure', null, null, null);
   }
-  const invocation = backendInvocation(snapshot, execution?.request.text, execution?.outputRoot ?? snapshot.cwd);
+  const invocation = backendInvocation(snapshot, execution?.request.text ?? snapshot.prompt, execution?.outputRoot ?? snapshot.cwd);
   const launch = runtime.launch;
   const observed = await observeTerminal(snapshot, grant, assertAllowed, permit => {
     assertAllowed();

@@ -242,6 +242,10 @@ Darwin 候选构建通过 `--autoloop-root` 将固定提交 `45aecbf578289cda72d
 
 Darwin 控制器的 `run-role service`、`run-role hub` 和 `run-role worker` 共用 `/Library/Application Support/PAtrick/controller-v1` 宿主登记。该目录中的 `node` 为登记的 Node 可执行文件。每个角色目录含 `account` 和 `entry.mjs`。`account` 的一行内容为数字 `UID:GID`，末尾带换行。控制器读取已登记角色的 `account`，发现 UID 重复即拒绝启动。`entry.mjs` 由宿主提供，负责注入已登记的运行时能力和发布验签材料。
 
+启用原生工作领取时，宿主给 `patrick-native-work` 配置专用 Hub worker 密钥，将来源变化与阶段恢复规则交给该 worker，并在 Service 登记中提供 `worker.nativeWorkKey`、`nativeExecutor.work.readClaim` 和 `nativeExecutor.work.prepare`。`readClaim` 只读核对本轮已获准的输入，返回与操作回执对应的工作快照、提示或交付资料，以及适用的会话与计费路由。`prepare` 核对实际文件、配置与出站范围，返回供 Service 复核的启动读回。对使用提示文件的后端，可信宿主按同一快照准备该文件。
+
+Service 以当前工作代次、冻结依据及专用身份绑定 grant，按实际路由预留预算，并在私有执行账本记录启动认领与终态。未获得快照或当前操作回执时，阶段保持待领。终态已持久化而 Hub 尚未结算时，使用账本补报结果。启用前须完成[登记原生执行回执](#登记原生执行回执)的实机验证。
+
 ### 重启后的安装卷核验
 
 2026-12-01 在登记 Mac 上诊断重启后的 Service 故障时，安装根的 Darwin 设备编号已变化，inode 与纳秒创建时间读回匹配。可信宿主可在代次登记和 Service 角色登记中提供同一 `volume`。字段包括已独立复核的 `apfsUuid`、受保护控制器的 `controllerPath` 和 `controllerSha256`。控制器通过 `read-volume-uuid` 从继承的安装根目录描述符读取 APFS UUID。运行时将已登记设备编号关联到当前卷设备编号，每次核验仍检查物理路径、inode、创建时间、属主及权限。旧登记缺少 `volume` 时继续执行原有设备编号检查。

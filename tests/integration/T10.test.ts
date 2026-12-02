@@ -24,6 +24,7 @@ import {
 } from '../../packages/domain/src/answer-gate.js';
 import { createDelegationApi, type AdmissionPrincipal } from '../../packages/domain/src/delegation.js';
 import { createStopFixture, createWorkControlApi } from '../../packages/domain/src/work-control.js';
+import { ledgerPath } from '../../packages/executor/src/ledger.js';
 import {
   claimContinuation,
   confirmCollectedEvidence,
@@ -35,7 +36,8 @@ import {
 } from '../../packages/domain/src/work-continuation.js';
 import { settleNativeAnswer, type ContinuationPort } from '../../packages/integrations/autoloop/agent.js';
 import { createLocalHubPort, encodeHubAnswer, validateVerifiedLocalAnswerReceipts, type LocalHubPort } from '../../packages/integrations/autoloop/answers.js';
-import { RESUME_RULE, type HubWireEvent } from '../../packages/integrations/autoloop/client.js';
+import { NATIVE_WORK_WORKER, RESUME_RULE, toHubEventBody, type HubWireEvent, type PublishableHubEvent } from '../../packages/integrations/autoloop/client.js';
+import { createManualNativeWorkWorker } from '../../packages/integrations/autoloop/native-work-runtime.js';
 import { requiresChannelReconciliation } from '../../packages/integrations/feishu/channel-gate.js';
 import { createFeishuChannel, openSupervisedSocket, PAIRING_TTL_MS } from '../../packages/integrations/feishu/connection.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
@@ -420,6 +422,104 @@ test('a continuation waits when the recovery fence closes before Hub acknowledgm
     expect(scene.db.prepare("SELECT result FROM outbox WHERE destination = 'hub'").all()).toEqual([{ result: null }]);
     expect(scene.db.prepare('SELECT COUNT(*) AS count FROM hub_events').get()).toEqual({ count: 0 });
   } finally {
+    scene.close();
+  }
+});
+
+test('a verified continuation stays ready until host admission and reclaims its exact attempt after a restart', async () => {
+  const autoloop = await startPinnedHub(undefined, { nativeWork: true });
+  const scene = await openScene({ crashAfterAccept: false });
+  try {
+    const upstream = autoloop.nativeWorkClient!;
+    let loseResult = true;
+    const hub = {
+      ...upstream,
+      async result(...input: Parameters<typeof upstream.result>) {
+        if (loseResult && input[2].outcome === 'done') {
+          loseResult = false;
+          throw new Error('HUB_RESULT_LOST');
+        }
+        return upstream.result(...input);
+      },
+    };
+    issueBootstrapTicket(scene.db, { accountId: 'owner' }, scene.now);
+    const binding = await scene.bind(questionInput('Q-017', 17, [collectOption()], []));
+    await scene.web.submitAnswer(webPrincipal, scene.command(webPrincipal, 'native-collect', binding,
+      { kind: 'option', option_id: 'collect' }));
+    await createSourceWorkDispatch(scene.db, scene.now, { hub }).tick();
+    expect(await autoloop.client.claim('unrelated-worker')).toBeNull();
+    const outcome = scene.db.prepare("SELECT hub_event FROM hub_events WHERE kind='answer.verified'").pluck().get() as number;
+    expect((await hub.eventOutcome(outcome)).runs).toEqual([expect.objectContaining({ rule: RESUME_RULE, state: 'queued' })]);
+    const event = scene.db.prepare("SELECT * FROM hub_events WHERE kind='answer.verified'").get() as PublishableHubEvent;
+    const stage = event.stage_key;
+    expect(stage).toMatch(/^resume-[a-f0-9]{64}$/);
+    expect(await hub.claim(NATIVE_WORK_WORKER)).toMatchObject({
+      rule: { name: RESUME_RULE },
+      context: { events: [expect.objectContaining({
+        id: stage, subject: stage, type: 'answer.verified', source: 'patrick', detail: toHubEventBody(event).detail,
+      })] },
+    });
+
+    let hostReady = false;
+    const inspected: string[] = [];
+    const attempts: { phase: string | null; id: string }[] = [];
+    const completed = new Set<string>();
+    const errors: unknown[] = [];
+    const worker = () => createManualNativeWorkWorker(scene.db, scene.now, {
+      hub, scope: { accountId: 'owner', domains: [DOMAIN] },
+      onError(error) { errors.push(error); },
+      async inspect(target) {
+        inspected.push(target.nextAction);
+        return hostReady ? 'ready' : 'unavailable';
+      },
+      reconcile(_target, attemptId) { return completed.has(attemptId) ? 'started' : undefined; },
+      async launch(_db, target, grant) {
+        expect(target.nextAction).toBe(target.resumePhase === 'answer' ? 'collect:col-017' : 'publish_pr');
+        expect(grant.basis_hash).toBe(scene.basisHash());
+        expect(() => ledgerPath(autoloop.home, 'native_dispatch_claim', grant.attempt_id)).not.toThrow();
+        attempts.push({ phase: target.resumePhase, id: grant.attempt_id });
+        if (attempts.length === 1) throw new Error('INTERRUPTED_BEFORE_LAUNCH');
+        completed.add(grant.attempt_id);
+        return 'started';
+      },
+    });
+    await worker().tick();
+    expect(errors).toEqual([]);
+    expect((await hub.eventOutcome(outcome)).runs).toEqual([expect.objectContaining({ rule: RESUME_RULE, state: 'claimed' })]);
+    expect(inspected).toEqual(['collect:col-017']);
+    expect(scene.attempts(WORK_ID, GENERATION, binding.question_id, 'answer')).toBe(0);
+    expect(attempts).toEqual([]);
+    hostReady = true;
+    await worker().tick();
+    expect(errors.map(error => (error as Error).message)).toEqual(['INTERRUPTED_BEFORE_LAUNCH']);
+    await scene.restart();
+    const resumed = worker();
+    await resumed.tick();
+    expect(errors.map(error => (error as Error).message)).toEqual(['INTERRUPTED_BEFORE_LAUNCH', 'HUB_RESULT_LOST']);
+    expect((await hub.eventOutcome(outcome)).runs).toEqual([expect.objectContaining({ rule: RESUME_RULE, state: 'claimed' })]);
+    hostReady = false;
+    await resumed.tick();
+    expect(attempts).toEqual([expect.objectContaining({ phase: 'answer' }), attempts[0]]);
+    expect(scene.attempts(WORK_ID, GENERATION, binding.question_id, 'answer')).toBe(1);
+    expect((await hub.eventOutcome(outcome)).runs).toEqual([expect.objectContaining({ rule: RESUME_RULE, state: 'done' })]);
+
+    const answerKey = scene.key(binding.question_id, 'answer');
+    recordCollectionRound(scene.db, webPrincipal, {
+      question_id: binding.question_id, material: 'material-017', evidence_ref: 'material-017',
+    }, scene.now());
+    confirmCollectedEvidence(scene.db, webPrincipal, DOMAIN, answerKey, 'material-017', scene.now());
+    await createSourceWorkDispatch(scene.db, scene.now, { hub }).tick();
+    const evidence = scene.db.prepare("SELECT hub_event FROM hub_events WHERE kind='evidence.ready'").pluck().get() as number;
+    hostReady = true;
+    await resumed.tick();
+    await resumed.tick();
+    expect(attempts).toHaveLength(3);
+    expect(attempts[2]).toMatchObject({ phase: 'evidence_ready' });
+    expect(attempts[2]!.id).not.toBe(attempts[0]!.id);
+    expect(scene.attempts(WORK_ID, GENERATION, binding.question_id, 'evidence_ready')).toBe(1);
+    expect((await hub.eventOutcome(evidence)).runs).toEqual([expect.objectContaining({ rule: RESUME_RULE, state: 'done' })]);
+  } finally {
+    await autoloop.stop();
     scene.close();
   }
 });

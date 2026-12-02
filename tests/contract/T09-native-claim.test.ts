@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { NATIVE_WORK_WORKER, SOURCE_CHANGE_RULE, hubRules, type HubJob } from '../../packages/integrations/autoloop/client.js';
 import { createManualNativeWorkWorker, type NativeWorkClaimOptions } from '../../packages/integrations/autoloop/native-work-runtime.js';
-import { createBudgetApi } from '../../packages/domain/src/budget.js';
 import { createDelegationApi, type AdmissionPrincipal } from '../../packages/domain/src/delegation.js';
+import { createStandardsApi } from '../../packages/domain/src/standards.js';
+import { ledgerPath } from '../../packages/executor/src/ledger.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
 
 const DOMAIN = 'product';
@@ -34,12 +35,13 @@ test('a current source claim starts once, while a queued generation or admission
       hub: fakeHub(sourceJob(2), results),
       scope: { accountId: 'owner', domains: [DOMAIN] },
       async inspect() { return 'ready'; },
-      async launch(_db, target, grant, caller) {
+      async launch({ principal: caller }, target, grant) {
         starts += 1;
         expect(target).toMatchObject({ workId: 'work-1', generation: 2, dataDomain: DOMAIN });
         expect(grant.work_id).toBe('work-1');
-        expect(caller.caller_id).toBe('web');
+        expect(caller.caller_id).toBe(NATIVE_WORK_WORKER);
         expect(caller.auth_epoch).toBe(1);
+        expect(() => ledgerPath(tmpdir(), 'native_dispatch_claim', grant.attempt_id)).not.toThrow();
         return 'started';
       },
     });
@@ -85,6 +87,65 @@ test('a current source claim starts once, while a queued generation or admission
   }
 });
 
+test.each(['wrong wire cause', 'other caller grant', 'epoch changed at preflight', 'source paused at preflight'] as const)(
+  '%s cannot authorize a first native attempt', async (scenario) => {
+    const fx = temporaryDatabase();
+    const now = () => new Date(NOW);
+    try {
+      const delegation = await admit(fx.db, now);
+      insertSource(fx.db, 2);
+      const job = sourceJob(2);
+      if (scenario === 'wrong wire cause') {
+        job.context.events[0]!.detail = job.context.events[0]!.detail!.replace('"cause":"evt-source"', '"cause":"other"');
+      }
+      if (scenario === 'other caller grant') {
+        await delegation.authorizeAction({
+          work_id: 'work-1', generation: 2, attempt_id: 'attempt-other-caller', phase: 'judgment', next_action: 'judge',
+          allowed_effects: [], expires_at: '2026-11-17T00:00:00.000Z',
+        });
+      }
+      const launched: string[] = [];
+      const worker = createManualNativeWorkWorker(fx.db, now, {
+        hub: fakeHub(job, []),
+        scope: { accountId: 'owner', domains: [DOMAIN] },
+        async inspect() {
+          if (scenario === 'epoch changed at preflight') fx.db.exec("UPDATE accounts SET auth_epoch=2 WHERE account_id='owner'");
+          if (scenario === 'source paused at preflight') fx.db.exec("UPDATE source_configs SET status='paused',enabled=0 WHERE source_id='src-1'");
+          return 'ready';
+        },
+        async launch(_db, _target, grant) { launched.push(grant.attempt_id); return 'started'; },
+      });
+      await worker.tick();
+      expect(launched).toEqual([]);
+      expect(fx.db.prepare('SELECT COUNT(*) FROM execution_grants WHERE caller_id=?').pluck().get(NATIVE_WORK_WORKER)).toBe(0);
+    } finally {
+      fx.close();
+    }
+  },
+);
+
+test('settles a Hub cancellation discovered after preflight without starting the native runner', async () => {
+  const fx = temporaryDatabase();
+  const now = () => new Date(NOW);
+  try {
+    await admit(fx.db, now);
+    insertSource(fx.db, 2);
+    const job = sourceJob(2);
+    const results: unknown[] = [];
+    const worker = createManualNativeWorkWorker(fx.db, now, {
+      hub: { ...fakeHub(job, results), async heartbeat() { return [job.run]; } },
+      scope: { accountId: 'owner', domains: [DOMAIN] },
+      async inspect() { return 'ready'; },
+      async launch() { throw new Error('CANCELLED_JOB_LAUNCHED'); },
+    });
+    await worker.tick();
+    expect(worker.errors).toEqual([]);
+    expect(results).toEqual([{ outcome: 'cancelled', summary: 'native work cancelled' }]);
+  } finally {
+    fx.close();
+  }
+});
+
 function sourceJob(generation: number): HubJob {
   return {
     run: 7, token: 'token', rule: { name: SOURCE_CHANGE_RULE },
@@ -107,7 +168,6 @@ function fakeHub(job: HubJob, results: unknown[]): NativeWorkClaimOptions['hub']
 
 async function admit(db: SqliteDatabase, now: () => Date) {
   const delegation = createDelegationApi(db, principal, { now, domain: DOMAIN });
-  createBudgetApi(db, principal, { now });
   await delegation.registerMandateType({
     type_id: 'type-judge', actions: ['judge'], resources: ['work'], effects: [], domains: [DOMAIN],
     risk: 'low', level: 'L1', budget_micros: 5000, config_version: 1,
@@ -123,10 +183,8 @@ async function admit(db: SqliteDatabase, now: () => Date) {
   await delegation.openWork({
     work_id: 'work-1', generation: 2, mandate_id: mandate.mandate_id, phase: 'judgment', next_action: 'judge', budget_micros: 5000,
   });
-  await delegation.authorizeAction({
-    work_id: 'work-1', generation: 2, attempt_id: 'attempt-1', phase: 'judgment', next_action: 'judge',
-    allowed_effects: [], expires_at: '2026-11-17T00:00:00.000Z',
-  });
+  await createStandardsApi(db, principal, { now, domain: DOMAIN }).freezeJudgmentBasis('work-1', 2);
+  return delegation;
 }
 
 function insertSource(db: SqliteDatabase, generation: number) {
@@ -140,6 +198,8 @@ function insertSource(db: SqliteDatabase, generation: number) {
     hub_lane, completion_condition, delivery_ref, generation, revision, schema_version, created_at, updated_at
   ) VALUES ('work-1','owner',?,'src-1','object-1','evt-source','evt-source','rev-1','work','verified-pr',NULL,?,0,'1.0',?,?)`)
     .run(DOMAIN, generation, NOW, NOW);
+  db.prepare(`INSERT INTO hub_events (event_id,root,cause,generation,hops,kind,hub_event,created_at)
+    VALUES ('evt-source','evt-source','evt-source',?,0,'work.requested',1,?)`).run(generation, NOW);
 }
 
 function temporaryDatabase(): { db: SqliteDatabase; close(): void } {
