@@ -141,6 +141,16 @@ async function fileBytes(file: HostRegistryFile) {
   return bytes;
 }
 
+async function writeRegistryFile(path: string, file: HostRegistryFile) {
+  const bytes = await fileBytes(file);
+  const descriptor = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    await descriptor.writeFile(bytes);
+    await descriptor.chmod(file.mode);
+    await descriptor.sync();
+  } finally { await descriptor.close(); }
+}
+
 async function protectedDirectory(path: string, owner: number, mode?: number) {
   const info = await lstat(path);
   const permissions = info.mode & 0o7777;
@@ -156,7 +166,7 @@ async function requireNoAcl(path: string, code: string) {
   if (!result?.stdout || result.stderr || result.stdout.trimEnd().includes('\n')) throw new Error(code);
 }
 
-async function validateLaunchPaths(root: string, plan: HostRegistryPlan, owner: number) {
+async function validateLaunchPaths(root: string, plan: HostRegistryPlan, owner: number, pendingCli = false) {
   const { registryRoot } = plan;
   const cli = plan.directories.some(directory => directory.path === join(registryRoot, 'cli'));
   const supervisors = optionalSupervisors.filter(config =>
@@ -170,8 +180,8 @@ async function validateLaunchPaths(root: string, plan: HostRegistryPlan, owner: 
       await requireNoAcl(directory, 'HOST_REGISTRY_DIRECTORY_INVALID');
     }
   }
-  const directories = ['', ...(cli ? ['cli'] : []), ...supervisors.flatMap(({ role, directory }) => [role, directory])];
-  const files = ['node', ...(cli ? ['cli/entry.mjs'] : []), ...supervisors.flatMap(({ role, directory }) => [
+  const directories = ['', ...(cli && !pendingCli ? ['cli'] : []), ...supervisors.flatMap(({ role, directory }) => [role, directory])];
+  const files = ['node', ...(cli && !pendingCli ? ['cli/entry.mjs'] : []), ...supervisors.flatMap(({ role, directory }) => [
     join(role, 'account'), join(role, 'entry.mjs'), join(role, 'supervisor-required'), join(directory, 'entry.mjs'),
   ])];
   for (const relativePath of directories) await requireNoAcl(join(root, relativePath), 'HOST_REGISTRY_DIRECTORY_INVALID');
@@ -192,13 +202,50 @@ function registryOwner(plan: HostRegistryPlan) {
   return owner;
 }
 
-async function existingRegistry(plan: HostRegistryPlan) {
-  const existing = await lstat(plan.registryRoot).catch((error: NodeJS.ErrnoException) => {
+function registryNode(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (!existing) return false;
+}
+
+async function enrollMissingCli(plan: HostRegistryPlan, cli: HostRegistryPlan['directories'][number], owner: number) {
+  const { registryRoot } = plan;
+  const entry = plan.files.find(file => file.path === join(cli.path, 'entry.mjs'));
+  if (cli.mode !== 0o700 || entry?.mode !== 0o400) throw new Error('HOST_REGISTRY_ENTRY_INVALID');
+  const legacy = { ...plan, directories: plan.directories.filter(directory => directory !== cli),
+    files: plan.files.filter(file => file !== entry) };
+  try { await readHostRegistry(legacy); }
+  catch (error) {
+    if (await registryNode(cli.path)) return;
+    throw error;
+  }
+  await validateLaunchPaths(registryRoot, plan, owner, true);
+  const staged = await mkdtemp(join(registryRoot, '.patrick-cli-'));
+  try {
+    const candidate = join(staged, 'entry.mjs');
+    await writeRegistryFile(candidate, entry);
+    await chmod(staged, cli.mode);
+    await requireNoAcl(staged, 'HOST_REGISTRY_DIRECTORY_INVALID');
+    await requireNoAcl(candidate, 'HOST_REGISTRY_FILE_CONFLICT');
+    await syncDirectory(staged);
+    if (!await registryNode(cli.path)) {
+      try { await rename(staged, cli.path); }
+      catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      }
+    }
+  } finally {
+    await rm(staged, { force: true, recursive: true });
+  }
+}
+
+async function existingRegistry(plan: HostRegistryPlan, owner: number) {
+  if (!await registryNode(plan.registryRoot)) return false;
+  const cli = plan.directories.find(directory => directory.path === join(plan.registryRoot, 'cli'));
+  if (cli && !await registryNode(cli.path)) await enrollMissingCli(plan, cli, owner);
   await readHostRegistry(plan);
+  if (cli) await syncDirectory(plan.registryRoot);
   return true;
 }
 
@@ -220,7 +267,7 @@ export async function applyHostRegistry(plan: HostRegistryPlan): Promise<void> {
   }
   await protectedDirectory(parent, owner);
   if (await realpath(parent) !== parent) throw new Error('HOST_REGISTRY_DIRECTORY_INVALID');
-  if (await existingRegistry(plan)) return;
+  if (await existingRegistry(plan, owner)) return;
 
   const staged = await mkdtemp(join(parent, '.patrick-registry-'));
   const stagedPath = (path: string) => {
@@ -234,14 +281,7 @@ export async function applyHostRegistry(plan: HostRegistryPlan): Promise<void> {
       if (path !== staged) await mkdir(path, { mode: directory.mode });
     }
     for (const file of plan.files) {
-      const bytes = await fileBytes(file);
-      const descriptor = await open(stagedPath(file.path),
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-      try {
-        await descriptor.writeFile(bytes);
-        await descriptor.chmod(file.mode);
-        await descriptor.sync();
-      } finally { await descriptor.close(); }
+      await writeRegistryFile(stagedPath(file.path), file);
     }
     for (const directory of [...plan.directories].reverse()) {
       const path = stagedPath(directory.path);
@@ -252,7 +292,7 @@ export async function applyHostRegistry(plan: HostRegistryPlan): Promise<void> {
     try { await rename(staged, plan.registryRoot); }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '') ||
-          !await existingRegistry(plan)) throw error;
+          !await existingRegistry(plan, owner)) throw error;
     }
     await syncDirectory(parent);
   } finally {
@@ -269,10 +309,7 @@ export async function readHostRegistry(plan: HostRegistryPlan): Promise<readonly
   for (const [relativePath, entries] of [['cli', plan.directories] as const, ...controlledPaths]) {
     const path = join(plan.registryRoot, relativePath);
     if (entries.some(entry => entry.path === path)) continue;
-    const actual = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return undefined;
-    });
+    const actual = await registryNode(path);
     if (actual) throw new Error('HOST_REGISTRY_ENTRY_CONFLICT');
   }
   for (const directory of plan.directories) await protectedDirectory(directory.path, owner, directory.mode);

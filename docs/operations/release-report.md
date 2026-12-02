@@ -285,7 +285,7 @@ Hub 监督入口 `serveInstalledHubRole` 接受带 `allowHalfOpen` 的本机连�
 
 已核验发布材料的 `runtime/cli.mjs` 导出宿主登记的规划、写入和读回函数，供可信安装控制器调用。写入前核对 Node 的摘要，在同一父目录下生成完整的登记树，再原子发布。重复调用核验已有文件的属主、权限和摘要，内容冲突时停止。本机准入验证了损坏输入、并发重试、登记冲突和原生控制器读回。GitHub Actions 的系统域用例使用同一写入函数准备跨 UID 测试登记。Mac Pro 上的生产入口和账号仍需实际登记。
 
-宿主可在首次登记时提供 `cli.entry`。`patrick-host-controller run-cli doctor` 由登记所有者执行，固定读取私有的 `cli/entry.mjs`，以原样参数启动登记的 Node。控制器清理继承环境和额外文件描述符。入口在宿主注入已核验的安装登记和发布信任材料后，可用 `createInstalledCli(provisioning).run(process.argv.slice(2))` 分派命令，并返回 JSON 和退出码。启用 CLI 需要包含该入口的登记回执，登记树有冲突时安装器会阻止写入。Mac Pro 的 CLI 登记与安装验收待实测。
+宿主可在首次登记或补装维护入口时提供 `cli.entry`。补装时，登记所有者将原审核的登记和新入口传给 `planHostRegistry`，再调用 `applyHostRegistry`。安装器先复核既有 Node、账号、角色、监督入口、目录权限及摘要，再原子发布私有的 `cli/entry.mjs`。同一入口可重复登记，摘要冲突时停止。`patrick-host-controller run-cli doctor` 由登记所有者执行，控制器清理继承环境和额外文件描述符，再以原样参数启动登记的 Node。入口在宿主注入已核验的安装登记和发布信任材料后，可用 `createInstalledCli(provisioning).run(process.argv.slice(2))` 分派命令，并返回 JSON 和退出码。应用后用 `readHostRegistry` 核对登记摘要。登记 Mac 的系统域补装及升级仍待实测。
 
 登记 `serviceSupervisor` 后，控制器从 `ServiceControl` 接收 Unix 流监听器，核对监听状态、登记端点的属主、服务 GID 和 `0660` 权限，再将 fd 3 交给受保护的 `service-supervisor/entry.mjs`。当 `launchd` 发布的路径与内核报告的绑定名不同时，控制器通过登记端点核对连接对端的 UID 和绑定名。部署渲染器支持生成对应的 `launchd` 配置。
 

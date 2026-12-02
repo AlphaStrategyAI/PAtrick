@@ -121,6 +121,42 @@ describe.skipIf(process.platform !== 'darwin')('host role registry', { concurren
     await expect(readHostRegistry(plan)).resolves.toEqual(plan.files.map(file => ({ path: file.path, sha256: file.sha256 })));
   });
 
+  test('enrolls the missing maintenance CLI in place and preserves every existing registry node', async () => {
+    const registryRoot = join(root, 'existing-cli-enrollment');
+    const base = registration({ registryRoot, serviceSupervisor: { entry: roleEntry } });
+    const legacy = planHostRegistry(base);
+    await applyHostRegistry(legacy);
+    const original = await Promise.all([...legacy.directories, ...legacy.files].map(async ({ path }) => {
+      const info = await stat(path);
+      return { path, inode: info.ino, mode: info.mode, uid: info.uid };
+    }));
+
+    const cli = { entry: 'console.log("maintenance");' };
+    const plan = planHostRegistry({ ...base, cli });
+    await Promise.all([applyHostRegistry(plan), applyHostRegistry(plan)]);
+    await expect(readHostRegistry(plan)).resolves.toEqual(plan.files.map(file => ({ path: file.path, sha256: file.sha256 })));
+    await expect(applyHostRegistry(planHostRegistry({ ...base, cli: { entry: 'console.log("different");' } })))
+      .rejects.toThrow('HOST_REGISTRY_FILE_CONFLICT');
+    for (const node of original) {
+      const info = await stat(node.path);
+      expect({ inode: info.ino, mode: info.mode, uid: info.uid }).toEqual({ inode: node.inode, mode: node.mode, uid: node.uid });
+    }
+    expect(await readFile(join(registryRoot, 'cli', 'entry.mjs'), 'utf8')).toBe(cli.entry);
+  });
+
+  test('refuses to enroll the maintenance CLI when the existing role registration differs', async () => {
+    const registryRoot = join(root, 'conflicting-cli-enrollment');
+    const base = registration({ registryRoot });
+    const legacy = planHostRegistry(base);
+    await applyHostRegistry(legacy);
+    const plan = planHostRegistry({ ...base, cli: { entry: 'console.log("maintenance");' },
+      roles: { ...base.roles, worker: { ...base.roles.worker, entry: 'console.log("different");' } },
+    });
+    await expect(applyHostRegistry(plan)).rejects.toThrow('HOST_REGISTRY_FILE_CONFLICT');
+    await expect(stat(join(registryRoot, 'cli'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readHostRegistry(legacy)).resolves.toEqual(legacy.files.map(file => ({ path: file.path, sha256: file.sha256 })));
+  });
+
   test.for([
     { role: 'service', field: 'serviceSupervisor' },
     { role: 'worker', field: 'workerSupervisor' },
@@ -264,11 +300,11 @@ inline int fixture_activation(const char* key, int** descriptors, size_t* count)
       '}));',
       'process.exitCode = 5;',
     ].join('\n');
-    const plan = planHostRegistry(registration({
+    const enrolled = registration({
       registryRoot: executableRoot, node: { path: executable, sha256: sha256File(executable) },
-      cli: { entry: cliEntry },
-    }));
-    await applyHostRegistry(plan);
+    });
+    const plan = planHostRegistry({ ...enrolled, cli: { entry: cliEntry } });
+    await applyHostRegistry(planHostRegistry(enrolled));
     const header = join(root, 'registry.h');
     await writeFile(header, [
       '#define PATRICK_NATIVE_REGISTRY_TEST 1',
@@ -281,6 +317,8 @@ inline int fixture_activation(const char* key, int** descriptors, size_t* count)
     await chmod(controller, 0o555);
     const cliRoot = join(executableRoot, 'cli');
     const cliPath = join(cliRoot, 'entry.mjs');
+    await expect(exec(controller, ['run-cli', 'doctor'])).rejects.toMatchObject({ code: 78 });
+    await applyHostRegistry(plan);
     const descriptor = openSync(node, 'r');
     try {
       const args = ['--unsupported-fixture-option', '', '隔离 Vault #1'];
