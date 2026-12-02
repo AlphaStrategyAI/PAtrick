@@ -6,6 +6,7 @@ import {
   finalizeConsultationPaidResult, persistConsultationPaidResult, recoverConsultationPaidResults, type ConsultationPaidTerminal,
 } from '../../domain/src/consultations.js';
 import { createDelegationApi } from '../../domain/src/delegation.js';
+import { assertRunAdmission } from '../../executor/src/admission.js';
 import { consultationBackendAdmitted, consultationBackendMatches, runPaidConsultation, type ConsultationBackend } from '../../executor/src/consultation.js';
 import { parseTerminal } from '../../executor/src/wrapper.js';
 import { recordConsultationPartial } from '../../domain/src/consultations.js';
@@ -102,6 +103,8 @@ function createConsultationWorkerRuntime(
       send: (input: Parameters<ConsultationBackend['send']>[0]) => track(configuredBackend.send(input)),
     };
     if (options.signal?.aborted || !backend || !consultationBackendAdmitted(backend)) return;
+    if (backend.preflight && !await backend.preflight(combinedDeadline(hubTimeout))) return;
+    if (options.signal?.aborted) return;
     // The same slot is recovered after restart or an ambiguous claim response. Once a result
     // is staged, the next slot is deterministic and the old run can be replayed independently.
     const stagedRun = receipts.lastStagedRun();
@@ -134,7 +137,9 @@ function createConsultationWorkerRuntime(
     }
     const finished = await withLease(job, claimedAs, (signal) => execute(requestId, backend, signal));
     if (options.signal?.aborted) return;
-    await submit(binding, consultationHubResult(finished));
+    await submit(binding, finished === 'deferred' && admitted
+      ? deferConsultationScope(requestId, now(), admitted.deadlineAt)
+      : consultationHubResult(finished === 'deferred' ? null : finished));
   }
 
   async function withLease<T>(job: HubJob, claimedAs: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -168,7 +173,7 @@ function createConsultationWorkerRuntime(
 
   async function execute(
     requestId: string, backend: ConsultationBackend, signal: AbortSignal,
-  ): Promise<ConsultationPaidTerminal['status'] | null> {
+  ): Promise<ConsultationPaidTerminal['status'] | 'deferred' | null> {
     const admitted = admittedConsultation(db, requestId, now().toISOString());
     if (!admitted) {
       const finished = db.prepare("SELECT result_version FROM consultations WHERE request_id = ? AND status IN ('answered', 'failed')").get(requestId) as {
@@ -187,6 +192,10 @@ function createConsultationWorkerRuntime(
       let produced = '';
       const outcome = await runPaidConsultation({
         backend, grant, scope, text, signal,
+        assertDispatchAllowed() {
+          signal.throwIfAborted();
+          assertRunAdmission({ db, principal, now }, grant);
+        },
         // The answer is recorded as it is produced, so the owner can read it while
         // the consultation is still running. Only the parsed answer text is kept.
         onPartial: (chunk) => {
@@ -206,10 +215,11 @@ function createConsultationWorkerRuntime(
         settleResult: (reservationId, usage, result) => budget.settleCall(reservationId, usage,
           (receipt) => persistConsultationPaidResult(db, grant, receipt, usage, result)),
       });
+      if (outcome.claim === 'route_blocked') return 'deferred';
       if (outcome.settled !== 'settled') return null;
       return finalizeConsultationPaidResult(db, requestId, grant.result_version, now().toISOString());
     } catch (error) {
-      if (error instanceof Error && ['DENIED', 'NOT_FOUND', 'FORBIDDEN', 'BUDGET_EXHAUSTED'].includes(error.message)) return null;
+      if (error instanceof Error && ['DENIED', 'NOT_FOUND', 'FORBIDDEN', 'BUDGET_EXHAUSTED', 'EXECUTOR_ADMISSION_DENIED'].includes(error.message)) return null;
       throw error;
     }
   }

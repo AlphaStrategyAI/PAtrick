@@ -1,7 +1,7 @@
 import type { BudgetReceipt, CallReservation, Usage } from '../../domain/src/budget.js';
 import type { ConsultationPaidTerminal } from '../../domain/src/consultations.js';
 import type { ConsultationGrant } from '../../domain/src/delegation.js';
-import { dispatchPaidNext, hardBudgetAdmitted, type BillingBridge, type RouteProof } from '../harness/patrick-bridge.js';
+import { dispatchPaidNext, hardBudgetAdmitted, type BillingBridge, type PaidOutcome, type RouteProof } from '../harness/patrick-bridge.js';
 import { canonicalJson, evidenceSha256 } from './hash.js';
 import { completedRun, parseTerminal } from './wrapper.js';
 import type { BackendId, ObservedProcess, ProbeRecord } from './types.js';
@@ -33,6 +33,7 @@ export type ConsultationBackend = {
   route: RouteProof;
   routeId: string;
   pricing: FixedConsultationPricing;
+  preflight?(signal: AbortSignal): Promise<boolean>;
   send(input: {
     requestId: string;
     resultVersion: number;
@@ -41,6 +42,7 @@ export type ConsultationBackend = {
     text: string;
     fixedQuote: Readonly<{ chargeMicros: number; providerQuoteRef: string; evidenceSha256: string }>;
     signal: AbortSignal;
+    assertDispatchAllowed(): void;
     /** Reports each output chunk while the answer is still being produced. */
     onPartial?: (chunk: string) => void;
   } & ConsultationScope): Promise<{ terminal: ObservedProcess; usage: Usage | null }>;
@@ -74,12 +76,17 @@ export async function runPaidConsultation(input: {
   text: string;
   billing: BillingBridge;
   signal: AbortSignal;
+  assertDispatchAllowed(): void;
   /** Receives each output chunk while the answer is still being produced. */
   onPartial?: (chunk: string) => void;
   settleResult(reservationId: string, usage: Usage, terminal: ConsultationPaidTerminal): Promise<BudgetReceipt>;
-}) {
+}): Promise<PaidOutcome> {
   const { backend, grant } = input;
   if (!consultationBackendMatches(backend, input.scope) || !grant.allowed_domains.includes(input.scope.dataDomain)) throw new Error('CONSULTATION_BACKEND_BLOCKED');
+  if (input.signal.aborted || (backend.preflight && !await backend.preflight(input.signal))) {
+    return { claim: 'route_blocked', sent: false, reservationId: null, settled: 'none', outbound: 0 };
+  }
+  input.assertDispatchAllowed();
   const callId = `consultation:${grant.request_id}`;
   const fixedQuote = Object.freeze({
     chargeMicros: backend.pricing.terms.chargeMicros,
@@ -115,9 +122,11 @@ export async function runPaidConsultation(input: {
     network: {
       async send(permit) {
         try {
+          input.assertDispatchAllowed();
           const { terminal, usage } = await sendUntilAborted(backend, {
             ...input.scope, requestId: grant.request_id, resultVersion: grant.result_version,
             callId: permit.callId, reservationId: permit.reservationId, text: input.text, fixedQuote, signal: input.signal,
+            assertDispatchAllowed: input.assertDispatchAllowed,
             onPartial: input.onPartial,
           });
           const verifiedUsage = usage && usage.amount_micros === call.amountMicros && usage.proof.length > 0 && usage.usage_id.length > 0;

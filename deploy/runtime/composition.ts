@@ -18,7 +18,7 @@ export {
 import type { SelectedRuntimePaths } from './role-launch.js';
 import { admitSupervisedServiceSelection, serviceIdentityDigest, type SupervisedServiceRegistration } from './service-handoff.js';
 import { bindNativeExecutor, type NativeExecutorRegistration } from './native-executor.js';
-export type { NativeExecutorRegistration } from './native-executor.js';
+export { nativeConsultationRouteSha256, type NativeExecutorRegistration } from './native-executor.js';
 export type {
   OwnerBootstrapUnavailableCode, ServiceHandoffAuthority, ServiceOwnerBootstrapResult, SupervisedServiceRegistration,
 } from './service-handoff.js';
@@ -127,6 +127,11 @@ export type RuntimeProvisioningInput = Readonly<{
 export type RuntimeProvisioning = Readonly<{
   registration: RuntimeRegistration;
   host: RegisteredHost;
+}>;
+
+type NativeServicePorts = Readonly<{
+  inspect: CreateAppOptions['executorProbes'];
+  consultation: NonNullable<RuntimeProvisioningInput['worker']>['backend'];
 }>;
 
 type RuntimeStorageOptions = Pick<CreateAppOptions, 'databasePath' | 'credentialDirectory' | 'recoveryRuntime' | 'assertStartupAllowed' | 'openMain' | 'signal'>;
@@ -1057,11 +1062,13 @@ export function createControllerSelectedServiceProvisioning(input: RuntimeProvis
       packageSha256: paths.packageSha256, serviceUid: selection.uid,
     },
   }) : undefined;
-  return provisionSelectedRuntime(input, registration, paths, assertCurrent, native?.inspect);
+  return provisionSelectedRuntime(input, registration, paths, assertCurrent, native && {
+    inspect: native.inspect, consultation: native.bindConsultation(() => input.worker?.backend),
+  });
 }
 
 function provisionSelectedRuntime(input: RuntimeProvisioningInput, registration: RuntimeRegistration,
-  paths: SelectedRuntimePaths, assertServiceSelected?: () => void, executorProbes?: CreateAppOptions['executorProbes']): RuntimeProvisioning {
+  paths: SelectedRuntimePaths, assertServiceSelected?: () => void, nativeExecutor?: NativeServicePorts): RuntimeProvisioning {
   const service = { ...input.service };
   const { operationalRecoveryHub } = input;
   if (!sameIdentity(registration.identity, paths.identity) || registration.dataRoot !== paths.dataRoot ||
@@ -1069,7 +1076,7 @@ function provisionSelectedRuntime(input: RuntimeProvisioningInput, registration:
       (operationalRecoveryHub && operationalRecoveryHub.physicalPath !== paths.operationalHubPath)) {
     throw new Error('INSTALLED_ROLE_PROVISIONING_MISMATCH');
   }
-  return provisionRuntime({ ...input, registration, service, operationalRecoveryHub }, paths.localAnswersPath, assertServiceSelected, executorProbes);
+  return provisionRuntime({ ...input, registration, service, operationalRecoveryHub }, paths.localAnswersPath, assertServiceSelected, nativeExecutor);
 }
 
 function nativeExecutorDoctor(input: RuntimeProvisioningInput, identity: HostIdentity) {
@@ -1108,7 +1115,7 @@ function nativeExecutorDoctor(input: RuntimeProvisioningInput, identity: HostIde
 }
 
 function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?: string, assertServiceSelected?: () => void,
-  executorProbes?: CreateAppOptions['executorProbes']): RuntimeProvisioning {
+  nativeExecutor?: NativeServicePorts): RuntimeProvisioning {
   const { registration, hostCapabilities = {}, operationalRecoveryHub, service, worker } = input;
   const controlledService = assertServiceSelected !== undefined;
   if (!registration) throw new Error('HOST_REGISTRATION_REQUIRED');
@@ -1240,7 +1247,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     };
   }
   const serviceOptions: CreateAppOptions = {
-    ...storageOptions, browserAuthority, localAnswersPath, executorProbes,
+    ...storageOptions, browserAuthority, localAnswersPath, executorProbes: nativeExecutor?.inspect,
     openMain: maintenance && ((path) => maintenance.openMain('service', path)),
     openLocalAnswers: maintenance?.openLocalAnswers,
     recoveryRuntime: maintenance?.roleRuntime('service') ?? recoveryRuntime,
@@ -1254,7 +1261,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
       consultationWorker: {
         mode: 'manual',
         hub: createHubClient(registrationData.operationalHub.origin, Object.freeze({ ...worker.keys })),
-        backend: worker.backend,
+        backend: nativeExecutor?.consultation,
       },
     } : {}),
     bindRecoveryOperations(resources) {
@@ -1277,7 +1284,10 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
     serviceOptions: Object.freeze(serviceOptions),
     assertCliRecoveryCurrent,
     upgradePreview: upgrades?.preview,
-    ...(worker && !controlledService ? { worker: Object.freeze({ ...worker, keys: Object.freeze({ ...worker.keys }) }) } : {}),
+    ...(worker && !controlledService ? {
+      worker: Object.freeze({ ...worker, keys: Object.freeze({ ...worker.keys }),
+        backend: registration.profile === 'test' ? worker.backend : undefined }),
+    } : {}),
   }));
   return result;
 }

@@ -1,6 +1,7 @@
 import { bindRegistration } from '../lib/doctor.mjs';
 import { canonicalize } from '../lib/release.mjs';
 import { evidenceSha256 } from '../../packages/executor/src/hash.js';
+import { consultationBackendAdmitted, type ConsultationBackend } from '../../packages/executor/src/consultation.js';
 import {
   verifyNativeExecutorAdmission, type NativeExecutorAdmission, type NativeExecutorAdmissionRequest, type NativeExecutorReadback,
   type NativeExecutorSelection,
@@ -14,11 +15,25 @@ export type NativeExecutorRegistration = Readonly<{
     receipt?: unknown;
     current?: NativeExecutorReadback;
   }>>;
+  consultation?: Readonly<{
+    request: NativeExecutorAdmissionRequest;
+    launch(input: Parameters<ConsultationBackend['send']>[0], runtime: NativeExecutorReadback):
+      ReturnType<ConsultationBackend['send']>;
+  }>;
 }>;
 
 type Decision = NativeExecutorAdmission | Readonly<{
   status: 'blocked'; reason: 'operation_unregistered' | 'readback_unavailable';
 }>;
+
+type Observation = { decision: Decision; readback?: { receipt: unknown; current: NativeExecutorReadback } };
+
+export function nativeConsultationRouteSha256(backend: ConsultationBackend): string {
+  return evidenceSha256(canonicalize({
+    backend: backend.admission.backend, scope: backend.scope, routeId: backend.routeId, route: backend.route,
+    quoteSha256: backend.pricing.evidenceSha256,
+  }));
+}
 
 export function bindNativeExecutor(options: {
   registration: () => NativeExecutorRegistration | undefined;
@@ -45,25 +60,77 @@ export function bindNativeExecutor(options: {
     return selected;
   };
 
-  async function observe(request: NativeExecutorAdmissionRequest, signal?: AbortSignal): Promise<{
-    decision: Decision; version: string | null;
-  }> {
+  function verify(request: NativeExecutorAdmissionRequest, receipt: unknown, current: NativeExecutorReadback | undefined) {
+    return verifyNativeExecutorAdmission({ request, receipt, current, now, authority: { publicKey, readCurrentSelection } });
+  }
+
+  async function observe(request: NativeExecutorAdmissionRequest, signal?: AbortSignal): Promise<Observation> {
     const expected = requests.get(canonicalize(request));
-    if (!configured || !expected) return { decision: { status: 'blocked', reason: 'operation_unregistered' }, version: null };
+    if (!configured || !expected) return { decision: { status: 'blocked', reason: 'operation_unregistered' } };
     try { readCurrentSelection(); }
-    catch { return { decision: { status: 'blocked', reason: 'selection_unavailable' }, version: null }; }
+    catch { return { decision: { status: 'blocked', reason: 'selection_unavailable' } }; }
     const timeout = AbortSignal.timeout(5000);
     const stopped = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => { abort = () => reject(stopped.reason); });
+    stopped.addEventListener('abort', abort, { once: true });
     try {
       stopped.throwIfAborted();
-      const { receipt, current } = await configured.read(Object.freeze({ ...expected }), stopped);
+      const readback = await Promise.race([cancelled, configured.read(Object.freeze({ ...expected }), stopped)]);
       stopped.throwIfAborted();
-      const decision = verifyNativeExecutorAdmission({ request: expected, receipt, current, now,
-        authority: { publicKey, readCurrentSelection } });
-      return { decision, version: decision.status === 'verified' ? current!.version : null };
+      const { receipt, current } = readback;
+      const decision = verify(expected, receipt, current);
+      return decision.status === 'verified' && current
+        ? { decision, readback: { receipt: structuredClone(receipt), current: structuredClone(current) } }
+        : { decision };
     } catch {
-      return { decision: { status: 'blocked', reason: 'readback_unavailable' }, version: null };
+      return { decision: { status: 'blocked', reason: 'readback_unavailable' } };
+    } finally {
+      stopped.removeEventListener('abort', abort);
     }
+  }
+
+  function bindConsultation(readBackend: () => ConsultationBackend | undefined): ConsultationBackend | undefined {
+    const port = configured?.consultation;
+    const owner = bindRegistration(readBackend);
+    const backend = owner.value;
+    if (!port || !backend || !consultationBackendAdmitted(backend)) return;
+    const { request } = port;
+    const quote = backend.pricing;
+    if (accountId !== backend.scope.accountId || request.dataDomain !== backend.scope.dataDomain ||
+        request.operation !== 'consult' || request.mode !== 'start' || request.backend !== backend.admission.backend ||
+        request.authRouteSha256 !== nativeConsultationRouteSha256(backend) || !requests.has(canonicalize(request))) return;
+
+    return {
+      ...backend,
+      async preflight(signal) {
+        try {
+          owner.validate();
+          const { decision } = await observe(request, signal);
+          owner.validate();
+          return decision.status === 'verified';
+        } catch {
+          return false;
+        }
+      },
+      async send(input) {
+        if (input.accountId !== accountId || input.dataDomain !== request.dataDomain ||
+            input.fixedQuote.chargeMicros !== quote.terms.chargeMicros ||
+            input.fixedQuote.providerQuoteRef !== quote.terms.providerQuoteRef ||
+            input.fixedQuote.evidenceSha256 !== quote.evidenceSha256) throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+        const { readback } = await observe(request, input.signal);
+        if (!readback) throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+        const { receipt, current } = readback;
+        const assertDispatchAllowed = () => {
+          input.signal.throwIfAborted();
+          owner.validate();
+          input.assertDispatchAllowed();
+          if (verify(request, receipt, current).status !== 'verified') throw new Error('NATIVE_EXECUTOR_LAUNCH_BLOCKED');
+        };
+        assertDispatchAllowed();
+        return port.launch({ ...input, assertDispatchAllowed }, structuredClone(current));
+      },
+    };
   }
 
   const inspect: ExecutorReadinessProbe = async (scope, signal) => {
@@ -78,12 +145,12 @@ export function bindNativeExecutor(options: {
       const operations = checks.map(({ request, decision }) => ({ operation: request.operation, mode: request.mode,
         status: decision.status, reason: decision.status === 'blocked' ? decision.reason : null }));
       const observation = JSON.stringify(operations);
-      return { ...item, status: ready ? 'verified' : 'blocked', version: ready?.version ?? null,
+      return { ...item, status: ready ? 'verified' : 'blocked', version: ready?.readback?.current.version ?? null,
         reason: ready ? null : operations[0]!.reason, observation, evidenceSha256: evidenceSha256(observation), operations };
     });
   };
 
-  return Object.freeze({ inspect, async check(request: NativeExecutorAdmissionRequest, signal?: AbortSignal) {
+  return Object.freeze({ inspect, bindConsultation, async check(request: NativeExecutorAdmissionRequest, signal?: AbortSignal) {
     return (await observe(request, signal)).decision;
   } });
 }

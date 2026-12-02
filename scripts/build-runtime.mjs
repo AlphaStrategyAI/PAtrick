@@ -69,6 +69,7 @@ const entries = Object.freeze({
 });
 const hostSources = ['deploy/host/launchd.ts', 'deploy/host/registry.ts', 'deploy/host/restore.ts', 'deploy/host/role-lifecycle.ts', 'deploy/host/uninstall.ts'];
 const maintenanceReadbackSource = 'deploy/runtime/maintenance-readback.ts';
+const nativeExecutorSource = 'deploy/runtime/native-executor.ts';
 const upgradeResearchSource = 'deploy/runtime/upgrade-research.ts';
 const vaultKitResolver = 'packages/integrations/vault/kit-path.ts';
 const vaultRootIdentity = 'packages/integrations/vault/root-identity.ts';
@@ -95,6 +96,7 @@ const sourceRoots = Object.freeze([
   'deploy/runtime/lifecycle-generation.ts',
   'deploy/runtime/lifecycle-journal.ts',
   maintenanceReadbackSource,
+  nativeExecutorSource,
   'deploy/runtime/install-preview.ts',
   'deploy/runtime/role-launch.ts',
   'deploy/runtime/service-handoff.ts',
@@ -275,7 +277,7 @@ async function captureSource(root, commit, profile) {
   const templatePaths = deployment.completeProfile(profile)
     ? [...Object.values(deployment.deploymentPaths), preflight.source, ...deployment.vaultKitPaths] : [];
   const committed = sourceTree(root, commit, templatePaths);
-  const allowedAdditions = [...Object.values(entries), ...recipePaths, ...hostSources, maintenanceReadbackSource, 'deploy/lib/deployment-templates.d.mts',
+  const allowedAdditions = [...Object.values(entries), ...recipePaths, ...hostSources, maintenanceReadbackSource, nativeExecutorSource, 'deploy/lib/deployment-templates.d.mts',
     'deploy/runtime/vault-init-cli.ts', 'deploy/runtime/role-launch.ts', 'deploy/runtime/service-handoff.ts', 'deploy/runtime/local-admission.ts',
     'deploy/runtime/hub-process.ts', upgradeResearchSource, vaultKitResolver, vaultRootIdentity, ...templatePaths];
   const paths = [...new Set([...committed.keys(), ...allowedAdditions])].sort();

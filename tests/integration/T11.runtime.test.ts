@@ -1,15 +1,19 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { createApp, createAuthenticatedConsultationMcp } from '../../apps/service/src/app.js';
 import { issueBootstrapTicket, issueCallerSession, ORIGIN } from '../../apps/service/src/auth.js';
+import { bindNativeExecutor, nativeConsultationRouteSha256 } from '../../deploy/runtime/native-executor.js';
 import { canonicalPayload, type Json } from '../../packages/contracts/src/envelope.js';
 import { createBudgetApi } from '../../packages/domain/src/budget.js';
 import { createConsultationApi } from '../../packages/domain/src/consultations.js';
 import { createDelegationApi } from '../../packages/domain/src/delegation.js';
 import { fixedConsultationQuoteHash, type ConsultationBackend, type FixedConsultationQuoteTerms } from '../../packages/executor/src/consultation.js';
+import {
+  nativeExecutorCapabilityBytes, type NativeExecutorAdmissionRequest, type NativeExecutorCapability,
+} from '../../packages/executor/src/native-admission.js';
 import { createCredentialStore } from '../../packages/host/src/credentials.js';
 import { CONSULTATION_RULE, HUB_SOURCE, type HubClient, type HubWireEvent } from '../../packages/integrations/autoloop/client.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
@@ -59,6 +63,54 @@ function backend(send: (signal: AbortSignal) => Promise<{ exitCode: number; prov
       };
     },
   };
+}
+
+function nativeLane(configured: ConsultationBackend, now: () => Date, launch: ConsultationBackend['send']) {
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const selection = {
+    os: 'darwin', arch: 'arm64', hostId: 'registered-mac', installationId: 'install', generationId: 'generation',
+    identitySha256: digest('identity'), selectionSha256: digest('selection'), packageSha256: digest('package'), serviceUid: 420,
+  } as const;
+  const request: NativeExecutorAdmissionRequest = {
+    backend: configured.admission.backend, operation: 'consult', mode: 'start', dataDomain: DOMAIN,
+    authRouteSha256: nativeConsultationRouteSha256(configured), fileScopeSha256: digest('files'),
+    destinationScopeSha256: digest('destinations'),
+  };
+  const capability: NativeExecutorCapability = {
+    format: 'patrick-native-executor-capability-v1', evidenceSha256: digest('observations'), observedAt: NOW, expiresAt: EXPIRED,
+    runtime: {
+      selection: { ...selection, desktopUid: 501 }, invocation: request, uid: 421, gid: 421, administrator: false,
+      version: 'fixture', binarySha256: digest('binary'), profileSha256: digest('profile'),
+      configSha256: digest('config'), policySha256: digest('policy'),
+    },
+  };
+  const key = generateKeyPairSync('ed25519');
+  const receipt = { capability, signature: sign(null, nativeExecutorCapabilityBytes(capability), key.privateKey).toString('base64') };
+  const state = { available: false, checks: 0, legacyLaunches: 0 };
+  const legacy: ConsultationBackend = {
+    ...configured,
+    async send(input) {
+      state.legacyLaunches += 1;
+      return configured.send(input);
+    },
+  };
+  const registration = {
+    desktopUid: 501, requests: [request], consultation: { request, launch },
+    async read() {
+      state.checks += 1;
+      return { current: capability.runtime, receipt: state.available ? receipt : undefined };
+    },
+  };
+  const native = bindNativeExecutor({
+    registration: () => registration, identity: { accountId: owner.account_id, domains: [DOMAIN] }, selection,
+    publicKey: key.publicKey.export({ type: 'spki', format: 'pem' }), now, assertCurrent() {},
+  });
+  const paid = native.bindConsultation(() => legacy);
+  expect(paid).toBeDefined();
+  expect(native.bindConsultation(() => ({
+    ...legacy, pricing: fixedPricing({ ...legacy.pricing.terms, chargeMicros: legacy.pricing.terms.chargeMicros + 1 }),
+  }))).toBeUndefined();
+  return { state, paid: paid! };
 }
 
 function hubBoundary(options: { loseFirstAck?: boolean; neverClaim?: boolean; loseFirstHeartbeat?: boolean; runId?: number } = {}) {
@@ -232,6 +284,71 @@ test('the configured service retries the hub ACK and answers once in the consult
     expect(fx.db.prepare("SELECT COUNT(*) AS n FROM stage_events WHERE work_id = 'W-runtime'").get()).toEqual({ n: 0 });
     expect(fx.db.prepare("SELECT awaiting_answer FROM work_generations WHERE work_id = 'W-runtime'").get()).toEqual({ awaiting_answer: 1 });
   } finally {
+    fx.close();
+  }
+});
+
+test('keeps a consultation queued and the budget untouched until native launch is admitted', async () => {
+  const fx = fixture();
+  const hub = hubBoundary();
+  let sends = 0;
+  const provider = backend(async () => {
+    sends += 1;
+    return { exitCode: 0, provedUsage: true };
+  });
+  const { state, paid } = nativeLane(provider, fx.now, (input) => {
+    input.assertDispatchAllowed();
+    return provider.send(input);
+  });
+  try {
+    const requestId = await createThroughHttp(fx.start(hub, paid), fx);
+    await expect.poll(() => hub.posted.length).toBe(1);
+    await expect.poll(() => state.checks).toBeGreaterThan(0);
+    expect(hub.claimed).toHaveLength(0);
+    expect(paidLedger(fx, requestId)).toBeUndefined();
+    expect(sends).toBe(0);
+
+    state.available = true;
+    await expect.poll(() => hub.settled.size).toBe(1);
+    expect(paidLedger(fx, requestId)).toMatchObject({ status: 'settled', spent_micros: 137 });
+    expect(sends).toBe(1);
+    expect(state.legacyLaunches).toBe(0);
+  } finally {
+    fx.close();
+  }
+});
+
+test('refuses to start the native model after the consultation was cancelled during launch preparation', async () => {
+  const fx = fixture();
+  const hub = hubBoundary();
+  let entered!: () => void;
+  let release!: () => void;
+  const preparing = new Promise<void>((resolve) => { entered = resolve; });
+  const unblocked = new Promise<void>((resolve) => { release = resolve; });
+  let sends = 0;
+  const provider = backend(async () => {
+    sends += 1;
+    return { exitCode: 0, provedUsage: true };
+  });
+  const { state, paid } = nativeLane(provider, fx.now, async (input) => {
+    entered();
+    await unblocked;
+    input.assertDispatchAllowed();
+    return provider.send(input);
+  });
+  try {
+    state.available = true;
+    const requestId = await createThroughHttp(fx.start(hub, paid), fx);
+    await preparing;
+    expect(paidLedger(fx, requestId)).toMatchObject({ dispatched_at: NOW, spent_micros: 0 });
+    expect(await createConsultationApi(fx.db, { now: fx.now }).cancelConsultation(owner, requestId, 0)).toBe(true);
+    release();
+    await expect.poll(() => hub.settled.size).toBe(1);
+    expect(paidLedger(fx, requestId)).toMatchObject({ status: 'uncertain', spent_micros: 0 });
+    expect(sends).toBe(0);
+    expect(state.legacyLaunches).toBe(0);
+  } finally {
+    release();
     fx.close();
   }
 });
