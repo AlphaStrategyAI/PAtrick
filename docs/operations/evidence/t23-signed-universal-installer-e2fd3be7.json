@@ -43,6 +43,16 @@
   },
   "scope": "isolated-readback-and-native-runtime-probe",
   "distribution": "local-archive-pending-trusted-channel",
-  "httpsReadback": "pending",
+  "httpsReadback": {
+    "observedAt": "2026-12-02T14:37:57Z",
+    "environment": "isolated-candidate-loopback",
+    "packageSha256": "96e9463085942d073a9cd61bc9a25019dfd775edc532da3fc77ddee05630e6f0",
+    "exitCode": 0,
+    "health": 200,
+    "web": 200,
+    "anonymousSession": 401,
+    "wrongHost": 421,
+    "untrustedCertificate": "rejected"
+  },
   "installedHostAcceptance": "pending"
 }

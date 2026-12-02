@@ -8,7 +8,7 @@
 
 提交 `e2fd3be7` 的 `arm64` 与 `x64` 托管构建均通过。独立下载后各复核归档摘要、读回回执、清单摘要、原生控制器架构和随包 Node/SQLite 版本，再用本机专用发布密钥签出两份正式包。两份包按同一份独立登记的验收文件联合验签通过，错签名方与互换架构均被拒绝。签名包摘要固定为 `arm64` `96e94630…` 与 `x64` `00016ec9…`，后续 T25 与 T26 必须引用这两个摘要。[双架构正式签名回执](evidence/t23-signed-darwin-e2fd3be7.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46892629047)
 
-同日用该专用发布密钥签出通用 `patrick-install`。入口内置同一公钥，绑定两份已签载荷、各自控制器、随包 Node/Caddy、清单和 SBOM。归档解包后复验入口签名，并拒绝改动签名与放入 `arm64` 槽位的 `x64` 载荷。`arm64` 运行时探针加载 Node `v26.13.0`、SQLite `3.53.2`、Caddy `v2.11.9`、首装 CLI 和 Autoloop 闭包。归档仍保存在本机，可信分发、回环 HTTPS、系统登记和本人首登待验收。[通用入口读回](evidence/t23-signed-universal-installer-e2fd3be7.json)
+同日用该专用发布密钥签出通用 `patrick-install`。入口内置同一公钥，绑定两份已签载荷、各自控制器、随包 Node/Caddy、清单和 SBOM。归档解包后复验入口签名，并拒绝改动签名与放入 `arm64` 槽位的 `x64` 载荷。`arm64` 运行时探针加载 Node `v26.13.0`、SQLite `3.53.2`、Caddy `v2.11.9`、首装 CLI 和 Autoloop 闭包。用同一包的 Caddy、Service、Web 和临时本机证书完成隔离 HTTPS 验证，健康页和工作台返回 `200`，匿名会话返回 `401`，错 Host 返回 `421`，不信任证书的客户端连接被拒。可信分发、系统登记和本人首登待验收。[通用入口读回](evidence/t23-signed-universal-installer-e2fd3be7.json)
 
 同日在登记 Mac 上以管理员只读方式取得两份脱敏启动日志。Service 的失败阶段定位到 `validateSupervisedServiceAccount` 的安装根节点核验：登记的 `rootNode` 仍记录重启前的设备号，而当前卷设备号已变化，因此按节点身份比较拒绝启动。Hub 的失败发生在 `runSupervisedHubRole` 打开 `/dev/fd/3` 时返回 `EACCES`：登记的 `role-client.mjs` 仍是用旧版先重开描述符的实现。两项都落在旧安装包 `de58e40d` 的代码路径上，宿主登记需按新签名的后继包更新，而不是修改运行时判断。
 
