@@ -93,6 +93,42 @@
       "exitCode": 0
     }
   },
+  "admissionWithSignedUpgrade": {
+    "observedOn": "2026-12-03",
+    "checkoutCommit": "b72b0bf141edad4fa1b1413ed7c80057be7044d9",
+    "node": "v26.13.0",
+    "predecessorPackageSha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+    "successorPackageSha256": "624a668e5f71d8834787b8d07a1e1a8f4133bda9588d291f12fae2c7124b8c65",
+    "fullRun": {
+      "command": "vitest run tests/admission --maxWorkers=3 --reporter=dot",
+      "passed": 719,
+      "failed": 1,
+      "skipped": 77,
+      "exitCode": 1,
+      "failure": {
+        "scenario": "a registered upgrade publishes a signed successor against the frozen cut (cut fault: false)",
+        "expectedCode": "UPGRADE_HUB_REPLAYED",
+        "observedCode": "UPGRADE_RESEARCH_CANARY_PASSED",
+        "omittedSuccessorFixtureOption": "researchCanary"
+      }
+    },
+    "researchCanaryRecheck": {
+      "command": "vitest run tests/admission/T23-lifecycle-generation.test.ts -t 'a registered upgrade publishes a signed successor against the frozen cut' --maxWorkers=1 --reporter=verbose",
+      "successorFixtureOptions": {
+        "researchCanary": true
+      },
+      "scenarios": [
+        "false",
+        "true",
+        "empty-log",
+        "answer-mismatch",
+        "selection"
+      ],
+      "passed": 5,
+      "excludedByFilter": 39,
+      "exitCode": 0
+    }
+  },
   "installedHostAcceptance": "pending",
   "providerPilotAcceptance": "pending",
   "promotion": "pending"
