@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { generateKeyPairSync, sign, verify } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { closeSync, cpSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -19,6 +19,7 @@ import { canonicalize, sha256 } from '../../deploy/lib/release.mjs';
 import { deriveRuntimeStaging, leased, stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate } from '../../deploy/lib/emitted-release.mjs';
 import type { ExclusiveRuntimeStaging } from '../../deploy/lib/emitted-release.mjs';
 import { autoloopHub } from '../../deploy/lib/deployment-templates.mjs';
+import { createLaunchdLifecycleEvidence, launchdEvidenceId } from '../../deploy/host/launchd.js';
 import { createInstalledCli } from '../../deploy/runtime/cli.js';
 import { createFirstInstallCli, createRuntimeProvisioning } from '../../deploy/runtime/composition.js';
 import { autoloopHubDatabase, autoloopHubDirectory, canRestoreOldRelease, createGenerationReader, createGenerationStore,
@@ -218,6 +219,42 @@ test('preserves a foreign current and an operation authorization substituted for
   await expect(store.select(h.signed(store.order('other', null, 'one')))).rejects.toThrow();
   expect(readdirSync(join(h.root, 'history'))).toEqual(['install.json']);
 });
+
+test.each(['start', 'stop', 'uninstall'] as const)(
+  'reads generation history alongside a retained launchd %s observation', async command => {
+    const h = host();
+    const path = join(h.root, 'history');
+    const root = { path, device: Number(h.e.stores.history.device), inode: Number(h.e.stores.history.inode) };
+    const observation = createLaunchdLifecycleEvidence(root, command);
+    const planSha256 = 'a'.repeat(64);
+    const operationId = `${command}-verified`;
+    const key = createPublicKey(h.e.publicKey);
+    const registration: LifecycleRegistration = {
+      root, identity: { ...h.e.identity, installationId: h.e.installationId },
+      plan: { command, targetId: h.e.installationId, expectedGeneration: 'one', planSha256,
+        nextGeneration: null, releaseSha256: null },
+      authority: { keyId: 'local', async verify(bytes, signature) {
+        return verify(null, bytes, key, Buffer.from(signature, 'base64'));
+      } },
+      evidence: observation.evidence,
+    };
+    const journal = createLifecycleJournal(() => registration, { sign: h.signer.signRecord });
+    const request = { command, operationId, targetId: h.e.installationId, planSha256, expectedGeneration: 'one' };
+    await journal.reserve(request);
+    const claim = await journal.claim(request);
+    if (claim.status !== 'claimed') throw new Error('expected signed claim');
+    const evidenceId = launchdEvidenceId(command, operationId);
+    const evidencePath = join(path, evidenceId + '.json');
+    await observation.record(claim.subject, evidenceId);
+    const before = readFileSync(evidencePath);
+    const reader = createGenerationReader(h.e, h.owner);
+    await expect(reader.observe()).resolves.toEqual({ current: null, pending: null, historical: null });
+    await expect(journal.markCompleted(claim.token, evidenceId)).resolves.toMatchObject({ status: 'completed' });
+    expect(readFileSync(evidencePath)).toEqual(before);
+    writeFileSync(join(path, launchdEvidenceId(command, 'different-operation') + '.json'), before, { mode: 0o600 });
+    await expect(reader.observe()).rejects.toThrow();
+  },
+);
 
 // The complete native release is supplied by the release-evidence job, independently
 // of the selection signer. The portable refusal tests above require no native fixture.

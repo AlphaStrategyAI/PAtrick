@@ -9,7 +9,7 @@ import { bindRegistration } from '../lib/doctor.mjs';
 import { checkRuntimeAcl } from '../lib/emitted-release.mjs';
 import { matchesInstalledDevice, type InstalledVolume } from '../lib/installed-volume.mjs';
 import type { RetirePriorBootServiceSession } from '../runtime/lifecycle-generation.js';
-import { bindLifecycleHistoryRoot, type LifecycleEvidenceSubject, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
+import { bindLifecycleHistoryRoot, lifecycleRecordName, type LifecycleEvidenceSubject, type LifecycleRegistration } from '../runtime/lifecycle-journal.js';
 import { canonical, digest } from '../../packages/host/src/recovery/files.js';
 
 export const launchdStopOrder = Object.freeze([
@@ -310,6 +310,26 @@ export async function withStoppedLaunchdJobs(
 type EvidenceCommand = 'start' | 'stop' | 'uninstall';
 const evidenceVersions = { start: 'launchd-start-v1', stop: 'launchd-stop-v1', uninstall: 'uninstall-removal-v1' };
 export const launchdEvidenceId = (command: EvidenceCommand, operationId: string) => `${command}-${digest(operationId)}`;
+
+export async function isLaunchdLifecycleObservation(name: string, directory: LaunchDirectory, installationId: string,
+  read: (name: string) => Promise<Buffer | undefined>) {
+  const command = /^(start|stop|uninstall)-[a-f0-9]{64}\.json$/u.exec(name)?.[1] as EvidenceCommand | undefined;
+  if (!command) return false;
+  const bytes = await read(name);
+  if (!bytes) return false;
+  const observation = JSON.parse(bytes.toString()) as { subject?: LifecycleEvidenceSubject; id?: string } | null;
+  const subject = observation?.subject;
+  const binding = subject?.binding;
+  if (!subject || !binding || binding.protocol !== 'patrick-installed-lifecycle-v1' ||
+    binding.plan?.command !== command || binding.evidenceVersion !== evidenceVersions[command] ||
+    binding.identity?.installationId !== installationId || !binding.root || canonical(binding.root) !== canonical(directory) ||
+    typeof binding.operationId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(binding.operationId) ||
+    !/^[a-f0-9]{64}$/u.test(subject.claimSha256)) return false;
+  const id = launchdEvidenceId(command, binding.operationId);
+  if (name !== `${id}.json` || observation?.id !== id || !bytes.equals(Buffer.from(canonical({ subject, id })))) return false;
+  const claim = await read(lifecycleRecordName(binding.operationId, 'claim'));
+  return claim !== undefined && digest(claim) === subject.claimSha256;
+}
 
 export function createLaunchdLifecycleEvidence(root: LaunchDirectory, command: EvidenceCommand, volume?: LifecycleRegistration['volume']) {
   const registration = { root, volume };

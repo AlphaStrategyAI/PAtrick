@@ -12,6 +12,7 @@ import { upgradeAnswerReplayTrailer, upgradeResearchCanaryTrailer } from '../lib
 import { checkRuntimeAcl, createInstalledRootOwner, deriveRuntimeStaging, leased, publishStagedDeployment, requireCurrentRuntimeInventory,
   stageVerifiedEmittedRuntime, verifyEmittedRuntimeCandidate, withPublishedDeployment } from '../lib/emitted-release.mjs';
 import type { AdmittedDeployment, DarwinTarget, EmittedReleaseExpectation, EmittedReleaseTrustPolicy, ExclusiveRuntimeStaging, RuntimeLease } from '../lib/emitted-release.mjs';
+import { isLaunchdLifecycleObservation } from '../host/launchd.js';
 import { bindRegistration, projectIdentity, type HostIdentity } from '../lib/doctor.mjs';
 import { bindInstalledVolume, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import { loadAutoloopKernel, replayAutoloopProjection } from './autoloop-kernel.js';
@@ -24,7 +25,7 @@ type Lease = RuntimeLease;
 
 const format = 'patrick-installed-selection-v1' as const;
 const maxRecords = 4096;
-const maxInstallJournalFiles = 3;
+const maxLifecycleHistoryFiles = maxRecords * 4;
 const recordLimit = 8 * 1024;
 const dataFiles = ['service.sqlite', 'answers.sqlite'] as const;
 export const serviceDataDirectory = 'service';
@@ -1203,16 +1204,28 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
   function uncertain(operationId: string) {
     return Object.assign(new Error('GENERATION_SELECTION_UNCERTAIN'), { code: 'GENERATION_SELECTION_UNCERTAIN', operationId });
   }
-  function selectionHistory() {
+  async function selectionHistory(lease: Lease) {
     const entries = readdirSync(history, { withFileTypes: true });
-    requireValue(entries.length <= maxRecords * 2 + maxInstallJournalFiles);
-    const selection = entries.filter(entry => !entry.isFile() || !isLifecycleRecordName(entry.name));
-    requireValue(selection.length <= maxRecords * 2);
-    return selection.map(entry => entry.name);
+    requireValue(entries.length <= maxRecords * 2 + maxLifecycleHistoryFiles);
+    const directory = { path: history, device: Number(e.stores.history.device), inode: Number(e.stores.history.inode) };
+    async function readObservationFile(name: string) {
+      const path = join(history, name);
+      const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!info?.isFile() || info.uid !== BigInt(process.geteuid!()) || info.nlink !== 1n || (info.mode & 0o7777n) !== 0o600n) return;
+      return readRegularFile(path, 32 * 1024, { root: e.root, validate: () => boundary(lease) });
+    }
+    const selection: string[] = [];
+    for (const entry of entries) {
+      if (entry.isFile() && (isLifecycleRecordName(entry.name) ||
+        await isLaunchdLifecycleObservation(entry.name, directory, e.installationId, readObservationFile))) continue;
+      selection.push(entry.name);
+    }
+    requireValue(selection.length <= maxRecords * 2 && entries.length - selection.length <= maxLifecycleHistoryFiles);
+    return selection;
   }
   async function readState(lease: Lease, operationId?: string, unusedGeneration?: string, ownedScratch?: GenerationNode): Promise<State> {
     boundary(lease);
-    const entries = selectionHistory();
+    const entries = await selectionHistory(lease);
     const names = entries.filter(name => name.endsWith('.json'));
     requireValue(names.length <= maxRecords);
     const completions = new Map<string, { path: string; signature: string }>();
@@ -1715,7 +1728,7 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
         }
         if ((currentServiceRoleSha256 !== undefined && currentServiceRoleSha256 !== serviceRoleSha256) ||
             next.order.serviceRoleSha256 !== serviceRoleSha256) throw new Error('INSTALLED_SERVICE_REGISTRATION_REQUIRED');
-        requireValue(selectionHistory().filter(name => name.endsWith('.json')).length < maxRecords);
+        requireValue((await selectionHistory(lease)).filter(name => name.endsWith('.json')).length < maxRecords);
         if (state.current) { await withGeneration(lease, state.current.order.generation, async () => {}); checkSelection(lease); }
         return withGeneration(lease, next.order.generation, async () => {
           const before = await readState(lease, id, next.order.generation.id);
