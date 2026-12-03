@@ -1,0 +1,43 @@
+{
+  "format": "patrick-t23-installed-signed-start-v1",
+  "sourceCommit": "1c405a61d2f11645680fe6aaa2b4fd9b55fd0980",
+  "installationId": "t23-macbook-arm64-d7f1043",
+  "architecture": "arm64",
+  "operationId": "t23-1c405a61-start-20261203",
+  "generationId": "upgrade-1c405a61-20261203",
+  "selectionSha256": "f325e0a785b6a90ad3aa8ff298f0f2ec436f782b055c51260aba40850a295a88",
+  "packageSha256": "5bbb0afad9901c75c15d7b5b3da109198e12b9f990a1350a0139703de2a3e155",
+  "registrySha256": "e03bd4c6b29908b453cb95f08e4061f545c6a336175f75be707c2c3c2e1ea253",
+  "startedAt": "2026-12-03T10:55:30.864Z",
+  "independentReadbackAt": "2026-12-03T10:55:49.462Z",
+  "code": "LIFECYCLE_COMPLETED",
+  "status": "completed",
+  "hostProcessExitCode": 0,
+  "planSha256": "88c0ee755c8c1e495b22595a0d7408b66e7513a89148ba6f1095f2bda027b41f",
+  "terminalSha256": "204dee446d1f6c8705d5ec91766b333acf7509720004e75951f71d042df3ad5c",
+  "lifecycleReceipt": {
+    "evidenceId": "start-d29a18fe2619508f26d1ce455b81f590cfda3712550bf485c71b39d76c5ebb9d",
+    "claimSha256": "2e8ad9ff4b006515fd1509533c4690742a753293e0e9794f7b3a18d1111f76a5",
+    "evidenceSha256": "dba978b29f35f0bce2df71333759e19ef1ab42c0369e78b5f06fa00a01287fc1"
+  },
+  "jobs": [
+    { "label": "com.patrick.caddy", "loaded": true, "state": "running", "pid": 30858, "uid": 401 },
+    { "label": "com.patrick.autoloop-worker", "loaded": true, "state": "running", "pid": 30854, "uid": 404 },
+    { "label": "com.patrick.service", "loaded": true, "state": "running", "pid": 31647, "uid": 402 },
+    { "label": "com.patrick.autoloop-hub", "loaded": true, "state": "running", "pid": 31028, "uid": 403 },
+    { "label": "com.patrick.service-supervisor", "loaded": true, "state": "running", "pid": 30842, "uid": 0 },
+    { "label": "com.patrick.autoloop-hub-supervisor", "loaded": true, "state": "running", "pid": 30838, "uid": 0 }
+  ],
+  "writerAdmitted": true,
+  "origin": "https://localhost:18443",
+  "caSha256": "0f050670528c359a7afd44cbb61e10679734a2112018f6356b9b19e683006530",
+  "healthStatus": 200,
+  "workbenchStatus": 200,
+  "anonymousSessionStatus": 401,
+  "hubHealthStatus": 200,
+  "workbenchMatchesSignedRelease": true,
+  "userSessionCheck": {
+    "workbenchWithRegisteredCa": 200,
+    "macosDefaultCertificateTrust": "CSSMERR_TP_NOT_TRUSTED"
+  }
+}
