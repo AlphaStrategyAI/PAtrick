@@ -6,6 +6,12 @@
 
 ## 2026-12-03 原生入口类型候选签名
 
+`9acbd580` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-9acbd580.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47021213848)
+
+在 `PATH=/usr/bin:/bin` 下从本机归档复验并暂存 `arm64` 载荷。入口拒绝篡改签名和放入 `arm64` 槽位的 `x64` 载荷。用同一签名包完成隔离 HTTPS 读回，健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。系统域安装、本人首登、原生执行和重启续用仍待验收。[暂存和 HTTPS 回执](evidence/t23-signed-darwin-9acbd580.json)
+
+同一提交修正 Darwin 卸载的停机围栏：卸载控制器原先没有把已确认的签名代次摘要交给共享写者围栏，前次开机的 Service 活跃会话因此不会被核对和归档。定向回归验证卸载在两把写者锁内按当前代次归档旧会话后再移除作业。
+
 `b3d8715d` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-b3d8715d.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46952973200)
 
 在 `PATH=/usr/bin:/bin` 下从本机归档复验并暂存 `arm64` 载荷。入口拒绝篡改签名和放入 `arm64` 槽位的 `x64` 载荷。用同一签名包完成隔离 HTTPS 读回，健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。系统域安装、本人首登、原生执行和重启续用仍待验收。[暂存和 HTTPS 回执](evidence/t23-signed-darwin-b3d8715d.json)
