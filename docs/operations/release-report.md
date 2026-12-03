@@ -10,6 +10,8 @@
 
 同一 `arm64` 包通过本机隔离 HTTPS 验证。健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。登记实例的签名停机、升级切换和重启准入仍待实测。[隔离读回](evidence/t23-signed-darwin-d35a50c2.json) · [停机与升级流程](恢复与升级.md#升级与回退)
 
+使用两个发布签名 `arm64` 包完成从 `b920d0dd` 至 `d35a50c2` 的隔离升级，核对切换后新增写入保全及重复读回。恢复与 Vault 隔离套件通过 24 项，其中包内恢复入口验证了本机撤回重放、Hub 索引及签名恢复代次读回。[隔离生命周期回执](evidence/t23-signed-darwin-d35a50c2.json)
+
 ## 2026-12-03 原生入口类型候选签名
 
 `9acbd580` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-9acbd580.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47021213848)

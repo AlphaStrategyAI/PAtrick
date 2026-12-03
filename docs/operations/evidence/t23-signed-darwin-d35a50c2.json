@@ -72,6 +72,27 @@
     "untrustedCertificate": "rejected",
     "exitCode": 0
   },
+  "isolatedSignedRuntimeRegression": {
+    "observedOn": "2026-12-03",
+    "checkoutCommit": "352ea00201283f6d7ad30d15d94a656f01754adb",
+    "node": "v26.13.0",
+    "architecture": "arm64",
+    "successorPackageSha256": "624a668e5f71d8834787b8d07a1e1a8f4133bda9588d291f12fae2c7124b8c65",
+    "upgrade": {
+      "predecessorSourceCommit": "b920d0dd",
+      "predecessorPackageSha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+      "command": "vitest run tests/admission/T23-lifecycle-generation.test.ts -t 'selects both signed releases and preserves post-upgrade writes' --maxWorkers=1",
+      "passed": 1,
+      "excludedByFilter": 42,
+      "exitCode": 0
+    },
+    "recoveryAndVault": {
+      "command": "vitest run tests/recovery/T22-installed-generation.test.ts tests/admission/T27-installed-service.test.ts --maxWorkers=1",
+      "passed": 24,
+      "skipped": 0,
+      "exitCode": 0
+    }
+  },
   "installedHostAcceptance": "pending",
   "providerPilotAcceptance": "pending",
   "promotion": "pending"
