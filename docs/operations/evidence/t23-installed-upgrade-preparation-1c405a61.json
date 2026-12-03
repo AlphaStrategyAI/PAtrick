@@ -1,0 +1,56 @@
+{
+  "format": "patrick-t23-installed-upgrade-preparation-v1",
+  "sourceCommit": "1c405a61d2f11645680fe6aaa2b4fd9b55fd0980",
+  "installationId": "t23-macbook-arm64-d7f1043",
+  "architecture": "arm64",
+  "operationId": "t23-d7f1043-to-1c405a61-20261203",
+  "status": "published-pending-selection",
+  "predecessor": {
+    "generationId": "first-generation",
+    "packageSha256": "de58e40d26137da2aaaf64b64839ecb1547d388fc23787be6d7178682281559f",
+    "selectionSha256": "85a5ab7180c34011ce1dd630b44e847ed7e8ae83dcc0cfaa3152121e485f6e34",
+    "sourcePointerPreserved": true
+  },
+  "successor": {
+    "generationId": "upgrade-1c405a61-20261203",
+    "packageSha256": "5bbb0afad9901c75c15d7b5b3da109198e12b9f990a1350a0139703de2a3e155",
+    "manifestSha256": "60c83c3dffe32b238688473325848530803670d7cb1d93735233584915142a6a",
+    "preparationSha256": "b0a319a683553be950e60b2aa3f289e456b59c2202f8c8d96cbf617ebf6e8a4b",
+    "generationSha256": "6acdb0cc9bb046d8d1b68220c354a80a7cf8a5f866a756dd6e946e1d1e4800a2"
+  },
+  "maintenanceCut": {
+    "signedStopOperationId": "t23-d35a50c2-stop-20261203",
+    "backupOperationId": "t23-d7f1043-backup-20261203",
+    "recoverySetId": "t23-d7f1043-recovery-20261203",
+    "cutId": "t23-d7f1043-stopped-cut-20261203",
+    "manifestSha256": "359da8f1464601567d19bfb700d681c2426833caad3ec717ae90ef2b15270c79",
+    "fenceReceiptId": "cut-171a45f701c98cc0a188f865f554a1f7e0afc79ad8ddab94f4b0ad8819746712",
+    "planSha256": "25f0551f9af7ce859fbcfa6d65ad3b2fd9dfeb62e3962840596f2b2d5d272e79",
+    "claimSha256": "a5817f31df3e9f80c1070d400f60ec73c006294e51666e172532818df22236f3"
+  },
+  "initialPreparation": {
+    "observedAt": "2026-12-03T08:47:40.281Z",
+    "code": "UPGRADE_RELEASE_INTERRUPTED",
+    "cliExitCode": 4,
+    "hostProcessExitCode": 1
+  },
+  "resumedPreparation": {
+    "preparedAt": "2026-12-03T08:54:19.334Z",
+    "preparationCode": "UPGRADE_RESEARCH_CANARY_PASSED",
+    "publishedAt": "2026-12-03T08:54:53.187Z",
+    "publicationCode": "UPGRADE_GENERATION_PUBLISHED",
+    "cliStatus": "uncertain",
+    "cliExitCode": 4,
+    "hostProcessExitCode": 0
+  },
+  "independentReadback": {
+    "observedAt": "2026-12-03T08:58:14.363Z",
+    "matchingPreparationAndGenerationDigests": true,
+    "currentGenerationId": "first-generation",
+    "sourcePointerPreserved": true,
+    "hostProcessExitCode": 0
+  },
+  "signedSelection": "pending",
+  "installedStartup": "pending",
+  "installedRecoveryActivation": "pending"
+}

@@ -2,7 +2,7 @@
 
 目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
 
-`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `1c405a61` 的双架构运行时和统一安装包。登记 Mac 已完成 `d7f1043` 实例的签名停机读回。新候选的代次切换、统一入口系统域安装、零 CLI 首登、原生 Codex 和重启续用仍待验收。[候选签名回执](evidence/t23-signed-darwin-1c405a61.json) · [实机停机回执](evidence/t23-installed-stop-d35a50c2.json)
+`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `1c405a61` 的双架构运行时和统一安装包。登记 Mac 已完成 `d7f1043` 实例的签名停机读回，并准备和落盘 `1c405a61` 的后继代次。代次切换、统一入口系统域安装、零 CLI 首登、原生 Codex 和重启续用仍待验收。[候选签名回执](evidence/t23-signed-darwin-1c405a61.json) · [实机停机回执](evidence/t23-installed-stop-d35a50c2.json) · [升级准备回执](evidence/t23-installed-upgrade-preparation-1c405a61.json)
 
 ## 2026-12-03 升级候选签名
 
