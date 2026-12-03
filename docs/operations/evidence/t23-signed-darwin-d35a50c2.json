@@ -127,6 +127,18 @@
       "passed": 5,
       "excludedByFilter": 39,
       "exitCode": 0
+    },
+    "reviewedFullRun": {
+      "checkoutCommit": "ca10507ac36353258f6a1a637974ea4e94dabc88",
+      "command": "vitest run tests/admission --maxWorkers=3 --reporter=dot --reporter=json --outputFile.json=results.json",
+      "successorFixtureOptions": {
+        "researchCanary": true
+      },
+      "reportSha256": "d3808f07b21f111797af767736421175adca8a7fc502621d5696124b3ca76fba",
+      "passed": 721,
+      "failed": 0,
+      "skipped": 77,
+      "exitCode": 0
     }
   },
   "installedHostAcceptance": "pending",

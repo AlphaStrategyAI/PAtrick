@@ -14,6 +14,8 @@
 
 完整准入首次运行 719 项通过、77 项跳过、1 项失败。`PATRICK_GENERATION_TEST_RELEASES` 的后继候选遗漏 `researchCanary` 测试配置，导致断言期待 Hub 回放状态。保留同一对签名包，将后继候选的 `researchCanary` 设为 `true` 后，定向复跑通过全部五项，覆盖正常灰度、三种异常切面和签名代次选择。[完整运行与定向复跑](evidence/t23-signed-darwin-d35a50c2.json)
 
+以修正后的配置和 Node `26.13.0` 复跑完整准入，721 项通过、77 项按条件跳过，退出码为 0。结构化报告确认五项签名升级场景全部通过，报告摘要与两份签名包摘要一同登记。[完整准入复跑](evidence/t23-signed-darwin-d35a50c2.json)
+
 ## 2026-12-03 原生入口类型候选签名
 
 `9acbd580` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-9acbd580.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47021213848)
