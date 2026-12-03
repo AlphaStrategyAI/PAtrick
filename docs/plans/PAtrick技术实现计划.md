@@ -1766,7 +1766,7 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 将专用 Caddy 账号的回环 HTTPS 作业纳入首装清单。首装登记核对批准的二进制摘要、配置字节、证书路径和密钥权限。解析生成的 plist 后，用已签候选随包的 Caddy 在临时回环环境验证登记源返回 `200`，错误 Host 返回 `421`。[HTTPS 作业登记](../operations/release-report.md#首装角色作业登记)
 - [x] 用登记的发布密钥签出 `7bdedf60` 的双架构运行时和统一安装归档。联合验签后用系统自带路径从本机归档暂存 `arm64`，并复验该包的隔离 HTTPS。[双架构签名和暂存回执](../operations/evidence/t23-signed-darwin-7bdedf60.json)
 - [x] 用登记的发布密钥签出 `b3d8715d` 的双架构运行时和统一安装归档。联合验签后用系统自带路径从本机归档暂存 `arm64`，拒绝篡改签名和错架构载荷，并复验该包的隔离 HTTPS。[双架构签名和暂存回执](../operations/evidence/t23-signed-darwin-b3d8715d.json)
-- [x] 用登记的发布密钥签出 `9acbd580` 的双架构运行时和统一安装归档。联合验签后用系统自带路径从本机归档暂存 `arm64`，拒绝篡改签名和错架构载荷，并复验该包的隔离 HTTPS。[双架构签名和暂存回执](../operations/evidence/t23-signed-darwin-9acbd580.json)
+- [x] 用登记的发布密钥签出 `9acbd580` 的双架构运行时和统一安装归档。联合验签后用系统自带路径从本机归档暂存 `arm64`，拒绝篡改签名和错架构载荷，并复验该包的隔离 HTTPS。登记 Mac 复核旧实例的 APFS 卷，在受保护目录暂存同一签名后继包，并取得保持原代次的 `UPGRADE_PREVIEW`。[双架构签名及升级预检回执](../operations/evidence/t23-signed-darwin-9acbd580.json)
 - [x] 从发行 CLI 提供首代次准备、待签记录和宿主激活入口。激活核对签批，先在两把写者围栏内确认同一首代次，再登记六份作业并交给签名启动流程。临时目录和注入端口回归覆盖顺序、原操作读回及未能确认选择时的拒绝。[首装交接](../operations/release-report.md#首装角色作业登记)
 - [x] 安装、选代和启动各用独立操作号。为独立启动日志和作业清单绑定 APFS 卷身份，保留原签名设备编号。启动持有安装租约后再持久认领，租约竞争时用原操作号续办。真实磁盘上的签名日志回归覆盖设备编号变化和持久观察补签。[日志读回](../../tests/admission/T23-lifecycle-journal.test.ts) · [启动认领](../../tests/admission/T23-role-lifecycle.test.ts)
 - [ ] 保持旧代次为 current，从登记的宿主升级入口验签原生后继包，再完成切换。验证登记过的旧目录内容保全，失踪或同名替换时迁移受阻。复验已安装实例的诊断和同机恢复，读回两库、本人原稿和本机 RecoverySet。旧来宾登录、配方或通过回执不授予新的执行权限，CLI 派工以 T09 的宿主准入为准。

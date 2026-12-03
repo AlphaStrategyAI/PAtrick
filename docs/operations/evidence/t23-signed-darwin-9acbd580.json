@@ -71,6 +71,37 @@
     "untrustedCertificate": "rejected",
     "exitCode": 0
   },
+  "localAdmission": {
+    "observedOn": "2026-12-03",
+    "checkoutCommit": "65a4f13d8cb648c5b7b03ea1a29db7319e24ad87",
+    "node": "v26.13.0",
+    "command": "npm run test:admission -- --maxWorkers=3",
+    "passed": 687,
+    "skipped": 109,
+    "exitCode": 0
+  },
+  "installedHostPreflight": {
+    "observedOn": "2026-12-03",
+    "installationId": "t23-macbook-arm64-d7f1043",
+    "apfsVolumeReadbackMatched": true,
+    "currentGeneration": "first-generation",
+    "currentSelectionSha256": "85a5ab7180c34011ce1dd630b44e847ed7e8ae83dcc0cfaa3152121e485f6e34",
+    "currentPackageSha256": "de58e40d26137da2aaaf64b64839ecb1547d388fc23787be6d7178682281559f",
+    "previousPointerBytesPreserved": true,
+    "candidateIntake": {
+      "stage": "protected-host-directory",
+      "packageSha256": "7f46924bce55ec91961cf2a20c8e34736c652082e989c3ae7b0f6206ce2ebf41",
+      "registeredPackageDigestMatched": true
+    },
+    "upgradePreview": {
+      "code": "UPGRADE_PREVIEW",
+      "planSha256": "7672026f7e3733d0272e430ba352fb5b6684837f687a5c13ffb2021ca8eddc51",
+      "currentSchema": 1,
+      "targetSchema": 1,
+      "activationAuthorized": false,
+      "exitCode": 0
+    }
+  },
   "installedHostAcceptance": "pending",
   "providerPilotAcceptance": "pending",
   "promotion": "pending"

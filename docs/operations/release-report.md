@@ -2,7 +2,7 @@
 
 目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
 
-`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `b3d8715d` 的双架构运行时和统一安装包，本机暂存与隔离 HTTPS 已通过。此前的系统域安装与启动记录及升级预检按各自包摘要和登记身份使用。2026-12-01 宿主预检读回原代次，写者围栏返回 `INSTALLED_SERVICE_DRAIN_REQUIRED`。从统一入口完成系统域安装、零 CLI 首登、原生 Codex 和重启续用仍待验收。[本机签名回执](evidence/t23-signed-darwin-b3d8715d.json) · [宿主预检回执](evidence/t23-signed-darwin-2b11aad5.json)
+`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `9acbd580` 的双架构运行时和统一安装包。登记 Mac 已预览从 `d7f1043` 升级至该候选，原代次指针摘要一致。从统一入口完成系统域安装、代次切换、零 CLI 首登、原生 Codex 和重启续用仍待验收。[签名及宿主预检回执](evidence/t23-signed-darwin-9acbd580.json)
 
 ## 2026-12-03 原生入口类型候选签名
 
@@ -11,6 +11,8 @@
 在 `PATH=/usr/bin:/bin` 下从本机归档复验并暂存 `arm64` 载荷。入口拒绝篡改签名和放入 `arm64` 槽位的 `x64` 载荷。用同一签名包完成隔离 HTTPS 读回，健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。系统域安装、本人首登、原生执行和重启续用仍待验收。[暂存和 HTTPS 回执](evidence/t23-signed-darwin-9acbd580.json)
 
 同一提交修正 Darwin 卸载的停机围栏：卸载控制器原先没有把已确认的签名代次摘要交给共享写者围栏，前次开机的 Service 活跃会话因此不会被核对和归档。定向回归验证卸载在两把写者锁内按当前代次归档旧会话后再移除作业。
+
+登记 Mac 使用签名入口将 `arm64` 候选暂存到受保护的维护目录，再核对包目录中登记的候选摘要。原生控制器从旧实例目录读回 APFS 卷 UUID，与 `diskutil` 报告一致。维护 CLI 对原签名 `first-generation` 返回 `UPGRADE_PREVIEW`，新旧 schema 均为 1，原指针前后的字节摘要一致。另用完整的 Node `26.13.0` 发行包运行准入测试，687 项通过，109 项按条件跳过。[宿主预检及准入结果](evidence/t23-signed-darwin-9acbd580.json)
 
 `b3d8715d` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-b3d8715d.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46952973200)
 
