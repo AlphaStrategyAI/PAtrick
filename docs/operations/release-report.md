@@ -2,13 +2,17 @@
 
 目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
 
-`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `9acbd580` 的双架构运行时和统一安装包。登记 Mac 已预览从 `d7f1043` 升级至该候选，原代次指针摘要一致。从统一入口完成系统域安装、代次切换、零 CLI 首登、原生 Codex 和重启续用仍待验收。[签名及宿主预检回执](evidence/t23-signed-darwin-9acbd580.json)
+`source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `1c405a61` 的双架构运行时和统一安装包。登记 Mac 已完成 `d7f1043` 实例的签名停机读回。新候选的代次切换、统一入口系统域安装、零 CLI 首登、原生 Codex 和重启续用仍待验收。[候选签名回执](evidence/t23-signed-darwin-1c405a61.json) · [实机停机回执](evidence/t23-installed-stop-d35a50c2.json)
+
+## 2026-12-03 升级候选签名
+
+`1c405a61` 的 Apple Silicon 和 Intel 作业通过安装准入。核对八份托管工件的 GitHub 摘要、两架构签名前清单及各四项执行记录后，用登记的发布密钥签出运行时和统一归档。独立读回确认统一入口选择 `arm64`，拒绝篡改签名及互换架构载荷，隔离 HTTPS 健康页和工作台返回 `200`。[签名回执](evidence/t23-signed-darwin-1c405a61.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47063202044)
 
 ## 2026-12-03 停机等待修复候选
 
 `d35a50c2` 的 Apple Silicon 和 Intel 作业均通过。独立复核两套各 489 个载荷文件、各四项签前执行回执及三份签名资产的摘要。统一入口在系统默认 PATH 下暂存 `arm64` 载荷，拒绝篡改签名和互换架构载荷。在已验签的运行时中核对了轮询等待作业卸载的实现。[签名回执](evidence/t23-signed-darwin-d35a50c2.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47034678756)
 
-同一 `arm64` 包通过本机隔离 HTTPS 验证。健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。登记实例的签名停机、升级切换和重启准入仍待实测。[隔离读回](evidence/t23-signed-darwin-d35a50c2.json) · [停机与升级流程](恢复与升级.md#升级与回退)
+同一 `arm64` 包通过本机隔离 HTTPS 验证。健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。该维护入口完成了登记实例的签名停机，升级切换和重启准入仍待实测。[隔离读回](evidence/t23-signed-darwin-d35a50c2.json) · [实机停机回执](evidence/t23-installed-stop-d35a50c2.json)
 
 使用两个发布签名 `arm64` 包完成从 `b920d0dd` 至 `d35a50c2` 的隔离升级，核对切换后新增写入保全及重复读回。恢复与 Vault 隔离套件通过 24 项，其中包内恢复入口验证了本机撤回重放、Hub 索引及签名恢复代次读回。[隔离生命周期回执](evidence/t23-signed-darwin-d35a50c2.json)
 
