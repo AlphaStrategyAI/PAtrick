@@ -1,0 +1,51 @@
+{
+  "format": "patrick-t22-installed-backup-drill-v1",
+  "sourceCommit": "1c405a61d2f11645680fe6aaa2b4fd9b55fd0980",
+  "installationId": "t23-macbook-arm64-d7f1043",
+  "architecture": "arm64",
+  "generationId": "first-generation",
+  "selectionSha256": "85a5ab7180c34011ce1dd630b44e847ed7e8ae83dcc0cfaa3152121e485f6e34",
+  "installedPackageSha256": "de58e40d26137da2aaaf64b64839ecb1547d388fc23787be6d7178682281559f",
+  "signedStopOperationId": "t23-d35a50c2-stop-20261203",
+  "sourcePointerPreserved": true,
+  "cut": {
+    "id": "t23-d7f1043-stopped-cut-20261203",
+    "launchdJobsLoaded": 0,
+    "registeredRoleProcesses": 0,
+    "serviceWriterFence": true,
+    "hubWriterFence": true,
+    "installationLease": true,
+    "hubProjectionReplay": "verified",
+    "serviceHubWatermarkBefore": 0,
+    "serviceHubWatermarkAtCapture": 4,
+    "hubWatermarkAtCapture": 4,
+    "localWithdrawalWatermark": 0,
+    "registeredVaults": 0,
+    "preservedSourceCopies": 3
+  },
+  "recoverySet": {
+    "id": "t23-d7f1043-recovery-20261203",
+    "manifestSha256": "359da8f1464601567d19bfb700d681c2426833caad3ec717ae90ef2b15270c79",
+    "localAnswersSha256": "50c5dab99bb7d2f044b3b94b98558a479c36c4c9d8780074d65e7a02ff0f5ff8",
+    "protection": "local_only",
+    "recoverable": true,
+    "artifactCount": 3
+  },
+  "backup": {
+    "operationId": "t23-d7f1043-backup-20261203",
+    "completedAt": "2026-12-03T08:33:00.853Z",
+    "independentReadbackAt": "2026-12-03T08:33:24.361Z",
+    "code": "RECOVERY_COMPLETED",
+    "exitCode": 0
+  },
+  "drill": {
+    "operationId": "t23-d7f1043-drill-20261203",
+    "completedAt": "2026-12-03T08:33:49.799Z",
+    "independentReadbackAt": "2026-12-03T08:34:13.677Z",
+    "code": "RECOVERY_COMPLETED",
+    "exitCode": 0,
+    "externalWrites": 0,
+    "elapsedMs": 1301.0612500000025
+  },
+  "installedRecoveryActivation": "pending"
+}

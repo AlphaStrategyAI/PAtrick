@@ -1,6 +1,12 @@
 # T22 RecoverySet 与隔离恢复记录
 
-目标部署在一台已登记的 Mac 上原生运行，签名 RecoverySet 仅保存在本机（`local_only`），供同机恢复。双机运行、双机互备、离机副本和跨机切换均不在本版范围。已有临时登记、签名包和临时代次恢复验证。系统实例的写者冻结、恢复激活和重启准入仍待实测。[恢复与升级](恢复与升级.md)
+目标部署在一台已登记的 Mac 上原生运行，签名 RecoverySet 仅保存在本机（`local_only`），供同机恢复。登记实例已完成停机围栏内的签名备份和隔离演练。恢复代次启用、较新撤回及原稿保全和重启准入仍待实测。[实机备份与演练回执](evidence/t22-installed-backup-drill-2026-12-03.json) · [恢复与升级](恢复与升级.md)
+
+## 2026-12-03 登记实例备份与隔离恢复
+
+用已读回的签名停机回执确认六项 `launchd` 作业均已卸载。持有 Service 与 Hub 写者锁和安装租约，保全原三库。按已锁定的 Autoloop 内核核对 Hub 的四条事实及投影，再将 Service 的 Hub 观察水位从 0 补齐至 4。签名 RecoverySet 包含同一冻结切面上的 Service、Hub 和本地答复交接。备份操作在独立进程中验签读回，同一清单摘要通过复核。[实机停机回执](evidence/t23-installed-stop-d35a50c2.json) · [备份与演练回执](evidence/t22-installed-backup-drill-2026-12-03.json)
+
+`patrick restore --mode drill` 使用该签名集合，在本机独立目录完成恢复和只读对账。独立进程读回 `RECOVERY_COMPLETED`、`externalWrites=0` 和约 1.30 秒的演练耗时。原 `first-generation` 选择一致。该实例的撤回水位为 0，尚无登记 Vault。非空撤回链、较新原稿保全及实际恢复代次启用仍待实测。[签名演练回执](evidence/t22-installed-backup-drill-2026-12-03.json)
 
 ## 已实现的本地行为
 

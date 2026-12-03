@@ -1702,7 +1702,8 @@ export function canActivateRecovery(evidence: {
 
 - [x] 在目标 Mac 上用临时 SQLite、Vault 和注入端口重跑 T22。演练零外写，保留较新原稿，核对原事实、不确定效果、飞书重授权和资料域准入。参见[单机夹具验证](../operations/recovery-report.md#2026-11-30-单机夹具验证)。
 - [x] 接通可信宿主 `runInstalledRecovery`。在同一安装租约和写者锁内读回原代次撤回链，核验隔离恢复数据与预先登记的同版本后继代次，复用本机签名选择。临时代次测试覆盖活跃写者、后续撤回、对账失败和签名期间数据变化。原生 Hub 核验预置 `master.key` 和登记账号的实际访问权限，并用其校验 `card_hash` 卡片索引。两代 Hub 均无密钥时，只允许恢复没有 Hub 事实和卡片投影的库。[签名 arm64 包隔离恢复证据](../operations/recovery-report.md#可信操作与写者准入)
-- [ ] 在已安装实例完成真实写者冻结、停机读回、当前撤回链核验、隔离恢复激活及重启准入。记录已发布的数据代次和服务 UID，核对停机证明、较新撤回及原稿保全、零外写和飞书待重授权。
+- [x] 在登记实例的两把写者锁及安装租约内捕获签名 RecoverySet，核对 Service、Hub 和本地答复交接。用同一集合执行隔离演练，独立验签读回两个操作终态，确认零外写和原选择一致。[实机备份与演练回执](../operations/evidence/t22-installed-backup-drill-2026-12-03.json)
+- [ ] 在已安装实例核验当前撤回链，启用签名恢复代次并复核重启准入。记录已发布的数据代次和服务 UID，核对停机证明、较新撤回及原稿保全、零外写和飞书待重授权。
 
 ### T27 Obsidian Desktop 与 Vault 初次部署
 
