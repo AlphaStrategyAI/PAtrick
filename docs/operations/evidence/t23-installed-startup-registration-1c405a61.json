@@ -1,0 +1,26 @@
+{
+  "format": "patrick-t23-installed-startup-registration-v1",
+  "sourceCommit": "1c405a61d2f11645680fe6aaa2b4fd9b55fd0980",
+  "installationId": "t23-macbook-arm64-d7f1043",
+  "architecture": "arm64",
+  "generationId": "upgrade-1c405a61-20261203",
+  "selectionSha256": "f325e0a785b6a90ad3aa8ff298f0f2ec436f782b055c51260aba40850a295a88",
+  "packageSha256": "5bbb0afad9901c75c15d7b5b3da109198e12b9f990a1350a0139703de2a3e155",
+  "registration": {
+    "observedAt": "2026-12-03T10:44:55.486Z",
+    "registrySha256": "e03bd4c6b29908b453cb95f08e4061f545c6a336175f75be707c2c3c2e1ea253",
+    "enrollmentSha256": "b6fa9da4f7ee0bc46fb6278ed7d915b29cbb727f385c6fcad885adab0c4b410b",
+    "controllerSha256": "7aefa8ed04e721efdf89a883eef154c7dff7da1f02f7cd998f4a275e9f2f9c41",
+    "launchControllerSha256": "77b8840b29543776f1bd9096dfafbb9b5f722664f700f0db64e971af41aa8d32",
+    "enrolledFileCount": 14,
+    "previousRegistryRetained": true
+  },
+  "independentReadback": {
+    "observedAt": "2026-12-03T10:45:05.148Z",
+    "matchingRegistration": true,
+    "roleModulesImportableAsRegisteredAccounts": true,
+    "verifiedHubAndWorkerClientFiles": 24,
+    "jobsUnloaded": 6,
+    "hostProcessExitCode": 0
+  }
+}
