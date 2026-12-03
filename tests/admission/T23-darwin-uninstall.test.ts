@@ -32,6 +32,7 @@ const generation: GenerationEnrollment = {
 const location = { path: root, device: 1, inode: 1 };
 const worker = 'com.patrick.autoloop-worker';
 const hubSupervisor = 'com.patrick.autoloop-hub-supervisor';
+const currentSelection = { order: { generation: { id: 'first' } }, sha256: 'd'.repeat(64) };
 const enrollment = {
   launchDaemons: location,
   jobs: [worker, hubSupervisor, supervisor, service, hub].map((label, index) =>
@@ -77,7 +78,7 @@ beforeEach(() => {
     platform: { value: 'darwin' }, getuid: { value: () => 0 }, geteuid: { value: () => 0 },
   }));
   withConfirmedGeneration.mockImplementation(async (_generation, _owner, use) =>
-    use({ order: { generation: { id: 'first' } } }, undefined, () => {}));
+    use(currentSelection, undefined, () => {}));
   withStoppedGenerationWriters.mockImplementation(async (_generation, use) => use(() => {}));
 });
 
@@ -86,20 +87,27 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-test('Darwin unloads registered jobs in dependency order and holds both writer fences during removal', async () => {
+test('Darwin unloads jobs and retires a prior-boot Service session under both writer fences before removal', async () => {
   const { present, writes } = jobs();
   let fenced = false;
   let installationLocked = false;
+  const retire = vi.fn((assertStopped: () => void) => {
+    assertStopped();
+    expect(fenced).toBe(true);
+    expect(installationLocked).toBe(true);
+    expect(present.size).toBe(0);
+  });
   withConfirmedGeneration.mockImplementation(async (_generation, _owner, use) => {
     installationLocked = true;
-    try { await use({ order: { generation: { id: 'first' } } }, undefined, () => {}); }
+    try { await use(currentSelection, undefined, () => {}); }
     finally { installationLocked = false; }
   });
-  withStoppedGenerationWriters.mockImplementation(async (_generation, use) => {
+  withStoppedGenerationWriters.mockImplementation(async (_generation, use, _owner, stopSelectionSha256) => {
     expect(installationLocked).toBe(false);
     expect(present).toEqual(new Set([supervisor, hubSupervisor]));
+    expect(stopSelectionSha256).toBe(currentSelection.sha256);
     fenced = true;
-    try { return await use(() => {}); } finally { fenced = false; }
+    try { return await use(() => {}, retire); } finally { fenced = false; }
   });
   const native = controller();
   const check = vi.fn(async () => {});
@@ -107,6 +115,7 @@ test('Darwin unloads registered jobs in dependency order and holds both writer f
     expect(fenced).toBe(true);
     expect(installationLocked).toBe(true);
     expect(present.size).toBe(0);
+    expect(retire).toHaveBeenCalledTimes(1);
     await expect(native.absent(service)).resolves.toBe(true);
   }, check, subject);
   expect(writes).toEqual([worker, service, hub, supervisor, hubSupervisor]);

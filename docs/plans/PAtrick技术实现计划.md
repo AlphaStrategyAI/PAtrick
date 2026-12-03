@@ -1761,7 +1761,7 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 从 `scripts/pack-release.mjs` 和 `deploy/lib/deployment-templates.mjs` 退役来宾配方及启动器，首装预览只按发行与数据目录计算容量。使用退役前签出、独立固定摘要的包验证历史读回。用原操作 ID 回归旧签名计划已完成及已发布却丢失响应两种情况，核对读回或补记回执后发布次数不变。新签名、首装或后继发布拒绝旧清单，新的操作按新布局预览并批准。[兼容验证](../operations/release-report.md#历史来宾清单读回)
 - [x] 受保护的宿主 CLI 可按登记的 Service 数据根和后继包生成升级预览。签名夹具复验 Service 停止时仍能核对原代次和原生后继包，发现登记的数据根或遗留目录不符时阻止预览，并保全原选择和数据库。[升级入口](../operations/恢复与升级.md#升级与回退)
 - [x] 旧宿主登记缺少维护入口时，可在核对原角色和 Node 后就地发布私有 `cli/entry.mjs`。原生控制器用例覆盖补装前拒绝、补装后运行、并发重试、既有节点保全和登记冲突拒绝。[宿主登记回归](../../tests/admission/T23-host-registry.test.ts)
-- [x] 经批准的宿主停机可在两把写者锁和安装租约内处理前次开机的 Service 活跃记录。核对会话对应的签名代次、文件时间、已卸载的登记作业和 Service 账户进程，保全原始记录后才签出停机回执。签名停机夹具验证归档顺序及回执重取，登记 Mac 的实际停机与后继代次切换仍按下一项取证。[停机与升级](../operations/恢复与升级.md#升级与回退)
+- [x] 经批准的宿主停机和卸载使用同一已确认的签名代次摘要，在两把写者锁和安装租约内处理前次开机的 Service 活跃记录。保全原始记录前核对签名代次、文件时间、已卸载的登记作业及 Service 账户进程。定向回归验证归档顺序、卸载时的数据保全和签名回执重取。登记 Mac 的实际停机、卸载及后继代次切换按下方步骤取证。[停机与升级](../operations/恢复与升级.md#升级与回退) · [卸载代次回归](../../tests/admission/T23-darwin-uninstall.test.ts)
 - [x] 受保护的首装登记核对已完成的原生发布、首个签名代次和独立账号，单独签批控制器登记，在安装租约内发布登记和五份角色及监督定义。逐份读回文件身份和摘要，供启停和卸载使用。临时目录回归覆盖重复登记、同步失败、发布中断续办和已有文件冲突。[作业登记](../operations/release-report.md#首装角色作业登记) · [落盘回归](../../tests/admission/T23-launchd-install.test.ts)
 - [x] 将专用 Caddy 账号的回环 HTTPS 作业纳入首装清单。首装登记核对批准的二进制摘要、配置字节、证书路径和密钥权限。解析生成的 plist 后，用已签候选随包的 Caddy 在临时回环环境验证登记源返回 `200`，错误 Host 返回 `421`。[HTTPS 作业登记](../operations/release-report.md#首装角色作业登记)
 - [x] 用登记的发布密钥签出 `7bdedf60` 的双架构运行时和统一安装归档。联合验签后用系统自带路径从本机归档暂存 `arm64`，并复验该包的隔离 HTTPS。[双架构签名和暂存回执](../operations/evidence/t23-signed-darwin-7bdedf60.json)

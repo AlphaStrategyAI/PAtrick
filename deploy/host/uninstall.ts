@@ -83,7 +83,7 @@ export function createDarwinUninstallController(
           selectionSha256 = current.sha256;
           await perform(() => { binding.validate(); checkGeneration(); });
         }),
-        withWriterFences: perform => withStoppedGenerationWriters(installed, perform, owner),
+        withWriterFences: perform => withStoppedGenerationWriters(installed, perform, owner, selectionSha256),
         checkClaim: checkEnrollment,
         finish: use,
       }, 'UNINSTALL_ADMISSION_FAILED');
