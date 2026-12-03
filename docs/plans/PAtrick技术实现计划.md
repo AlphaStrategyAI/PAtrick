@@ -741,12 +741,12 @@ PR CI运行静态、单元、合同、本地集成与关键UI路线；夜间跑�
 | T09 Mac 原生后端准入 | 首验 Codex 的实际后台登录、工具、文件与网络边界、取消和重启。Grok Build、DSH 在各自的身份与能力上复验。[历史来宾回执](../operations/evidence/executor-admission-guest.json) | `T09/executor-production-admission` pending，等待与受测包绑定的原生回执 |
 | T21 刷新发布时的网络证据 | 2026-12-01 在登记的 MacBook Pro 完成两种启动顺序及企业 DNS 准入，原始观察保留在本机。[网络实测记录](../operations/network-report.md#2026-12-01-实机验收) | `T21/registered-device-vpn-admission` 在发布采集时须使用同一登记主机最近一小时的两种启动顺序、DNS 与重连读回 |
 | T22 单机本地备份与隔离恢复 | 2026-11-30 在目标 Mac 上用临时 SQLite、Vault 与注入端口通过签名备份、`doctor` 读回、零外写演练、原稿保全、负例阻断和夹具激活。已接入可信宿主的本机后继代次选择入口。[单机恢复回执](../operations/evidence/t22-single-host-recovery-2026-11-30.json) | `T22/installed-recovery-activation` blocked，等待已安装实例的实际冻结、恢复激活和重启准入 |
-| T23 在目标机安装和升级候选包 | `9acbd580` 的双架构联合验签、本机暂存和隔离 HTTPS 已通过。登记 Mac 已取得 `d7f1043` 至该候选的升级预览，原代次继续保持为 `first-generation`。签名包隔离回归通过后继代次切换、切换后写入保全、恢复和 Vault 核验。登记实例仍需按原操作核验前次开机的 Service 会话并完成签名停机。系统域 HTTPS、零 CLI 的本人登录、首次 Codex 任务、整机重启、正式数据升级及卸载保留待验收。[签名、预检和隔离回归](../operations/evidence/t23-signed-darwin-9acbd580.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`9acbd580`），`T23/empty-host-install-and-upgrade` blocked |
+| T23 在目标机安装和升级候选包 | `d35a50c2` 的双架构联合验签、本机暂存和隔离 HTTPS 已通过。登记 Mac 已完成 `d7f1043` 实例的签名停机和独立读回，原代次仍为 `first-generation`。签名包隔离回归覆盖后继代次切换、切换后写入保全、恢复和 Vault 核验。系统域 HTTPS、零 CLI 的本人登录、首次 Codex 任务、整机重启、正式数据升级及卸载保留待验收。[签名与隔离回归](../operations/evidence/t23-signed-darwin-d35a50c2.json) · [实机停机](../operations/evidence/t23-installed-stop-d35a50c2.json) | `T23/darwin-hosted-dual-architecture-candidates` passed（`d35a50c2`），`T23/empty-host-install-and-upgrade` blocked |
 | T27 真实 Obsidian 往返与退出后处理 | 目标 Mac 上，Service UID 402 和桌面 UID 501 已通过合成 Vault 的 kit 安装、读回和权限核验。独立演练进程在 Obsidian 退出后验证补采和投影。已将后台采集接入安装版 Service，隔离测试覆盖无编辑器采集、重启去重、排空、投影重放与并发编辑保护。常驻 Service 实机补采和卸载保留待验收。[Service 准入测试](../../tests/admission/T27-installed-service.test.ts) [目标机准入回执](../operations/evidence/t27-native-kit-6fa0dc1.json) [双账号桌面演练回执](../operations/evidence/t27-dual-uid-desktop-2026-11-26.json) | `T27/production-service-identity-round-trip` blocked |
 | T25 真实三执行器与三条工作路线 | 现有三后端实测来自历史来宾。本机后台须按能力取得新回执。T10 已在真实飞书连接上完成竞答与排空。2026-12-02 已通过 GitHub 插件读回私有演练库 `AlphaStrategyAI/productIdeas` 的管理员权限及默认分支 `main`。规则集接口返回 HTTP 403，GitHub 提示当前私有仓库方案未启用规则集。真实 PR 路线须用获准身份读回适用的规则集，并使用该库专用的 GitHub App。采集与发布入口会复核真实路线回执及受测双架构签名包摘要。[回执登记](../operations/维护手册.md#发布复核) | `T25/provider-backed-work-routes` pending |
 | T26 运行一轮试点并发布 | 发布作业已接入草稿和发布后的双架构验签。还缺有分母的真实试点观察、维护与恢复计时，以及经 T25 验收的签名包 | `T26/observed-pilot-results` pending |
 
-T23 的 `d35a50c2` 停机修复已随双架构签名候选交付到验收阶段。三份资产联合验签通过，`arm64` 已完成本机暂存、负例与隔离 HTTPS 读回。系统实例的完整签名停机及后继代次选择仍待核验。[停机候选回执](../operations/evidence/t23-signed-darwin-d35a50c2.json)
+T23 的 `d35a50c2` 停机修复已随双架构签名候选交付。三份资产联合验签通过，`arm64` 已完成本机暂存、负例与隔离 HTTPS 读回。实机停机已归档前次开机会话，并在同操作 ID 对账后取得签名终态。后继代次选择须先核验本机维护切面。[停机候选回执](../operations/evidence/t23-signed-darwin-d35a50c2.json)
 
 T23 的 `2c25555` 托管候选已在目标 MacBook Pro 的系统目录完成验签、重复安装和首代次读回。系统已登记四个独立公用程序账号。代次激活、三服务启动、所有者通行密钥、重启和数据保留仍需实测。[系统目录初装回执](../operations/evidence/t23-arm64-system-intake-2c25555.json)
 
@@ -1771,6 +1771,7 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 用登记的发布密钥签出 `9acbd580` 的双架构运行时和统一安装归档。联合验签后用系统自带路径从本机归档暂存 `arm64`，拒绝篡改签名和错架构载荷，并复验该包的隔离 HTTPS。登记 Mac 复核旧实例的 APFS 卷，在受保护目录暂存同一签名后继包，并取得保持原代次的 `UPGRADE_PREVIEW`。[双架构签名及升级预检回执](../operations/evidence/t23-signed-darwin-9acbd580.json)
 - [x] 从发行 CLI 提供首代次准备、待签记录和宿主激活入口。激活核对签批，先在两把写者围栏内确认同一首代次，再登记六份作业并交给签名启动流程。临时目录和注入端口回归覆盖顺序、原操作读回及未能确认选择时的拒绝。[首装交接](../operations/release-report.md#首装角色作业登记)
 - [x] 安装、选代和启动各用独立操作号。为独立启动日志和作业清单绑定 APFS 卷身份，保留原签名设备编号。启动持有安装租约后再持久认领，租约竞争时用原操作号续办。真实磁盘上的签名日志回归覆盖设备编号变化和持久观察补签。[日志读回](../../tests/admission/T23-lifecycle-journal.test.ts) · [启动认领](../../tests/admission/T23-role-lifecycle.test.ts)
+- [x] 在登记 Mac 使用已签名的 `d35a50c2` 维护入口停止 `d7f1043` 实例。核对六项作业均已卸载、Service 账号进程为零、前次开机会话归档和原代次字节保全。用同一操作号补签已落盘的停机观察，并从独立进程验签读回终态。[实机停机回执](../operations/evidence/t23-installed-stop-d35a50c2.json)
 - [ ] 保持旧代次为 current，从登记的宿主升级入口验签原生后继包，再完成切换。验证登记过的旧目录内容保全，失踪或同名替换时迁移受阻。复验已安装实例的诊断和同机恢复，读回两库、本人原稿和本机 RecoverySet。旧来宾登录、配方或通过回执不授予新的执行权限，CLI 派工以 T09 的宿主准入为准。
 - [ ] 在无开发工具链、无虚拟机、无 CLI、无外部集成的登记 Mac 从签名入口安装。凭本人通行密钥登录，查看状态、配置来源。随后仅授权 Codex 和一份样例资料，生成可查看的方案并证实拒读相邻资料。整机重启后复核登录、三角色和原范围，继续运行。重复安装可重取结果，升级保护新写入，卸载保留本人数据。将受测候选的确切摘要交 T25。
 

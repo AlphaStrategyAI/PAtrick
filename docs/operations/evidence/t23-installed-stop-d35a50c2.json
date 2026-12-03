@@ -1,0 +1,71 @@
+{
+  "format": "patrick-t23-installed-stop-v1",
+  "sourceCommit": "d35a50c2736cd79338304202bba3c6062f698524",
+  "installationId": "t23-macbook-arm64-d7f1043",
+  "architecture": "arm64",
+  "runtimePackageSha256": "624a668e5f71d8834787b8d07a1e1a8f4133bda9588d291f12fae2c7124b8c65",
+  "operationId": "t23-d35a50c2-stop-20261203",
+  "planSha256": "3da83f7c798d382408200386eb438112aa47aed914d872e522d99be0afbf4246",
+  "generationId": "first-generation",
+  "selectionSha256": "85a5ab7180c34011ce1dd630b44e847ed7e8ae83dcc0cfaa3152121e485f6e34",
+  "previousPointerBytesPreserved": true,
+  "preview": {
+    "observedAt": "2026-12-03T07:43:42.233Z",
+    "code": "STOP_PREVIEW",
+    "exitCode": 0,
+    "alreadyUnloaded": ["com.patrick.caddy", "com.patrick.autoloop-worker"],
+    "loaded": [
+      "com.patrick.service",
+      "com.patrick.autoloop-hub",
+      "com.patrick.service-supervisor",
+      "com.patrick.autoloop-hub-supervisor"
+    ]
+  },
+  "initialReadback": {
+    "observedAt": "2026-12-03T07:45:30.790Z",
+    "code": "LIFECYCLE_OUTCOME_UNCERTAIN",
+    "exitCode": 4,
+    "persistedStopObservation": true,
+    "terminalRecorded": false
+  },
+  "reconciliation": {
+    "observedAt": "2026-12-03T07:46:58.756Z",
+    "code": "LIFECYCLE_COMPLETED",
+    "exitCode": 0,
+    "repeatedJobUnload": false
+  },
+  "independentReadback": {
+    "observedAt": "2026-12-03T07:47:36.621Z",
+    "code": "LIFECYCLE_COMPLETED",
+    "exitCode": 0,
+    "receipt": {
+      "evidenceId": "stop-a870a1f0506dc8a7e9925f5aa167bc545632aa2bc879e93b572264c7902f1d01",
+      "claimSha256": "e07dc4f3abe7e81d3fc4b4d9357d7f942c37bd02585cf4a031534051390ed1e4",
+      "evidenceSha256": "9bab7db648a0ebc0e79ada94385838daf5e3b33efec305657034ea55300c566a"
+    },
+    "terminalSha256": "0a8e314a6608e071913824f30aac2cd78b19a822f4356128359bd6db6dbcd6ca",
+    "loadedJobs": [],
+    "serviceUid": 402,
+    "processesWithServiceUid": 0
+  },
+  "retiredServiceSession": {
+    "recordedAt": "2026-11-27T02:57:24.291Z",
+    "kernelBootAt": "2026-11-30T10:02:43.336Z",
+    "sha256": "438ebe2c510277eec3ba187dfdf7b0d051356b494e1d796f5d83986dd7021a0d",
+    "activeRecordAbsent": true
+  },
+  "preservedPriorOperations": [
+    {
+      "operationId": "t23-d7f1043-stop-20261203",
+      "code": "LIFECYCLE_OUTCOME_UNCERTAIN",
+      "reservationSha256": "b5a79402568178d8d4205b0fd4bccc977e0513ed71a0bfe3b78cc93bc57e6284",
+      "claimSha256": "273eb7d864820d19e25b32f3ffc5d15cde8fa88d217335564b0bb2bb5677848c"
+    },
+    {
+      "operationId": "t23-d7f1043-stop-remaining-20261203",
+      "code": "LIFECYCLE_OUTCOME_UNCERTAIN",
+      "reservationSha256": "dbe199d847e0bd9a619cd117419aab43529fe354fb31d9303df65f7d5bf0e8c9",
+      "claimSha256": "72513d8e5d0de004e6c8e7805090ab3679c896c5c717e5a2e59e88fd903011af"
+    }
+  ]
+}
