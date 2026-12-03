@@ -14,6 +14,8 @@
 
 登记 Mac 使用签名入口将 `arm64` 候选暂存到受保护的维护目录，再核对包目录中登记的候选摘要。原生控制器从旧实例目录读回 APFS 卷 UUID，与 `diskutil` 报告一致。维护 CLI 对原签名 `first-generation` 返回 `UPGRADE_PREVIEW`，新旧 schema 均为 1，原指针前后的字节摘要一致。另用完整的 Node `26.13.0` 发行包运行准入测试，687 项通过，109 项按条件跳过。[宿主预检及准入结果](evidence/t23-signed-darwin-9acbd580.json)
 
+用 `b920d0dd` 与 `9acbd580` 的签名 `arm64` 包复验隔离升级，代次切换、回执重读和切换后新增写入保全用例通过。使用同一后继候选运行隔离恢复和安装版 Service 的 Vault 回归，24 项全部通过。测试使用临时代次和合成资料，系统实例的实际停机与代次切换待验收。[签名包隔离回归](evidence/t23-signed-darwin-9acbd580.json)
+
 `b3d8715d` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-b3d8715d.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/46952973200)
 
 在 `PATH=/usr/bin:/bin` 下从本机归档复验并暂存 `arm64` 载荷。入口拒绝篡改签名和放入 `arm64` 槽位的 `x64` 载荷。用同一签名包完成隔离 HTTPS 读回，健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。系统域安装、本人首登、原生执行和重启续用仍待验收。[暂存和 HTTPS 回执](evidence/t23-signed-darwin-b3d8715d.json)

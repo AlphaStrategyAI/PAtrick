@@ -80,6 +80,27 @@
     "skipped": 109,
     "exitCode": 0
   },
+  "isolatedSignedRuntimeRegression": {
+    "observedOn": "2026-12-03",
+    "checkoutCommit": "05a0960746a2fac48578e51e192c9c3504e254dd",
+    "node": "v26.13.0",
+    "architecture": "arm64",
+    "successorPackageSha256": "7f46924bce55ec91961cf2a20c8e34736c652082e989c3ae7b0f6206ce2ebf41",
+    "upgrade": {
+      "predecessorSourceCommit": "b920d0dd",
+      "predecessorPackageSha256": "54b93a240fdc98fdc8c1ff61490bab82c3f7834dfcdd6ad961d400cea62d0aed",
+      "command": "vitest run tests/admission/T23-lifecycle-generation.test.ts -t 'selects both signed releases and preserves post-upgrade writes' --maxWorkers=1",
+      "passed": 1,
+      "excludedByFilter": 43,
+      "exitCode": 0
+    },
+    "recoveryAndVault": {
+      "command": "vitest run tests/recovery/T22-installed-generation.test.ts tests/admission/T27-installed-service.test.ts --maxWorkers=1",
+      "passed": 24,
+      "skipped": 0,
+      "exitCode": 0
+    }
+  },
   "installedHostPreflight": {
     "observedOn": "2026-12-03",
     "installationId": "t23-macbook-arm64-d7f1043",
