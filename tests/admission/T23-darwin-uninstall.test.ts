@@ -122,6 +122,30 @@ test('Darwin unloads jobs and retires a prior-boot Service session under both wr
   expect(check).toHaveBeenCalled();
 });
 
+test('Darwin waits for a terminating job to disappear after launchctl accepts bootout', async () => {
+  const { writes } = jobs();
+  const launch = invoke.getMockImplementation()!;
+  let observedTermination = false;
+  invoke.mockImplementation((program, args) => {
+    const [action, target] = args;
+    if (action === 'print' && target === `system/${worker}` && writes.includes(worker) && !observedTermination) {
+      observedTermination = true;
+      expect(withStoppedGenerationWriters).not.toHaveBeenCalled();
+      return {
+        status: 0, stdout: `${target} = {\n\tpath = ${root}/${worker}.plist\n\tstate = SIGTERMed\n\ttype = LaunchDaemon\n}\n`,
+        stderr: '', signal: null,
+      };
+    }
+    return launch(program, args);
+  });
+
+  const finish = vi.fn(async () => {});
+  await controller().withStoppedWriters(finish, async () => {}, subject);
+  expect(observedTermination).toBe(true);
+  expect(writes).toEqual([worker, service, hub, supervisor, hubSupervisor]);
+  expect(finish).toHaveBeenCalledOnce();
+});
+
 test('Darwin refuses a loaded job whose registered label points at a different plist before unloading anything', async () => {
   const { writes } = jobs({ [hub]: '/Library/LaunchDaemons/com.other.plist' });
   await expect(controller().withStoppedWriters(async () => {}, async () => {}, subject)).rejects.toThrow('UNINSTALL_ADMISSION_FAILED');

@@ -24,6 +24,7 @@ const writerContention = new Set([
 ]);
 export const systemLaunchDaemons = '/Library/LaunchDaemons';
 const maxPlistBytes = 64 * 1024;
+const launchdUnloadTimeoutMs = 65_000;
 const writerStopTimeoutMs = 60_000;
 
 type FileIdentity = { device: number; inode: number };
@@ -219,7 +220,7 @@ export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void
     const args = action === 'bootstrap' ? ['system', checkedLaunchJob(target.launchDaemons, job, volume)]
       : [`system/${label}`];
     const output = spawnSync('/bin/launchctl', [action, ...args], {
-      encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: action === 'bootout' ? 65_000 : 15_000, maxBuffer: 64 * 1024,
+      encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: action === 'bootout' ? launchdUnloadTimeoutMs : 15_000, maxBuffer: 64 * 1024,
     });
     requireJob(!output.error && output.signal === null && output.status !== null);
     return output;
@@ -237,7 +238,7 @@ export function createSystemLaunchdJobs(target: LaunchdTarget, guard: () => void
   return {
     inspect,
     load(label: string) { requireJob(launchctl('bootstrap', label).status === 0 && inspect(label)?.loaded); },
-    unload(label: string) { requireJob(launchctl('bootout', label).status === 0 && !inspect(label)); },
+    unload(label: string) { requireJob(launchctl('bootout', label).status === 0); },
   };
 }
 
@@ -257,7 +258,15 @@ export async function withStoppedLaunchdJobs(
     for (const label of labels) {
       await ports.checkClaim();
       guard();
-      if (jobs.inspect(label)?.loaded) jobs.unload(label);
+      if (!jobs.inspect(label)?.loaded) continue;
+      const deadline = performance.now() + launchdUnloadTimeoutMs;
+      jobs.unload(label);
+      for (;;) {
+        guard();
+        if (!jobs.inspect(label)?.loaded) break;
+        if (performance.now() >= deadline) throw new Error(errorCode);
+        await delay(250);
+      }
     }
   }
   function requireUnloaded(labels: readonly string[]) {
