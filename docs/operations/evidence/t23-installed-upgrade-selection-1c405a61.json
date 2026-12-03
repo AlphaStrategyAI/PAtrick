@@ -1,0 +1,28 @@
+{
+  "format": "patrick-t23-installed-upgrade-selection-v1",
+  "sourceCommit": "1c405a61d2f11645680fe6aaa2b4fd9b55fd0980",
+  "installationId": "t23-macbook-arm64-d7f1043",
+  "architecture": "arm64",
+  "operationId": "t23-d7f1043-to-1c405a61-20261203",
+  "execution": {
+    "observedAt": "2026-12-03T10:31:12.783Z",
+    "code": "UPGRADE_GENERATION_SELECTED",
+    "status": "uncertain",
+    "cliExitCode": 4,
+    "planSha256": "25f0551f9af7ce859fbcfa6d65ad3b2fd9dfeb62e3962840596f2b2d5d272e79"
+  },
+  "independentReadback": {
+    "observedAt": "2026-12-03T10:31:28.762Z",
+    "status": "selected",
+    "generationId": "upgrade-1c405a61-20261203",
+    "previousSelectionSha256": "85a5ab7180c34011ce1dd630b44e847ed7e8ae83dcc0cfaa3152121e485f6e34",
+    "selectionSha256": "f325e0a785b6a90ad3aa8ff298f0f2ec436f782b055c51260aba40850a295a88",
+    "pending": null,
+    "previousDatabasesPreserved": true,
+    "preparationSha256": "b0a319a683553be950e60b2aa3f289e456b59c2202f8c8d96cbf617ebf6e8a4b",
+    "generationSha256": "6acdb0cc9bb046d8d1b68220c354a80a7cf8a5f866a756dd6e946e1d1e4800a2",
+    "packageSha256": "5bbb0afad9901c75c15d7b5b3da109198e12b9f990a1350a0139703de2a3e155",
+    "cutManifestSha256": "359da8f1464601567d19bfb700d681c2426833caad3ec717ae90ef2b15270c79"
+  },
+  "hostProcessExitCode": 0
+}
