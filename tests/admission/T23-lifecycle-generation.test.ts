@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { closeSync, cpSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -25,7 +25,7 @@ import { createFirstInstallCli, createRuntimeProvisioning } from '../../deploy/r
 import { autoloopHubDatabase, autoloopHubDirectory, canRestoreOldRelease, createGenerationReader, createGenerationStore,
   installedUpgradePlanSha256 } from '../../deploy/runtime/lifecycle-generation';
 import type { GenerationEnrollment, GenerationOrder, InstalledGeneration, UpgradePreview, UpgradeReleaseEnrollment } from '../../deploy/runtime/lifecycle-generation';
-import { createLifecycleJournal, type LifecycleRegistration } from '../../deploy/runtime/lifecycle-journal.js';
+import { createLifecycleJournal, installedLifecycleVolume, type LifecycleRegistration } from '../../deploy/runtime/lifecycle-journal.js';
 import { offlineSignedFixture } from '../support/emitted-runtime-fixture.js';
 import { readLegacyRuntimeFixture } from '../support/legacy-runtime-fixture.js';
 
@@ -295,8 +295,27 @@ async function nativeHost() {
   return { ...h, runtimeModuleUrl: pathToFileURL(runtimeModule).href };
 }
 
+function enrollRemountedVolume(fixture: ReturnType<typeof host>) {
+  const { root, e: enrollment } = fixture;
+  const controllerPath = join(fixture.fixture, 'controller');
+  const source = fileURLToPath(new URL('../../deploy/host-controller/main.cc', import.meta.url));
+  execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+    '-O2', source, '-o', controllerPath], { cwd: fixture.fixture, timeout: 30_000 });
+  const descriptor = openSync(root, 'r');
+  try {
+    const apfsUuid = execFileSync(controllerPath, ['read-volume-uuid'], {
+      stdio: ['ignore', 'pipe', 'pipe', descriptor], encoding: 'utf8', timeout: 5000, env: {},
+    }).trim();
+    enrollment.volume = { apfsUuid, controllerPath, controllerSha256: sha256(readFileSync(controllerPath)) };
+  } finally { closeSync(descriptor); }
+  const enrolledDevice = String(BigInt(enrollment.rootNode.device) + 1n);
+  const pins = [enrollment.rootNode, ...Object.values(enrollment.stores),
+    ...enrollment.generations.flatMap(({ releaseRoot, dataRoot, roles }) => [releaseRoot, dataRoot, ...Object.values(roles)])];
+  for (const pin of pins) pin.device = enrolledDevice;
+}
+
 async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'credentialDirectory', nativeHub = false,
-  releases?: RegisteredFixtureRelease[], pinRetired = false) {
+  releases?: RegisteredFixtureRelease[], pinRetired = false, remountedVolume = false) {
   const h = await nativeHostWithPackages(false, releases);
   const dataRoot = join(h.root, 'data', 'one');
   if (nativeHub) {
@@ -306,6 +325,7 @@ async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'cre
     generation.roles[autoloopHubDatabase] = node(join(dataRoot, autoloopHubDatabase));
     delete generation.roles['hub.sqlite'];
   }
+  if (remountedVolume) enrollRemountedVolume(h);
   const store = createGenerationStore(h.e, h.owner, h.signer);
   const { current } = await store.select(h.signed(store.order('install', null, 'one')));
   expect(current).not.toBeNull();
@@ -335,7 +355,7 @@ async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'cre
 }
 
 type LegacyCase = 'predecessor' | 'successor';
-async function registeredUpgrade(cutFault: boolean | string, legacyCase?: LegacyCase) {
+async function registeredUpgrade(cutFault: boolean | string, legacyCase?: LegacyCase, remountedVolume = false) {
   const legacy = legacyCase && readLegacyRuntimeFixture();
   let packages: RegisteredFixtureRelease[] | undefined;
   if (legacy) {
@@ -347,7 +367,7 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
     packages = legacyCase === 'predecessor' ? [prior, native] : [native, prior];
   }
   const successor = legacyCase ? undefined : inputs[1];
-  const fixture = await installedUpgradeFixture(undefined, true, packages, legacyCase === 'predecessor');
+  const fixture = await installedUpgradeFixture(undefined, true, packages, legacyCase === 'predecessor', remountedVolume);
   const { expected, targetSchema, current, root, args, owner, e } = fixture;
   const previewResult = await fixture.cli.run(args);
   let preview: UpgradePreview;
@@ -484,7 +504,8 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
     return { path, device: info.dev, inode: info.ino };
   };
   const lifecycle: LifecycleRegistration = {
-    root: journalRoot(journalPath), identity: { ...e.identity, installationId: e.installationId },
+    root: { ...journalRoot(journalPath), device: Number(e.stores.history.device) },
+    volume: installedLifecycleVolume(e, journalPath), identity: { ...e.identity, installationId: e.installationId },
     plan: { command: request.command, targetId: request.targetId, expectedGeneration: request.expectedGeneration, planSha256,
       nextGeneration, releaseSha256: expected.packageSha256 },
     authority: publicAuthority, evidence: { version: 'fixture', async observe(): Promise<never> { throw Error('unexpected terminal'); } },
@@ -504,7 +525,8 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
         localAnswersSha256: sha256(readFileSync(join(handoff, 'local-answers.sqlite'))) } : undefined;
     },
   };
-  const operation = { enrollment: e, owner, cut, targetSchema, stagingNode: node(join(root, 'staging')) };
+  const stagingNode = { ...node(join(root, 'staging')), device: e.stores.releases.device };
+  const operation = { enrollment: e, owner, cut, targetSchema, stagingNode };
   const cli = (lifecycleReadback = lifecycle, selection?: UpgradeReleaseEnrollment['selection']) => createFirstInstallCli({
     identity: e.identity, captureHost: hostname(), serviceUid: process.geteuid!(), profile: 'test',
     dataRoot: fixture.dataRoot, minimumFreeBytes: 1, upgradeReleaseOperations: { upgrade: { ...operation, selection } },
@@ -627,6 +649,12 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
     replay: successor?.researchCanary ? 'research-canary-passed'
       : successor?.answerReplay ? 'answer-replayed' : 'hub-replayed',
   });
+  if (remountedVolume) {
+    expect(await cli().run(prepare)).toEqual(prepared);
+    expect(readFileSync(join(root, 'current'))).toEqual(pointerBefore);
+    expect(sha256(readFileSync(join(fixture.dataRoot, 'service.sqlite')))).toBe(sourceBefore);
+    return;
+  }
   if (cutFault === 'selection') {
     const select = [...args, '--select-generation', '--operation', 'upgrade'];
     expect(await cli().run(select)).toMatchObject({ status: 'unavailable', code: 'UPGRADE_SELECTION_ENROLLMENT_REQUIRED' });
@@ -762,6 +790,9 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
 
 test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatch', ...(inputs[1]?.researchCanary ? ['selection'] : [])])(
   'a registered upgrade publishes a signed successor against the frozen cut (cut fault: %s)', fault => registeredUpgrade(fault), 720_000);
+
+test.skipIf(inputs.length === 0 || process.platform !== 'darwin')(
+  'prepares a signed upgrade after APFS device renumbering', () => registeredUpgrade(false, undefined, true), 720_000);
 
 test.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64').each(['predecessor', 'successor'] as const)(
   'the registered upgrade CLI enforces inventory and retained layout for a frozen legacy %s',

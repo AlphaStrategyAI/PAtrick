@@ -758,7 +758,7 @@ async function migrateStagedService(input: {
   checkScratch();
   const fd = openSync(database, constants.O_RDONLY | constants.O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
-  recordUpgradePublication(join(scratch, receiptName), receipt, rootPin, checkScratch);
+  recordUpgradePublication(join(scratch, receiptName), receipt, rootPin, checkScratch, volume);
   await publish(rootPin);
   return receipt;
 }
