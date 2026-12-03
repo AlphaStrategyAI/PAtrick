@@ -4,6 +4,12 @@
 
 `source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `9acbd580` 的双架构运行时和统一安装包。登记 Mac 已预览从 `d7f1043` 升级至该候选，原代次指针摘要一致。从统一入口完成系统域安装、代次切换、零 CLI 首登、原生 Codex 和重启续用仍待验收。[签名及宿主预检回执](evidence/t23-signed-darwin-9acbd580.json)
 
+## 2026-12-03 停机等待修复候选
+
+`d35a50c2` 的 Apple Silicon 和 Intel 作业均通过。独立复核两套各 489 个载荷文件、各四项签前执行回执及三份签名资产的摘要。统一入口在系统默认 PATH 下暂存 `arm64` 载荷，拒绝篡改签名和互换架构载荷。在已验签的运行时中核对了轮询等待作业卸载的实现。[签名回执](evidence/t23-signed-darwin-d35a50c2.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47034678756)
+
+同一 `arm64` 包通过本机隔离 HTTPS 验证。健康页和工作台返回 `200`，匿名会话返回 `401`，错误 Host 返回 `421`，未受信证书被拒。登记实例的签名停机、升级切换和重启准入仍待实测。[隔离读回](evidence/t23-signed-darwin-d35a50c2.json) · [停机与升级流程](恢复与升级.md#升级与回退)
+
 ## 2026-12-03 原生入口类型候选签名
 
 `9acbd580` 的 Apple Silicon 和 Intel 托管作业均通过。两架构各复核 489 个载荷文件及四项签前执行回执，各自清单摘要与构建日志一致。以登记的发布密钥签出两份运行时和统一安装归档，三份资产联合验签通过。[签名回执](evidence/t23-signed-darwin-9acbd580.json) · [双架构构建](https://github.com/AlphaStrategyAI/PAtrick/actions/runs/47021213848)
