@@ -167,6 +167,7 @@ test('openapi-sdk-no-drift', () => {
     'POST /api/v1/notifications/preview',
     'POST /api/v1/notifications/test',
     'POST /api/v1/questions/{id}/answers',
+    'POST /api/v1/session/local',
     'POST /api/v1/settings/changes',
     'POST /api/v1/settings/changes/{id}/recovery',
     'POST /api/v1/settings/control-proposals',

@@ -36,6 +36,8 @@ v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、�
 
 2026-12-01 单机原生部署修订。签名入口自动选择架构，用户绑定通行密钥后即可进入工作台。模型任务才需要选择并授权一个 CLI，优先复用已安装的兼容版本。首装、按需执行和回退均移除 Lima、来宾镜像及其他虚拟机依赖。§6 规定安装与授权流程，§9.1 记录待验的宿主能力。
 
+2026-12-04 本机工作台入口修订。打开已登记的回环 HTTPS 工作台不再需要登记口令或通行密钥：入口按精确 Origin 为登记所有者发放常规 Web 会话，页面可直接使用。该会话不恢复已撤销范围，也不构成近期认证；设置变更、范围审批、委托与控制确认仍需通行密钥断言，MCP 仍用独立 Bearer 凭据，通行密钥登记仍由本机一次性票据发起。可达该 Mac 回环入口的账户与进程共享工作台信任边界；非回环或跨设备登记不启用该入口。
+
 ## 1. 目标、范围与完成标准
 
 让本人随时咨询；有证据、有委托时自动推进，缺关键取舍时给出A/B与自定义决定；回答后续办同一工作，将真实结果沉淀为案例、标准和经过验证的自动化能力。
@@ -76,7 +78,7 @@ v1.7 起本文同时是实施记录。§10 的复选框追踪红测、实现、�
 | 语言/内容 | FormatJS/react-intl、Intl、统一Markdown白名单渲染 | 中英消息键、日期时区及复数；禁任意HTML/脚本/远程嵌入 |
 | HTTP/合同 | Hono 4、Zod 4→JSON Schema、OpenAPI 3.1 | 入口运行时校验；从同一Schema生成客户端类型和接口文档 |
 | 飞书传输 | 官方Node SDK的出站长连接、企业自建应用机器人 | 单聊事件及新版卡片回调分别准入；无需公开Web服务，不能用仅发送的群Webhook机器人代替 |
-| 登录 | SimpleWebAuthn、服务端Cookie会话 | 本机可信引导绑定本人passkey；浏览器不持执行凭据 |
+| 登录 | SimpleWebAuthn、服务端Cookie会话 | 本机回环 HTTPS 入口直接发放工作台会话；敏感确认用本人passkey；浏览器不持执行凭据 |
 | 知识/标准编辑 | Obsidian Desktop 及其核心功能 | 选择在 Obsidian 编辑时才检测或安装。T00 锁定应用及安装器版本，已授权 Vault 的后台处理通过文件适配器工作 |
 | Vault文件 | UTF-8 Markdown、yaml 2 + Zod校验平铺Properties、获准附件；`.base`/`.canvas`视图 | 人工正文可携带、可编辑；系统生成区按版本投影，不用Obsidian缓存承担业务持久化 |
 | 存储 | SQLite/WAL、better-sqlite3、FTS5、内容寻址blob目录 | 单主事务、低维护；中文预分词/别名索引，后续向量召回不改权威数据 |
@@ -280,7 +282,7 @@ SSE `id` 是可续接的游标，事件正文带 `event_id`、`type`、`resource
 
 | 资源 | HTTP合同 | 写入结果/重要边界 |
 |---|---|---|
-| 会话 | `POST /auth/challenge`、`/auth/verify`；`GET/DELETE /session` | passkey challenge一次性/短期/绑定origin；登记由本机bootstrap票据发起 |
+| 会话 | `POST /session/local`；`POST /auth/challenge`、`/auth/verify`；`GET/DELETE /session` | 本机回环入口按精确 Origin 发放 Web 会话，不恢复已撤销范围且不算近期认证；passkey challenge一次性/短期/绑定origin；通行密钥登记由本机bootstrap票据发起 |
 | 工作 | `GET /work`、`/work/:id`、`/work/:id/timeline`；`POST /work/:id/controls` | pause/resume/stop类型化命令；绑定generation与控制版本，回执前不假装已停 |
 | 决定 | `GET /questions/:id`；`POST /questions/:id/answers`；`GET /answers/:receiptId` | A/B传option_id或custom原文；精确问题/提案/证据绑定；首答仲裁 |
 | 对话 | `GET/POST /conversations`；`GET/POST /conversations/:id/messages`；`POST /conversations/:id/work-links` | 自由消息不答题；关联须显式选择原工作并重新校验域 |
@@ -472,7 +474,7 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 
 | 单元 | 运行身份与边界 | 启动/健康 |
 |---|---|---|
-| Caddy 同源 TLS 入口 | 安装器配置本机固定 Web origin、RP ID 和 HTTPS 信任。Service 只监听 loopback | 首次凭通行密钥登录前复核证书和 origin。另行登记跨设备访问所需的网络、DNS 与证书 |
+| Caddy 同源 TLS 入口 | 安装器配置本机固定 Web origin、RP ID 和 HTTPS 信任。Service 只监听 loopback | 打开工作台前复核证书和 origin；本机入口无需口令，可达该入口的账户与进程共享工作台信任边界。另行登记跨设备访问所需的网络、DNS 与证书 |
 | Obsidian Desktop / Vault | 本人启用编辑时选择本机 Vault。固定 Reader、DraftWriter、Projector 按读原稿、新建稿和写生成区各自授权 | 设置、doctor 和接入向导共用 VaultConnection Inspector。编辑器退出后，已登记 Vault 的采集与导回继续运行 |
 | patrick-service | 控制身份，唯一领域库写者；Web输出脱敏/按域裁剪 | launchd；livez看存活，readyz看DB/必要依赖和当前门禁；可选渠道、编辑器与任务前置条件分开，不按“所有连接都绿”判断服务健康 |
 | Feishu transport | 官方SDK企业自建应用出站长连接；事件与卡片回调分开订阅/准入，不公开Web/hub入口 | service集成受监督模块，仅一个主动消费者；durable inbox后快速确认，异步处理/重连去重；doctor分别显示收/发/回传 |
@@ -492,7 +494,7 @@ T00在`design-inputs.lock.json`锁产品/技术文档、原型、Figma交付记�
 T23以锁定版本在 macOS arm64 与 x64 分别构建候选包，使用 GitHub Actions 构建产物交给 T25 验收。每份安装包附目标 OS/架构、提交 SHA、SHA-256、签名和 SBOM。Linux用于 CI。T26将统一安装归档及其中两份已验收的签名运行时上传到指定版本的 GitHub Release。安装器和升级器下载明确版本后按签名清单校验，候选包验收后保留原摘要至发布。构建和 PR 测试只读仓库，签名及发布权限限独立的发布作业。[Actions 构建产物](https://docs.github.com/en/actions/tutorials/store-and-share-data) · [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
 
 1. 安装入口只用系统已有组件验签，核对所选架构、各载荷的大小和摘要、磁盘及目录权限。管理员在可信本机入口确认后，安装器启动随包的 Node，登记实例和后台账户，初始化数据库、本地 RecoverySet 所需配置、launchd 及固定同源 HTTPS。
-2. 本人通过可信本机引导绑定通行密钥。零模型 CLI 时也能登录工作台，查看服务状态和配置值的来源，登记获准的本地资料。
+2. 打开已登记的本机 HTTPS 工作台即可使用，无需登记口令或通行密钥。零模型 CLI 时也能查看服务状态和配置值的来源，登记获准的本地资料。需要敏感确认时，本人再通过可信本机引导绑定通行密钥。
 3. 首次运行模型任务时选择一个后端。检查已安装的兼容版本和受信可执行文件路径，缺少时只引导安装所选 CLI。展示资料、模型目的地和费用范围，以专用执行账户完成登录、授权和验收。Codex 使用随包的 PAtrick 知识 MCP。
 4. 首次编辑时接入 Obsidian/Vault，首次使用飞书答复时配对，访问公司资料时验证 VPN。私有 GitHub 来源按读取范围授权，第一次需要创建 PR 时再配置写权限，向本人展示目标仓库、分支和待提交内容。固定发布器执行写入并读回。
 
@@ -607,7 +609,7 @@ T14可根据稳定合同和带 demo 标识的夹具先行。首次100小时按 �
 
 | 小时 | 本轮实施路径 | 段末可复验的结果 |
 |---|---|---|
-| 0–12 | T00 锁输入和构建工具链，T01–T03 打通本地库、认证和 T23 最小安装入口 | 两种目标架构各有构建记录。干净的登记 Mac 仅用适配架构的签名包，零 CLI、零外部集成即可凭本人通行密钥查看工作台和配置来源 |
+| 0–12 | T00 锁输入和构建工具链，T01–T03 打通本地库、认证和 T23 最小安装入口 | 两种目标架构各有构建记录。干净的登记 Mac 仅用适配架构的签名包，零 CLI、零外部集成即可打开工作台查看配置来源 |
 | 12–28 | T04 登记单 lane，T05 授权一份本机样例，T08/T09 验证 Codex 与随包工具 | 同一登记账户生成可查看的方案，拒读目录外样本。重启后重验身份与范围并继续使用，其他后端可保持未配置 |
 | 28–48 | 接入获准的演练仓库和资料。T06/T07 冻结证据和标准，T08 绑定 grant 和预算，T10 核验回答，T12 由固定发布器交付 | 准入后创建并读回方案 PR。在创建前改变目标或内容时重新核验授权，中断后以同一业务键对账 |
 | 48–66 | T10以已授权飞书应用完成配对和双向验证，T11接受限咨询，T13提供同一任务快照，T14/T15接决策和进行中两页 | Web/飞书竞答只接受一次；真实答复重启后续办原工作；咨询重连及切换中英保留草稿和业务版本 |
@@ -983,6 +985,7 @@ expect(await countControlReceipts('p-1')).toBe(0);
 ~~~
 
 - [x] 用 SimpleWebAuthn 验证固定 RP ID、Origin、challenge、credential 和服务端签名结果。本机登记票据短期一次性，Web 会话保存 token hash 和 auth_epoch，保护状态改变路由。auth_epoch 提升后撤销旧 Cookie/SSE。可信确认在事务内以该条件单次消费挑战，再写回执；密钥通过专用凭据提供器传短期引用。
+- [x] 本机回环入口按精确 Origin 发放 Web 会话（`POST /session/local`），打开工作台无需登记口令。该会话不恢复已撤销范围、不构成近期认证，恢复门禁关闭时拒绝签发；跨域、非回环登记和未登记运行时不发放。[会话回归](../../tests/integration/T03.test.ts)
 
 ~~~sql
 UPDATE control_proposals
@@ -1523,7 +1526,7 @@ export function projectionMessage(receipt: Pick<EditReceipt, 'business' | 'proje
 **交接** `validateSettings(principal, draft: SettingsDraft): Promise<SettingsValidation>`、`submitSettings(principal, change: SettingsChangeProposal): Promise<SettingsChangeReceipt>`。handler 使用 T03注册表，T06/T10/T09供 Vault、飞书、执行探针。T21/T22通过注册表接主机与恢复操作。
 
 - [x] 在未配置执行器和外部集成的隔离浏览器回归中，用虚拟通行密钥完成登记与再次登录，查看分类状态及配置来源。运行检查时三个执行器均显示尚未准入，未生成执行授权或预算预留。[浏览器回归](../../tests/e2e/T15.spec.ts)
-- [ ] 在登记 Mac 上用本人通行密钥复验零 CLI 工作台，再只对所选后端的后台身份登录、授权和复查。核对其他后端和集成仍保持未配置。
+- [ ] 在登记 Mac 上复验零 CLI 工作台：打开页面即进入，无需登记口令；敏感确认仍需通行密钥。再只对所选后端的后台身份登录、授权和复查。核对其他后端和集成仍保持未配置。
 
 - [x] 红测冻结某设备的草稿和基线，改变一项后重用验证；装配模拟部分应用后复查失败。运行 `npm exec -- vitest run tests/integration/T17.test.ts`，预期过期证明或逐项效果断言失败。
 
@@ -1776,7 +1779,7 @@ export function canRestoreOldRelease({ snapshotVerified, writerStopped, writesSi
 - [x] 核对 `1c405a61` 的 Apple Silicon 与 Intel 托管构建、工件和签前执行记录，签出并复验两份原生运行时及统一安装归档。在登记 Mac 复验原生暂存、签名和架构拦截，以及隔离 HTTPS。[候选签名回执](../operations/evidence/t23-signed-darwin-1c405a61.json)
 - [x] 用登记 Mac 的签名停机和 RecoverySet 切面准备并落盘 `1c405a61` 后继代次。首次中断后用原操作号续办，独立读回确认准备和落盘摘要相同、当前选择仍为 `first-generation`。补齐迁移回执的 APFS 卷绑定，并用已签名 `arm64` 包通过设备编号变化后的准备回归。[实机升级准备回执](../operations/evidence/t23-installed-upgrade-preparation-1c405a61.json) · [APFS 回归](../../tests/admission/T23-lifecycle-generation.test.ts)
 - [ ] 保持旧代次为 current，从登记的宿主升级入口验签原生后继包，再完成切换。验证登记过的旧目录内容保全，失踪或同名替换时迁移受阻。复验已安装实例的诊断和同机恢复，读回两库、本人原稿和本机 RecoverySet。旧来宾登录、配方或通过回执不授予新的执行权限，CLI 派工以 T09 的宿主准入为准。
-- [ ] 在无开发工具链、无虚拟机、无 CLI、无外部集成的登记 Mac 从签名入口安装。凭本人通行密钥登录，查看状态、配置来源。随后仅授权 Codex 和一份样例资料，生成可查看的方案并证实拒读相邻资料。整机重启后复核登录、三角色和原范围，继续运行。重复安装可重取结果，升级保护新写入，卸载保留本人数据。将受测候选的确切摘要交 T25。
+- [ ] 在无开发工具链、无虚拟机、无 CLI、无外部集成的登记 Mac 从签名入口安装。打开工作台（无需登记口令）查看状态、配置来源。随后仅授权 Codex 和一份样例资料，生成可查看的方案并证实拒读相邻资料。整机重启后复核工作台进入、三角色和原范围，继续运行。重复安装可重取结果，升级保护新写入，卸载保留本人数据。将受测候选的确切摘要交 T25。
 
 ### T24 界面基线、动效及无障碍
 

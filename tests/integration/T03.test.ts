@@ -11,6 +11,7 @@ import { createApp } from '../../apps/service/src/app.js';
 import {
   BOOTSTRAP_TTL_MS,
   CHALLENGE_TTL_MS,
+  LOCAL_ENTRY_AUTHENTICATED_AT,
   ORIGIN,
   RP_ID,
   issueBootstrapTicket,
@@ -136,13 +137,13 @@ function cosePublicKey(publicKey: KeyObject): Uint8Array {
   ]));
 }
 
-function createFixture(): Fixture {
+function createFixture(options: { localOwnerAccountId?: string } = {}): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'patrick-t03-'));
   const databasePath = join(dir, 'patrick.sqlite');
   const credentialDirectory = join(dir, 'credentials');
   let currentMs = Date.parse('2026-11-16T08:00:00.000Z');
   const now = () => new Date(currentMs);
-  const app = createApp({ databasePath, credentialDirectory, now });
+  const app = createApp({ databasePath, credentialDirectory, now, localOwnerAccountId: options.localOwnerAccountId });
   const db = openDatabase(databasePath);
   return {
     app,
@@ -273,6 +274,85 @@ test('owner session read succeeds and cross-origin or consult confirm writes no 
     expect((await consultOnlyApi.post(confirmPath('p-1'), validConfirmation)).status).toBe(403);
     expect(countControlReceipts(fx.db, 'p-1')).toBe(0);
   } finally {
+    fx.close();
+  }
+});
+
+test('the registered loopback entry opens a session without a code, restores no revoked scope and proves no recent authentication', async () => {
+  const fx = createFixture({ localOwnerAccountId: 'owner' });
+  try {
+    const anon = http(fx.app);
+    const entered = await anon.post('/api/v1/session/local', {});
+    expect(entered.status).toBe(200);
+    expect(await entered.json()).toEqual({ ok: true });
+    const setCookie = entered.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+    const { token, cookie } = cookiePair(setCookie);
+    expect(token.startsWith('mcp.')).toBe(false);
+    const row = fx.db.prepare('SELECT account_id, caller_id, authenticated_at FROM sessions WHERE token_hash = ?').get(sha256(token)) as {
+      account_id: string;
+      caller_id: string;
+      authenticated_at: string;
+    };
+    expect(row).toEqual({ account_id: 'owner', caller_id: 'web', authenticated_at: LOCAL_ENTRY_AUTHENTICATED_AT });
+    expect(fx.now().getTime() - Date.parse(row.authenticated_at)).toBeGreaterThan(300_000);
+    expect(fx.db.prepare('SELECT COUNT(*) AS n FROM passkey_credentials').get()).toEqual({ n: 0 });
+    expect(fx.db.prepare('SELECT COUNT(*) AS n FROM bootstrap_tickets').get()).toEqual({ n: 0 });
+
+    const session = await http(fx.app, { cookie }).get('/api/v1/session');
+    expect(session.status).toBe(200);
+    const body = await session.json() as { data: { account_id: string; caller_id: string; operations: string[] } };
+    expect(body.data).toMatchObject({ account_id: 'owner', caller_id: 'web', operations: ['commands.read', 'owner'] });
+
+    // A revoked scope stays revoked: entering again grants nothing back.
+    fx.db.prepare(`UPDATE caller_scopes SET revoked_at = ?
+      WHERE account_id = 'owner' AND caller_id = 'web' AND permission = 'owner'`).run(fx.now().toISOString());
+    const again = await anon.post('/api/v1/session/local', {});
+    expect(again.status).toBe(200);
+    const second = cookiePair(again.headers.get('set-cookie'));
+    const limited = await http(fx.app, { cookie: second.cookie }).get('/api/v1/session');
+    expect(limited.status).toBe(200);
+    const limitedBody = await limited.json() as { data: { operations: string[]; scope_operations: string[] } };
+    expect(limitedBody.data.operations).not.toContain('owner');
+    expect(limitedBody.data.scope_operations).toEqual(['commands.read']);
+  } finally {
+    fx.close();
+  }
+});
+
+test('the local entry needs the registered origin, an installed loopback runtime and an open owner domain', async () => {
+  const unavailable = createFixture();
+  const blocked = createFixture({ localOwnerAccountId: 'owner' });
+  const fx = createFixture({ localOwnerAccountId: 'owner' });
+  try {
+    expect((await http(unavailable.app).post('/api/v1/session/local', {})).status).toBe(403);
+    expect(unavailable.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
+
+    const anon = http(fx.app);
+    expect((await anon.post('/api/v1/session/local', {}, { origin: 'https://other.invalid' })).status).toBe(403);
+    expect((await anon.post('/api/v1/session/local', {}, { origin: null })).status).toBe(403);
+    expect(fx.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
+
+    // A blocked recovery gate keeps the entry closed, so a drill mints no session.
+    blocked.db.prepare(`INSERT INTO recovery_domain_gates (data_domain, writer_epoch, status, reason, updated_at)
+      VALUES ('personal', 'epoch-1', 'blocked', 'drill', ?)`).run(blocked.now().toISOString());
+    expect((await http(blocked.app).post('/api/v1/session/local', {})).status).toBe(409);
+    expect(blocked.db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
+
+    // MCP callers keep their own bearer path and gain no workbench session from the entry.
+    issueBootstrapTicket(fx.db, { accountId: 'owner' }, fx.now);
+    const mcp = issueCallerSession(fx.db, {
+      accountId: 'owner',
+      callerId: 'mcp',
+      domain: 'personal',
+      permissions: ['mcp:consult'],
+    }, fx.now, createCredentialStore(fx.credentialDirectory, fx.now));
+    expect((await http(fx.app, { authorization: mcp.authorization }).get('/api/v1/session')).status).toBe(403);
+    expect((await anon.get('/api/v1/session')).status).toBe(401);
+  } finally {
+    unavailable.close();
+    blocked.close();
     fx.close();
   }
 });

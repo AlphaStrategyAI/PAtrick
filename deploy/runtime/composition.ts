@@ -1285,6 +1285,7 @@ function provisionRuntime(input: RuntimeProvisioningInput, selectedAnswersPath?:
   }
   const serviceOptions: CreateAppOptions = {
     ...storageOptions, browserAuthority, localAnswersPath, executorProbes: nativeExecutor?.inspect,
+    localOwnerAccountId: identity.accountId,
     nativeWork: nativeExecutor?.work,
     openMain: maintenance && ((path) => maintenance.openMain('service', path)),
     openLocalAnswers: maintenance?.openLocalAnswers,

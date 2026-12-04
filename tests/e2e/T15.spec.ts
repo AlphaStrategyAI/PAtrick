@@ -39,7 +39,8 @@ test('owner registers a passkey, signs in again and checks settings without an e
         .toContainText('blocked native executor capability not verified');
     }
     await expect(records).toContainText('no source configured');
-    expect(fixture.requests.filter(({ method, path }) => method === 'POST' && !path.startsWith('/api/v1/auth/')))
+    expect(fixture.requests.filter(({ method, path }) => method === 'POST' && !path.startsWith('/api/v1/auth/') &&
+      path !== '/api/v1/session/local'))
       .toMatchObject([{ path: '/api/v1/settings/inspections', status: 200 }]);
     expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM execution_grants').get()).toEqual({ count: 0 });
     expect(fixture.db.prepare('SELECT COUNT(*) AS count FROM budget_reservations').get()).toEqual({ count: 0 });

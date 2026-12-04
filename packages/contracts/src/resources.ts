@@ -569,6 +569,7 @@ export const routes: RouteDefinition[] = [
   write('createAuthChallenge', 'POST', '/auth/challenge', 'public', z.strictObject({ rp_id: z.string().min(1) }), z.strictObject({ challenge_id: z.string().min(1), challenge: z.unknown() }), ['CONFLICT']),
   write('verifyAuth', 'POST', '/auth/verify', 'public', z.strictObject({ challenge_id: z.string().min(1), credential: z.unknown() }), z.strictObject({ session: z.unknown() }), ['UNAUTHENTICATED', 'CONFLICT']),
   read('getSession', '/session', 'session', emptySchema, z.unknown()),
+  write('enterLocalSession', 'POST', '/session/local', 'public', emptySchema, z.strictObject({ ok: z.literal(true) }), ['FORBIDDEN', 'CONFLICT']),
   write('deleteSession', 'DELETE', '/session', 'session', emptySchema, z.strictObject({ ok: z.literal(true) }), readErrors),
   { ...read('listWork', '/work', 'work.read', workListQuerySchema, workListSchema), errors: [...readErrors, 'CONFLICT', 'UNPROCESSABLE'] },
   read('getWork', '/work/:id', 'work.read', scopedIdSchema, workItemSchema),

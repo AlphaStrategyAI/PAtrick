@@ -170,6 +170,13 @@ export class ApiClient {
     await this.write('verifyAuth', {}, { challenge_id, credential: credential.toJSON() }, { signal });
   }
 
+  /** Opening the registered loopback workbench needs no registration code: the HTTPS entry itself
+   * issues the ordinary Web cookie for this Mac. */
+  async enterLocalSession(options?: RequestOptions): Promise<void> {
+    const route = operation('enterLocalSession', 'write');
+    await this.call(route, path(route, {}), { signal: this.accessSignal(options) }, {});
+  }
+
   async reauthenticateWithPasskey(callerId: string, options?: RequestOptions): Promise<void> {
     if (!this.scope) throw new ClientError('UNAUTHENTICATED', 401);
     const signal = this.accessSignal(options);

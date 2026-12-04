@@ -61,7 +61,24 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
   useEffect(() => {
     if (demo) return;
     const controller = new AbortController();
-    void api.read('getSession', {}, { signal: controller.signal }).then((session) => {
+    const load = async () => {
+      try {
+        return await api.read('getSession', {}, { signal: controller.signal });
+      } catch (cause) {
+        // The registered loopback entry opens the workbench without a code. An explicit sign-out
+        // or a failed entry stays visible until the next load or an explicit retry.
+        if (controller.signal.aborted || asClientError(cause).code !== 'UNAUTHENTICATED') throw cause;
+        try {
+          await api.enterLocalSession({ signal: controller.signal });
+        } catch (entry) {
+          // A runtime without the registered loopback entry keeps the passkey path.
+          if (controller.signal.aborted || asClientError(entry).code !== 'FORBIDDEN') throw entry;
+          throw cause;
+        }
+        return await api.read('getSession', {}, { signal: controller.signal });
+      }
+    };
+    void load().then((session) => {
       if (controller.signal.aborted) return;
       const identity = verifiedIdentity(session);
       if (!identity) {

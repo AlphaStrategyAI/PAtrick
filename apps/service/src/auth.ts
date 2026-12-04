@@ -41,6 +41,9 @@ export const BOOTSTRAP_TTL_MS = 120_000;
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const WEB_CALLER = 'web';
 export const OWNER_DOMAIN = 'personal';
+/** Opening the registered loopback workbench proves no presence, so this session can never
+ * satisfy a recent-authentication window. Sensitive confirmations still need a passkey. */
+export const LOCAL_ENTRY_AUTHENTICATED_AT = '1970-01-01T00:00:00.000Z';
 
 const SESSION_COOKIE = 'patrick_session';
 const MCP_TOKEN_PREFIX = 'mcp.';
@@ -72,6 +75,8 @@ export type AuthContext = {
   now: () => Date;
   browserAuthority?: BrowserAuthority;
   ownerBootstrapCurrent?: (database: SqliteDatabase, accountId: string) => boolean;
+  /** The registered owner account of this Mac. Only an installed loopback runtime sets it. */
+  localOwnerAccountId?: string;
 };
 
 type ChallengePurpose = 'registration' | 'authentication' | 'control';
@@ -340,6 +345,7 @@ export function mountAuthRoutes(app: Hono): void {
   app.post('/api/v1/auth/challenge', (c) => handle(c, () => createChallenge(c)));
   app.post('/api/v1/auth/verify', (c) => handle(c, () => verifyChallenge(c)));
   app.get('/api/v1/session', (c) => handle(c, () => readSession(c)));
+  app.post('/api/v1/session/local', (c) => handle(c, () => enterLocalSession(c)));
   app.delete('/api/v1/session', (c) => handle(c, () => deleteSession(c)));
   app.get('/api/v1/session/stream', (c) => openSessionStream(c));
 }
@@ -419,6 +425,32 @@ async function readSession(c: Context): Promise<Response> {
     operations: principal.operations,
     scope_operations: operations.map(({ permission }) => permission),
   }, now(), db));
+}
+
+/** The registered HTTPS loopback entry is the workbench trust boundary: any account or process
+ * that can reach it shares the owner's workbench. This issues the ordinary Web cookie without a
+ * registration code. It restores no revoked scope, counts as no recent authentication, and stays
+ * closed while a recovery gate blocks the owner domain. */
+async function enterLocalSession(c: Context): Promise<Response> {
+  assertBrowserOrigin(c.req.raw);
+  const { db, credentials, now, localOwnerAccountId } = authContext();
+  if (!localOwnerAccountId || !isLoopbackAuthority(browserAuthority())) {
+    throw new ApiError(403, 'FORBIDDEN', { reason: 'local_entry_unavailable' });
+  }
+  const issued = now().toISOString();
+  const session = withImmediateTransaction(db, () => {
+    assertBusinessWrite(db, OWNER_DOMAIN);
+    db.prepare(`INSERT INTO accounts (account_id, auth_epoch, policy_revision, created_at)
+      VALUES (?, 1, 0, ?)
+      ON CONFLICT(account_id) DO NOTHING`).run(localOwnerAccountId, issued);
+    grantWebOwner(db, localOwnerAccountId);
+    return insertWebSession(db, credentials, now, localOwnerAccountId, LOCAL_ENTRY_AUTHENTICATED_AT);
+  });
+  return c.json({ ok: true as const }, 200, { 'set-cookie': session.cookie });
+}
+
+function isLoopbackAuthority(authority: BrowserAuthority): boolean {
+  return authority.rpId === 'localhost' || authority.rpId.endsWith('.localhost');
 }
 
 async function deleteSession(c: Context): Promise<Response> {
@@ -670,7 +702,7 @@ function insertWebSession(
   credentials: CredentialStore,
   now: () => Date,
   accountId: string,
-  nowIso: string,
+  authenticatedAt: string,
 ): { principal: Principal; cookie: string } {
   const account = db.prepare('SELECT auth_epoch FROM accounts WHERE account_id = ?').get(accountId) as { auth_epoch: number };
   const token = randomToken();
@@ -678,12 +710,12 @@ function insertWebSession(
   const credentialRef = credentials.put(crypto.getRandomValues(new Uint8Array(32)), SESSION_TTL_MS);
   db.prepare(`INSERT INTO sessions (
     token_hash, account_id, caller_id, auth_epoch, expires_at, authenticated_at, credential_ref
-  ) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), accountId, WEB_CALLER, account.auth_epoch, expiresAt, nowIso, credentialRef);
+  ) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sha256(token), accountId, WEB_CALLER, account.auth_epoch, expiresAt, authenticatedAt, credentialRef);
   const principal: Principal = {
     account_id: accountId,
     caller_id: WEB_CALLER,
     auth_epoch: account.auth_epoch,
-    authenticated_at: nowIso,
+    authenticated_at: authenticatedAt,
     domains: [OWNER_DOMAIN],
     operations: ['commands.read', 'owner'],
   };
