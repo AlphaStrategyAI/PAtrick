@@ -1,0 +1,483 @@
+import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { homedir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createCredentialStore } from '@patrick/host';
+import { openDatabase } from '@patrick/storage';
+import { validateBrowserAuthority, type BrowserAuthority } from './auth.js';
+import { createServiceRuntime, type CreateAppOptions } from './factory.js';
+import { DEFAULT_LOCAL_ACCOUNT, DEFAULT_LOCAL_DOMAIN, ensureLocalBootstrap } from './local-bootstrap.js';
+import { startLocalHub, type LocalHubHandle, type LocalHubLauncherOptions } from './local-hub-launcher.js';
+
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+const DEFAULT_PORT = 7777;
+const DEFAULT_HOST = '127.0.0.1';
+
+const CONTENT_TYPES: Readonly<Record<string, string>> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+export type LocalServerContext = {
+  dataDir: string;
+  databasePath: string;
+  localAnswersPath: string;
+  credentialDirectory: string;
+  sourceCredentialDirectory: string;
+  artifactsRoot: string;
+  nativeLedgerRoot: string;
+  hub: LocalHubHandle | null;
+  browserAuthority: BrowserAuthority;
+  accountId: string;
+  domain: string;
+};
+
+export type LocalServerOptions = {
+  profile?: 'local' | 'hardened';
+  host?: string;
+  port?: number;
+  origin?: string;
+  rpId?: string;
+  dataDir?: string;
+  webDistDir?: string | null;
+  localOwnerAccountId?: string;
+  domain?: string;
+  localControlTrust?: boolean;
+  bootstrap?: boolean;
+  hub?: LocalHubLauncherOptions | LocalHubHandle | 'disabled';
+  appOptions?:
+    | Partial<CreateAppOptions>
+    | ((context: LocalServerContext) => Partial<CreateAppOptions> | Promise<Partial<CreateAppOptions>>);
+  manageSignals?: boolean;
+  now?: () => Date;
+  env?: NodeJS.ProcessEnv;
+};
+
+export type LocalServerHandle = {
+  url: string;
+  origin: string;
+  host: string;
+  port: number;
+  dataDir: string;
+  databasePath: string;
+  browserAuthority: BrowserAuthority;
+  hub: LocalHubHandle | null;
+  runtime: ReturnType<typeof createServiceRuntime>;
+  close: (options?: { timeoutMs?: number }) => Promise<void>;
+};
+
+export function isLoopbackBindHost(host: string): boolean {
+  return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+}
+
+function defaultWebDistDir(): string {
+  return resolve(fileURLToPath(new URL('../../web/dist', import.meta.url)));
+}
+
+function isHubHandle(value: LocalServerOptions['hub']): value is LocalHubHandle {
+  return Boolean(value && typeof value === 'object' && 'baseUrl' in value && 'close' in value && 'client' in value);
+}
+
+function parsePort(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65535) {
+    throw new Error(`INVALID_PATRICK_PORT: ${value}`);
+  }
+  return parsed;
+}
+
+function resolveStaticRoot(webDistDir: string | null | undefined): { root: string; indexPath: string } | null {
+  if (webDistDir === null) return null;
+  const target = resolve(webDistDir ?? defaultWebDistDir());
+  const indexCandidate = join(target, 'index.html');
+  if (!existsSync(indexCandidate)) return null;
+  const root = realpathSync(target);
+  const indexPath = realpathSync(indexCandidate);
+  if (!indexPath.startsWith(root + sep)) return null;
+  return { root, indexPath };
+}
+
+async function serveStatic(
+  request: IncomingMessage,
+  response: ServerResponse,
+  staticRoot: { root: string; indexPath: string },
+  pathname: string,
+): Promise<boolean> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return false;
+  const relative = decoded.replace(/^\/+/, '');
+  let filePath: string | null = null;
+  if (relative) {
+    const candidate = resolve(staticRoot.root, relative);
+    if (candidate.startsWith(staticRoot.root + sep) && existsSync(candidate)) {
+      const stat = lstatSync(candidate);
+      if (stat.isFile()) {
+        const real = realpathSync(candidate);
+        if (real.startsWith(staticRoot.root + sep)) filePath = real;
+      }
+    }
+  }
+  if (!filePath && extname(decoded) === '') {
+    filePath = staticRoot.indexPath;
+  }
+  if (!filePath) return false;
+  response.setHeader('content-type', CONTENT_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream');
+  response.setHeader('x-content-type-options', 'nosniff');
+  if (request.method === 'HEAD') {
+    response.end();
+  } else {
+    await pipeline(createReadStream(filePath), response);
+  }
+  return true;
+}
+
+function honoRequest(request: IncomingMessage, url: URL, signal: AbortSignal): Request {
+  const method = request.method ?? 'GET';
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(request.headers)) {
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(name, item);
+    } else if (value !== undefined) {
+      headers.set(name, value);
+    }
+  }
+  let body: ReadableStream<Uint8Array> | undefined;
+  if (method !== 'GET' && method !== 'HEAD') {
+    let bytes = 0;
+    const source = Readable.toWeb(request) as ReadableStream<Uint8Array>;
+    body = source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, stream) {
+        bytes += chunk.byteLength;
+        if (bytes > MAX_BODY_BYTES) stream.error(new Error('REQUEST_BODY_LIMIT'));
+        else stream.enqueue(chunk);
+      },
+    }));
+  }
+  return new Request(url, {
+    method,
+    headers,
+    body,
+    signal,
+    ...(body ? ({ duplex: 'half' } as RequestInit) : {}),
+  });
+}
+
+async function writeResponse(result: Response, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  response.statusCode = result.status;
+  if (result.statusText) response.statusMessage = result.statusText;
+  result.headers.forEach((value, name) => {
+    if (name !== 'set-cookie' && name !== 'connection' && name !== 'transfer-encoding') {
+      response.setHeader(name, value);
+    }
+  });
+  const cookies = result.headers.getSetCookie();
+  if (cookies.length) response.setHeader('set-cookie', cookies);
+  if (result.body) {
+    response.flushHeaders();
+    try {
+      await pipeline(Readable.fromWeb(result.body as never), response, { signal });
+    } catch (error) {
+      if (!signal.aborted && !response.destroyed && !response.writableEnded) throw error;
+    }
+  } else {
+    response.end();
+  }
+}
+
+function isApiPath(pathname: string): boolean {
+  return pathname === '/healthz' || pathname === '/api' || pathname.startsWith('/api/');
+}
+
+/** Starts the standalone local PAtrick HTTP + SSE service, optional static web workbench,
+ * first-run SQLite bootstrap, and managed pinned Autoloop Hub. */
+export async function startLocalServer(options: LocalServerOptions = {}): Promise<LocalServerHandle> {
+  const env = options.env ?? process.env;
+  const profile = options.profile ?? (env.PATRICK_PROFILE === 'hardened' ? 'hardened' : 'local');
+  const localControlTrust = options.localControlTrust ?? profile === 'local';
+  const host = (options.host ?? env.PATRICK_HOST ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
+  const port = options.port ?? parsePort(env.PATRICK_PORT, DEFAULT_PORT);
+  const accountId = options.localOwnerAccountId ?? DEFAULT_LOCAL_ACCOUNT;
+  const domain = options.domain ?? DEFAULT_LOCAL_DOMAIN;
+  const now = options.now ?? (() => new Date());
+
+  // Security guardrail: localControlTrust is strictly loopback-only and must refuse remote binds.
+  if (localControlTrust && !isLoopbackBindHost(host)) {
+    throw new Error('LOCAL_CONTROL_TRUST_REQUIRES_LOOPBACK_HOST');
+  }
+
+  const dataDir = resolve(options.dataDir ?? env.PATRICK_DATA_DIR ?? join(homedir(), '.patrick', 'local'));
+  const databasePath = join(dataDir, 'patrick.db');
+  const localAnswersPath = join(dataDir, 'answers.sqlite');
+  const credentialDirectory = join(dataDir, 'credentials');
+  const sourceCredentialDirectory = join(credentialDirectory, 'sources');
+  const artifactsRoot = join(dataDir, 'artifacts');
+  const nativeLedgerRoot = join(dataDir, 'ledger');
+
+  for (const dir of [dataDir, credentialDirectory, sourceCredentialDirectory, artifactsRoot, nativeLedgerRoot]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+
+  const staticRoot = resolveStaticRoot(options.webDistDir !== undefined ? options.webDistDir : env.PATRICK_WEB_DIST);
+  let admitting = false;
+  let runtime: ReturnType<typeof createServiceRuntime> | undefined;
+  let listenerUrl = '';
+  const tasks = new Set<Promise<void>>();
+  const sockets = new Set<Socket>();
+
+  const server = createServer({ headersTimeout: 10_000, requestTimeout: 0 }, (request, response) => {
+    if (!admitting || !runtime) {
+      response.statusCode = 503;
+      response.end('Service unavailable');
+      return;
+    }
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const responseClosed = () => { if (!response.writableFinished) abort(); };
+    request.once('aborted', abort);
+    response.once('close', responseClosed);
+
+    const activeRuntime = runtime;
+    const task = (async () => {
+      try {
+        const target = request.url ?? '/';
+        if (!target.startsWith('/') || target.startsWith('//') || target.includes('\\')) {
+          response.statusCode = 400;
+          response.end('Invalid request target');
+          return;
+        }
+        if (Number(request.headers['content-length']) > MAX_BODY_BYTES) {
+          response.statusCode = 413;
+          response.setHeader('connection', 'close');
+          response.end('Request body too large');
+          return;
+        }
+        const url = new URL(target, listenerUrl);
+        if (staticRoot && !isApiPath(url.pathname)) {
+          if (await serveStatic(request, response, staticRoot, url.pathname)) return;
+        }
+        const result = await activeRuntime.app.fetch(honoRequest(request, url, controller.signal));
+        await writeResponse(result, response, controller.signal);
+      } catch {
+        if (!response.headersSent && !response.destroyed) {
+          response.statusCode = 500;
+          response.end('Internal service error');
+        } else if (!response.writableEnded) {
+          response.destroy();
+        }
+      } finally {
+        request.removeListener('aborted', abort);
+        response.removeListener('close', responseClosed);
+      }
+    })();
+    tasks.add(task);
+    void task.then(() => tasks.delete(task), () => tasks.delete(task));
+  });
+
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    const onError = (error: Error) => {
+      server.off('listening', onListening);
+      rejectListen(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolveListen();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+
+  let hub: LocalHubHandle | null = null;
+  let ownsHub = false;
+
+  try {
+    const address = server.address() as AddressInfo | null;
+    if (!address || typeof address === 'string') {
+      throw new Error('LOCAL_SERVER_ADDRESS_INVALID');
+    }
+    const formattedHost = host === '::1' ? '[::1]' : host;
+    listenerUrl = `http://${formattedHost}:${address.port}`;
+    const configuredOrigin = (options.origin ?? env.PATRICK_ORIGIN)?.trim();
+    const origin = configuredOrigin || listenerUrl;
+    const rpId = options.rpId ?? new URL(origin).hostname;
+    const browserAuthority = validateBrowserAuthority({ origin, rpId }, true, localControlTrust);
+
+    if (options.hub === 'disabled') {
+      hub = null;
+    } else if (isHubHandle(options.hub)) {
+      hub = options.hub;
+      ownsHub = false;
+    } else {
+      hub = await startLocalHub({
+        dataDir,
+        env,
+        ...(options.hub ?? {}),
+      });
+      ownsHub = true;
+    }
+
+    if (options.bootstrap ?? localControlTrust) {
+      const bootstrapDb = openDatabase(databasePath);
+      try {
+        await ensureLocalBootstrap(bootstrapDb, { accountId, domain, now });
+      } finally {
+        bootstrapDb.close();
+      }
+    }
+
+    const serverContext: LocalServerContext = {
+      dataDir,
+      databasePath,
+      localAnswersPath,
+      credentialDirectory,
+      sourceCredentialDirectory,
+      artifactsRoot,
+      nativeLedgerRoot,
+      hub,
+      browserAuthority,
+      accountId,
+      domain,
+    };
+
+    const extraAppOptions = typeof options.appOptions === 'function'
+      ? await options.appOptions(serverContext)
+      : (options.appOptions ?? {});
+
+    const baseAppOptions: CreateAppOptions = {
+      databasePath,
+      localAnswersPath,
+      credentialDirectory,
+      browserAuthority,
+      localOwnerAccountId: accountId,
+      localControlTrust,
+      now,
+      sourceCredentialStore: createCredentialStore(sourceCredentialDirectory, now),
+      ...(hub ? {
+        productViewHub: { hub: hub.client },
+        sourceWorkDispatch: {
+          hub: hub.client,
+          continuationScope: { accountId, domains: [domain] },
+        },
+      } : {}),
+    };
+
+    runtime = createServiceRuntime({ ...baseAppOptions, ...extraAppOptions });
+    admitting = true;
+
+    let closing: Promise<void> | undefined;
+    const onSignal = () => {
+      void close().finally(() => {
+        process.exitCode = 0;
+      });
+    };
+
+    const uninstallSignals = () => {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+    };
+
+    if (options.manageSignals) {
+      process.on('SIGINT', onSignal);
+      process.on('SIGTERM', onSignal);
+    }
+
+    const close = ({ timeoutMs = 5_000 }: { timeoutMs?: number } = {}): Promise<void> => {
+      if (closing) return closing;
+      closing = (async () => {
+        admitting = false;
+        uninstallSignals();
+        const serverClosed = new Promise<void>((resolveClose) => {
+          server.close(() => resolveClose());
+        });
+        server.closeIdleConnections?.();
+        runtime?.stop();
+        for (const socket of sockets) {
+          socket.end();
+        }
+        await runtime?.drain({ timeoutMs });
+        server.closeAllConnections?.();
+        await Promise.race([
+          Promise.all([serverClosed, Promise.allSettled([...tasks])]),
+          new Promise<void>((resolveTimeout) => {
+            const timer = setTimeout(resolveTimeout, timeoutMs);
+            timer.unref();
+          }),
+        ]);
+        if (ownsHub && hub) {
+          await hub.close();
+        }
+      })();
+      return closing;
+    };
+
+    return {
+      url: listenerUrl,
+      origin,
+      host,
+      port: address.port,
+      dataDir,
+      databasePath,
+      browserAuthority,
+      hub,
+      runtime,
+      close,
+    };
+  } catch (error) {
+    admitting = false;
+    server.closeAllConnections?.();
+    await new Promise<void>((resolveClose) => { server.close(() => resolveClose()); });
+    if (runtime) await runtime.drain({ timeoutMs: 2_000 }).catch(() => undefined);
+    if (ownsHub && hub) await hub.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+function isDirectMain(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return import.meta.url === pathToFileURL(resolve(entry)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectMain()) {
+  startLocalServer({ manageSignals: true })
+    .then((handle) => {
+      process.stdout.write(
+        `PAtrick local service listening on ${handle.url} (origin=${handle.origin}, hub=${handle.hub?.baseUrl ?? 'disabled'}, dataDir=${handle.dataDir})\n`,
+      );
+    })
+    .catch((error: unknown) => {
+      process.stderr.write(`Failed to start PAtrick local service: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+      process.exitCode = 1;
+    });
+}

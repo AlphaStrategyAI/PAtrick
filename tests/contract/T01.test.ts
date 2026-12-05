@@ -78,7 +78,7 @@ test('openapi-sdk-no-drift', () => {
   const fromOpenApi = Object.entries(openapi.paths)
     .flatMap(([path, item]) =>
       Object.entries(item)
-        .filter(([method]) => ['get', 'post', 'patch', 'delete'].includes(method))
+        .filter(([method]) => ['get', 'post', 'put', 'patch', 'delete'].includes(method))
         .map(([method, operation]) => `${method.toUpperCase()} ${path} ${operation.operationId}`),
     )
     .sort();
@@ -105,6 +105,8 @@ test('openapi-sdk-no-drift', () => {
     'GET /api/v1/delegations/{id}',
     'GET /api/v1/edits/{id}',
     'GET /api/v1/edits/{id}/destination',
+    'GET /api/v1/edits/{id}/draft',
+    'GET /api/v1/evaluation-datasets',
     'GET /api/v1/evaluations/{id}',
     'GET /api/v1/events',
     'GET /api/v1/knowledge',
@@ -168,6 +170,7 @@ test('openapi-sdk-no-drift', () => {
     'POST /api/v1/notifications/test',
     'POST /api/v1/questions/{id}/answers',
     'POST /api/v1/session/local',
+    'POST /api/v1/session/local/confirm',
     'POST /api/v1/settings/changes',
     'POST /api/v1/settings/changes/{id}/recovery',
     'POST /api/v1/settings/control-proposals',
@@ -175,16 +178,19 @@ test('openapi-sdk-no-drift', () => {
     'POST /api/v1/settings/validations',
     'POST /api/v1/sources/credentials',
     'POST /api/v1/sources/detect',
+    'POST /api/v1/sources/{id}/collect',
     'POST /api/v1/sources/{id}/history/preview',
     'POST /api/v1/standard-candidates',
     'POST /api/v1/standard-candidates/{id}/adoptions',
     'POST /api/v1/standard-candidates/{id}/evaluations',
     'POST /api/v1/system/operations',
+    'POST /api/v1/vaults/init',
     'POST /api/v1/vaults/inspections',
     'POST /api/v1/vaults/validations',
     'POST /api/v1/work-scope-proposals/{id}/apply',
     'POST /api/v1/work/{id}/controls',
     'POST /api/v1/work/{id}/scope-approval',
+    'PUT /api/v1/edits/{id}/draft',
   ].sort());
   expect(MCP_TOOLS.map((tool) => tool.name)).toEqual([
     'patrick_consult',

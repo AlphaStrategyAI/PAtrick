@@ -18,9 +18,10 @@ import { createBlobStore, openDatabase, type SqliteDatabase } from '@patrick/sto
 import { createAnswerGate } from '../../../packages/domain/src/answer-gate.js';
 import type { AdmissionPrincipal } from '../../../packages/domain/src/delegation.js';
 import {
-  LOCAL_BROWSER_AUTHORITY, mountAuthRoutes, runWithAuth, validateBrowserAuthority,
+  LOCAL_BROWSER_AUTHORITY, mountAuthRoutes, notifySessionEvent, runWithAuth, validateBrowserAuthority,
   type AuthContext, type BrowserAuthority,
 } from './auth.js';
+import { createLocalRecoveryRuntime, hasLocalBootstrapGate, syncLocalStatsCoverage } from './local-bootstrap.js';
 import { mountControlRoutes } from './control.js';
 import { createPrDeliveryService, type PrDeliveryOptions } from './pr-delivery.js';
 import { mountAnswerRoutes } from './routes/answers.js';
@@ -49,7 +50,7 @@ import { recoverySettingsHandlers, registeredRecoveryTargets, type RecoverySetti
 import { parseNetworkPolicy } from '../../../packages/host/src/network/vpn.js';
 import { createHttpCollectionWorker, type HttpCollectionWorkerOptions } from './source-collection.js';
 import { sourceSettingsHandlers } from './settings/sources.js';
-import { createProductViewService, startProductViewHubObserver, type ProductViewHub } from './product-views.js';
+import { createProductViewService, startProductViewHubObserver, type ProductViewHooks, type ProductViewHub } from './product-views.js';
 import { mountStatsRoutes } from './routes/stats.js';
 import { mountWorkProjectionRoutes } from './routes/work.js';
 import { mountProjectionEventRoutes } from './routes/events.js';
@@ -71,6 +72,12 @@ export type CreateAppOptions = {
   browserAuthority?: BrowserAuthority;
   ownerBootstrapCurrent?: AuthContext['ownerBootstrapCurrent'];
   localOwnerAccountId?: AuthContext['localOwnerAccountId'];
+  /** Opt-in local personal-desk loopback confirmation trust boundary (default false). */
+  localControlTrust?: boolean;
+  /** Optional fallback polling interval for /api/v1/session/stream. */
+  sessionStreamPollMs?: number;
+  /** Keep local stats_producer_coverage aligned with work projection checkpoints (defaults to localControlTrust). */
+  localStatsCoverage?: boolean;
   signal?: AbortSignal;
   /** Trusted installed composition receives the exact gated handles before worker admission. */
   bindRecoveryOperations?: (resources: { database: SqliteDatabase; hub: LocalHubPort; hubDatabase: SqliteDatabase }) => RecoverySettingsConfiguration | undefined;
@@ -130,8 +137,9 @@ export class ServiceStartupError extends Error {
 }
 
 export function createServiceRuntime(options: CreateAppOptions = {}) {
+  const localControlTrust = Boolean(options.localControlTrust);
   const browserAuthority = options.browserAuthority
-    ? validateBrowserAuthority(options.browserAuthority, true) : LOCAL_BROWSER_AUTHORITY;
+    ? validateBrowserAuthority(options.browserAuthority, true, localControlTrust) : LOCAL_BROWSER_AUTHORITY;
   const lifetime = createTaskLifetime(options.signal);
   const workers: WorkerLifetime[] = [];
   const starters: Array<() => void> = [];
@@ -222,6 +230,9 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       state.db = database;
       try {
         if (options.recoveryRuntime) attachRecoveryRuntime(database, options.recoveryRuntime);
+        else if (localControlTrust && hasLocalBootstrapGate(database)) {
+          attachRecoveryRuntime(database, createLocalRecoveryRuntime());
+        }
       } catch (error) {
         // Retain ownership for ordered close, but never admit this failed connection again.
         state.recoveryAttachmentFailed = true;
@@ -231,8 +242,29 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       }
     }
     state.credentials ??= createCredentialStore(options.credentialDirectory ?? join(tmpdir(), `patrick-credentials-${randomUUID()}`), now);
-    return { db: state.db, credentials: state.credentials, now, browserAuthority,
-      ownerBootstrapCurrent: options.ownerBootstrapCurrent, localOwnerAccountId: options.localOwnerAccountId };
+    return {
+      db: state.db,
+      credentials: state.credentials,
+      now,
+      browserAuthority,
+      ownerBootstrapCurrent: options.ownerBootstrapCurrent,
+      localOwnerAccountId: options.localOwnerAccountId,
+      localControlTrust,
+      sessionStreamPollMs: options.sessionStreamPollMs,
+    };
+  }
+  function productViewHooks(db: SqliteDatabase): ProductViewHooks {
+    const syncStats = options.localStatsCoverage ?? localControlTrust;
+    return {
+      ...(syncStats ? {
+        beforeStatsRefresh: (scope, at) => {
+          syncLocalStatsCoverage(db, { accountId: scope.accountId, domain: scope.dataDomain, now: () => at });
+        },
+      } : {}),
+      onUpdated: (scope) => {
+        notifySessionEvent({ type: 'projection.updated', account_id: scope.accountId, domain: scope.dataDomain });
+      },
+    };
   }
   function durableHub(): LocalHubPort {
     if (state.hub) return state.hub;
@@ -362,7 +394,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
 
     if (options.productViewHub) {
       const { db } = context();
-      state.productViews = createProductViewService(db, now);
+      state.productViews = createProductViewService(db, now, productViewHooks(db));
       const config = options.productViewHub;
       const views = state.productViews;
       starters.unshift(() => {
@@ -475,7 +507,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountConsultationRoutes(app, () => ({ db: context().db, now }));
     const viewResources = () => {
       const current = context();
-      state.productViews ??= createProductViewService(current.db, now);
+      state.productViews ??= createProductViewService(current.db, now, productViewHooks(current.db));
       return { ...current, ...state.productViews };
     };
     mountWorkProjectionRoutes(app, viewResources);

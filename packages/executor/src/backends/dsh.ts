@@ -70,7 +70,12 @@ export function installDshProfile(home: string): { path: string; configHash: str
  * the Codex backend uses, so both backends call the same tools over the same
  * restricted RPC.
  */
-export function installDshPatch(home: string, route: ModelRoute | null, rpc: { url: string; token: string } | null): void {
+export function installDshPatch(
+  home: string,
+  route: ModelRoute | null,
+  rpc: { url: string; token: string } | null,
+  options?: { extendedTools?: boolean },
+): void {
   const profile = join(home, 'profiles', 'headless');
   mkdirSync(profile, { recursive: true });
   const lines: string[] = [];
@@ -86,7 +91,8 @@ export function installDshPatch(home: string, route: ModelRoute | null, rpc: { u
       '      config:', '        serverName: patrick', '        transport: stdio', '        command: node',
       `        args: [${JSON.stringify(bundleMcpServer(dshBundleDir(home)))}]`, '        env:',
       `          PATRICK_HARNESS_RPC_URL: ${JSON.stringify(rpc.url)}`,
-      `          PATRICK_HARNESS_RPC_TOKEN: ${JSON.stringify(rpc.token)}`);
+      `          PATRICK_HARNESS_RPC_TOKEN: ${JSON.stringify(rpc.token)}`,
+      ...(options?.extendedTools ? ['          PATRICK_HARNESS_EXTENDED_TOOLS: "1"'] : []));
   }
   writeFileSync(join(profile, 'cordis.patch.yml'), `${lines.join('\n')}\n`, 'utf8');
 }

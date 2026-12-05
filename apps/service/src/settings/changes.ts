@@ -80,9 +80,10 @@ export function canApply(proof: Validation, live: BoundDraft, now: Date): boolea
 
 export function createSettingsChanges(options: {
   db: SqliteDatabase; now: () => Date; ttlMs?: number; browserAuthority?: BrowserAuthority;
+  localControlTrust?: boolean;
   handlers: Readonly<Partial<Record<string, SettingsHandler>>>;
 }) {
-  const { db, now, handlers, browserAuthority = LOCAL_BROWSER_AUTHORITY } = options;
+  const { db, now, handlers, browserAuthority = LOCAL_BROWSER_AUTHORITY, localControlTrust = false } = options;
   const ttlMs = options.ttlMs ?? 120_000;
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > 300_000) throw new Error('SETTINGS_TTL_INVALID');
   const changeById = db.prepare('SELECT account_id,caller_id,data_domain,receipt FROM settings_changes WHERE change_id=?');
@@ -250,6 +251,12 @@ export function createSettingsChanges(options: {
         if (replay) return replay;
         const proof = loadProof(principal, draft, validationId, expectedRevision);
         const time = now();
+        if (localControlTrust) {
+          const age = time.getTime() - Date.parse(principal.authenticated_at);
+          if (!Number.isFinite(age) || age < 0 || age > 300_000) {
+            throw new ApiError(428, 'RECENT_AUTHENTICATION_REQUIRED', { reason: 'recent_authentication' });
+          }
+        }
         if (!canApply(proof, binding(principal, draft, checksFor(draft)), time)) stale();
         const account = db.prepare('SELECT policy_revision FROM accounts WHERE account_id=?').get(principal.account_id) as { policy_revision: number };
         const challenge = db.prepare(`SELECT challenge_hash,expires_at FROM auth_challenges WHERE challenge_id=? AND account_id=?

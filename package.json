@@ -13,6 +13,10 @@
   ],
   "scripts": {
     "build:runtime": "node scripts/build-runtime.mjs build",
+    "dev:service": "PATRICK_PROFILE=local node --env-file-if-exists=.env --experimental-transform-types --import ./scripts/ts-loader.mjs apps/service/src/server.ts",
+    "dev:web": "PATRICK_LOCAL_SERVICE=http://127.0.0.1:7777 PATRICK_WEB_PORT=5173 npm run dev -w @patrick/web",
+    "dev": "node scripts/dev-local.mjs",
+    "start": "node scripts/dev-local.mjs --start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && npm run typecheck -w @patrick/web",
     "test:unit": "vitest run tests/unit",

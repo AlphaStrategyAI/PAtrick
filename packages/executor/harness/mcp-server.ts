@@ -49,12 +49,50 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     required: ['grantId', 'attemptId', 'routeId'],
     additionalProperties: false,
   },
+  'standards.active': {
+    type: 'object',
+    properties: {
+      domain: { type: 'string', description: 'The admitted data domain to read active standards from.' },
+      workId: { type: 'string', description: 'Optional work id to read standards frozen in its judgment basis.' },
+      generation: { type: 'integer', description: 'Optional work generation matching workId.' },
+    },
+    additionalProperties: false,
+  },
+  'knowledge.search': {
+    type: 'object',
+    properties: {
+      domain: { type: 'string', description: 'The admitted data domain to search.' },
+      query: { type: 'string', description: 'Optional keyword query across titles, bodies, and linked notes.' },
+      limit: { type: 'integer', description: 'Maximum records to return (1-50).' },
+    },
+    required: ['domain'],
+    additionalProperties: false,
+  },
+  'work.context': {
+    type: 'object',
+    properties: {
+      workId: { type: 'string', description: 'The work id whose admitted source document text should be read.' },
+      domain: { type: 'string', description: 'Optional data domain assertion.' },
+      maxBytes: { type: 'integer', description: 'Maximum UTF-8 bytes to read (capped at 131072).' },
+    },
+    required: ['workId'],
+    additionalProperties: false,
+  },
 };
+
+const EXTENDED_TOOLS: readonly ToolSpec[] = [
+  { name: 'patrick-standards', entry: 'mcp-server.ts', rpc: 'standards.active' },
+  { name: 'patrick-knowledge', entry: 'mcp-server.ts', rpc: 'knowledge.search' },
+  { name: 'patrick-work-context', entry: 'mcp-server.ts', rpc: 'work.context' },
+];
 
 const DESCRIPTIONS: Record<string, string> = {
   'patrick-memory': 'Read the admitted evidence of a knowledge item inside the data domain.',
   'patrick-judgment': 'Read the frozen judgment basis of a work generation.',
   'patrick-bridge': 'Reserve, claim and settle the budget of the next paid call.',
+  'patrick-standards': 'Read frozen judgment-basis standards or active standards in an admitted domain.',
+  'patrick-knowledge': 'Search non-withdrawn knowledge records and linked vault notes in an admitted domain.',
+  'patrick-work-context': 'Read restricted source document text for a work item (marked explicitly as untrusted data).',
 };
 
 /** Reads the bundle manifest that ships next to this server. */
@@ -63,6 +101,26 @@ function bundleTools(): ToolSpec[] {
     tools?: ToolSpec[];
   };
   return (manifest.tools ?? []).filter((tool) => typeof tool.name === 'string' && typeof tool.rpc === 'string');
+}
+
+function listedTools(): ToolSpec[] {
+  const core = bundleTools();
+  const extendedEnabled = process.env.PATRICK_HARNESS_EXTENDED_TOOLS === '1'
+    || process.env.PATRICK_HARNESS_EXTENDED_TOOLS === 'true';
+  const requested = process.env.PATRICK_HARNESS_TOOLS?.trim();
+  if (extendedEnabled || requested === 'all') {
+    return [...core, ...EXTENDED_TOOLS];
+  }
+  if (requested) {
+    const names = new Set(requested.split(',').map((item) => item.trim()).filter(Boolean));
+    const extras = EXTENDED_TOOLS.filter((tool) => names.has(tool.name));
+    if (extras.length > 0) return [...core, ...extras];
+  }
+  return core;
+}
+
+function callableTools(): ToolSpec[] {
+  return [...bundleTools(), ...EXTENDED_TOOLS];
 }
 
 /** Calls the restricted RPC that owns the domain. */
@@ -103,6 +161,25 @@ async function callTool(tool: ToolSpec, args: Record<string, unknown>): Promise<
         evidence_watermark: basis.evidence_watermark };
     } }, { workId: String(args.workId ?? ''), generation: Number(args.generation ?? 0) });
   }
+  if (tool.rpc === 'standards.active') {
+    const params: Record<string, unknown> = {};
+    if (args.domain !== undefined) params.domain = String(args.domain);
+    if (args.workId !== undefined) params.workId = String(args.workId);
+    if (args.generation !== undefined) params.generation = Number(args.generation);
+    return rpcCall('standards.active', params);
+  }
+  if (tool.rpc === 'knowledge.search') {
+    const params: Record<string, unknown> = { domain: String(args.domain ?? '') };
+    if (args.query !== undefined) params.query = String(args.query);
+    if (args.limit !== undefined) params.limit = Number(args.limit);
+    return rpcCall('knowledge.search', params);
+  }
+  if (tool.rpc === 'work.context') {
+    const params: Record<string, unknown> = { workId: String(args.workId ?? '') };
+    if (args.domain !== undefined) params.domain = String(args.domain);
+    if (args.maxBytes !== undefined) params.maxBytes = Number(args.maxBytes);
+    return rpcCall('work.context', params);
+  }
   const bridge = await import(new URL('./patrick-bridge.ts', import.meta.url).href) as
     typeof import('./patrick-bridge.js');
   const result = await rpcCall('budget.next', {
@@ -124,7 +201,7 @@ async function handle(request: RpcRequest): Promise<unknown> {
   }
   if (request.method === 'ping') return {};
   if (request.method === 'tools/list') {
-    return { tools: bundleTools().map((tool) => ({
+    return { tools: listedTools().map((tool) => ({
       name: tool.name, description: DESCRIPTIONS[tool.name] ?? tool.name,
       inputSchema: SCHEMAS[tool.rpc] ?? { type: 'object', properties: {}, additionalProperties: false },
     })) };
@@ -132,7 +209,7 @@ async function handle(request: RpcRequest): Promise<unknown> {
   if (request.method === 'tools/call') {
     const name = String(request.params?.name ?? '');
     const args = (request.params?.arguments ?? {}) as Record<string, unknown>;
-    const tool = bundleTools().find((entry) => entry.name === name);
+    const tool = callableTools().find((entry) => entry.name === name);
     if (!tool) throw new Error('UNKNOWN_TOOL');
     try {
       const result = await callTool(tool, args);

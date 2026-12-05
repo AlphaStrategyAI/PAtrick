@@ -4,7 +4,16 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/wrapper.ts",
-    "./readiness": "./src/readiness.ts"
+    ".": "./src/index.ts",
+    "./wrapper": "./src/wrapper.ts",
+    "./readiness": "./src/readiness.ts",
+    "./http-llm": "./src/backends/http-llm.ts",
+    "./local-cli": "./src/backends/local-cli.ts",
+    "./harness-rpc": "./src/harness-rpc.ts",
+    "./consultation": "./src/consultation.ts",
+    "./delivery-artifact": "./src/delivery-artifact.ts",
+    "./process-tree": "./src/process-tree.ts",
+    "./command": "./src/command.ts",
+    "./types": "./src/types.ts"
   }
 }

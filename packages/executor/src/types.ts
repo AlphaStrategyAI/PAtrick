@@ -1,4 +1,5 @@
 export type BackendId = 'codex' | 'grok' | 'dsh';
+export type LocalBackendId = BackendId | 'http-llm';
 
 export type RunClassification = 'agent_completed' | 'policy_wait' | 'technical_failure';
 

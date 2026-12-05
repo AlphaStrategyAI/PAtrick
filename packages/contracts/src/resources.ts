@@ -25,7 +25,7 @@ export const HTTP_ERROR_STATUS = {
   UNAVAILABLE: 503,
 } as const;
 
-export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export type RouteDefinition = {
   operationId: string;
@@ -105,6 +105,7 @@ export const sourceEntrySchema = z.strictObject({
   source_id: z.string().min(1), connector_type: z.enum(['github', 'directory', 'rss', 'webpage']),
   normalized_target: z.string().min(1), frequency: z.string().min(1),
   config_revision: z.number().int().positive(), status: z.string().min(1), updated_at: z.iso.datetime(),
+  has_trigger_rule: z.boolean().optional(),
 });
 export const sourceReaderCapabilitiesSchema = z.strictObject({
   directory: z.strictObject({ state: z.enum(['available', 'blocked']), reason: z.string().nullable() }),
@@ -116,8 +117,8 @@ export const sourcePreviewSchema = z.strictObject({
   samples: z.array(z.strictObject({ locator: z.string().min(1), byteLength: z.number().int().nonnegative() })).max(8),
   expires_at: z.iso.datetime(),
 }).superRefine((value, ctx) => {
-  // A directory preview names the approved root instead of a list of URLs.
-  if (value.type !== 'directory' && value.allowed_urls.length === 0) {
+  // Directory and GitHub previews identify their approved root or repository scope rather than HTTP URLs.
+  if ((value.type === 'rss' || value.type === 'webpage') && value.allowed_urls.length === 0) {
     ctx.addIssue({ code: 'custom', path: ['allowed_urls'], message: 'allowed_urls_required' });
   }
 });
@@ -392,6 +393,106 @@ export const workScopeProposalSchema = z.strictObject({
   state: z.enum(['staged', 'expired', 'applied']), result: workScopeResultSchema.nullable(),
 });
 
+export const sessionSchema = z.strictObject({
+  account_id: z.string().min(1),
+  caller_id: z.string().min(1),
+  auth_epoch: z.number().int().nonnegative(),
+  domains: z.array(z.string()),
+  operations: z.array(z.string()),
+  scope_operations: z.array(z.string()).optional(),
+  local_confirm_available: z.boolean().optional(),
+});
+
+export const localSessionConfirmSchema = z.strictObject({
+  authenticated_at: z.iso.datetime(),
+  expires_at: z.iso.datetime(),
+});
+
+export const questionOptionSchema = z.strictObject({
+  option_id: z.string().min(1),
+  index: z.number().int().nonnegative(),
+  label: z.string(),
+  next_action: z.string().nullable(),
+  difference: z.string().nullable(),
+  missing: z.array(z.string()),
+});
+
+export const questionSchema = z.strictObject({
+  question_id: z.string().min(1),
+  question_version: z.number().int().nonnegative(),
+  work_id: z.string().min(1),
+  generation: z.number().int().nonnegative(),
+  proposal_revision: z.number().int().nonnegative(),
+  options_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+  hub_card_id: z.number().int().optional(),
+  status: z.enum(['open', 'closed', 'superseded']),
+  successor_question_id: z.string().nullable(),
+  data_domain: z.string().min(1).optional(),
+  account_id: z.string().min(1).optional(),
+  options: z.array(questionOptionSchema),
+  custom_allowed: z.boolean(),
+  expires_at: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+  recommendation: z.string().nullable().optional(),
+  basis_summary: z.string().nullable().optional(),
+  source_locator: z.string().nullable().optional(),
+});
+
+export const sourceCollectRequestSchema = z.strictObject({
+  domain: z.string().min(1).optional(),
+});
+
+export const sourceCollectResultSchema = z.strictObject({
+  source_id: z.string().min(1),
+  collected: z.boolean(),
+  object_count: z.number().int().nonnegative(),
+  status: z.string().min(1),
+  event_id: z.string().min(1).nullable().optional(),
+  reason: z.string().nullable().optional(),
+});
+
+export const initVaultRequestSchema = z.strictObject({
+  root_path: z.string().min(1).max(2048),
+  initialize_kit: z.boolean().optional(),
+  device_id: z.string().min(1).max(160).optional(),
+  domain: z.string().min(1).max(160).optional(),
+});
+
+export const vaultInitResultSchema = vaultConnectionSchema.extend({
+  device_id: z.string().min(1).optional(),
+  kit_initialized: z.boolean().optional(),
+});
+
+export const editDraftSchema = z.strictObject({
+  edit_id: z.string().min(1),
+  vault_id: z.string().min(1),
+  relative_path: z.string().min(1),
+  content: z.string(),
+  content_hash: z.string().regex(/^[a-f0-9]{64}$/u).nullable().optional(),
+  updated_at: z.string().nullable().optional(),
+});
+
+export const saveEditDraftRequestSchema = z.strictObject({
+  content: z.string(),
+  expected_content_hash: z.string().regex(/^[a-f0-9]{64}$/u).nullable().optional(),
+  domain: z.string().min(1).optional(),
+});
+
+export const evaluationDatasetItemSchema = z.strictObject({
+  dataset_id: z.string().min(1),
+  data_domain: z.string().min(1),
+  policy_id: z.string().min(1).optional(),
+  case_count: z.number().int().nonnegative(),
+  training_count: z.number().int().nonnegative().optional(),
+  holdout_count: z.number().int().nonnegative().optional(),
+  created_at: z.string().min(1),
+});
+
+export const evaluationDatasetListSchema = z.strictObject({
+  items: z.array(evaluationDatasetItemSchema),
+});
+
 const answerPayload = z.strictObject({
   work_id: z.string().min(1),
   generation: z.number().int().nonnegative(),
@@ -570,6 +671,7 @@ export const routes: RouteDefinition[] = [
   write('verifyAuth', 'POST', '/auth/verify', 'public', z.strictObject({ challenge_id: z.string().min(1), credential: z.unknown() }), z.strictObject({ session: z.unknown() }), ['UNAUTHENTICATED', 'CONFLICT']),
   read('getSession', '/session', 'session', emptySchema, z.unknown()),
   write('enterLocalSession', 'POST', '/session/local', 'public', emptySchema, z.strictObject({ ok: z.literal(true) }), ['FORBIDDEN', 'CONFLICT']),
+  write('confirmLocalSession', 'POST', '/session/local/confirm', 'owner', emptySchema, localSessionConfirmSchema, ['UNAUTHENTICATED', 'FORBIDDEN', 'CONFLICT']),
   write('deleteSession', 'DELETE', '/session', 'session', emptySchema, z.strictObject({ ok: z.literal(true) }), readErrors),
   { ...read('listWork', '/work', 'work.read', workListQuerySchema, workListSchema), errors: [...readErrors, 'CONFLICT', 'UNPROCESSABLE'] },
   read('getWork', '/work/:id', 'work.read', scopedIdSchema, workItemSchema),
@@ -585,7 +687,7 @@ export const routes: RouteDefinition[] = [
   write('applyWorkScopeApproval', 'POST', '/work-scope-proposals/:id/apply', 'owner', workScopeApplyRequest, commandAcceptedSchema,
     [...writeErrors, 'RECENT_AUTHENTICATION_REQUIRED']),
   command('controlWork', '/work/:id/controls', 'work.control', workControlPayload),
-  read('getQuestion', '/questions/:id', 'questions.read', idSchema, z.unknown()),
+  read('getQuestion', '/questions/:id', 'questions.read', idSchema, questionSchema),
   command('submitAnswer', '/questions/:id/answers', 'questions.answer', answerPayload),
   read('getAnswerReceipt', '/answers/:receiptId', 'questions.read', z.strictObject({ receiptId: z.string().min(1) }), z.unknown()),
   read('listConversations', '/conversations', 'conversations.read', pageQuerySchema, listDataSchema),
@@ -604,11 +706,14 @@ export const routes: RouteDefinition[] = [
   read('getSourceRevision', '/sources/:id/revisions/:rev', 'sources.read', scopedIdSchema.extend({ rev: z.string().min(1) }), z.unknown()),
   read('listVaults', '/vaults', 'vault.read', pageQuerySchema, listDataSchema),
   read('getVaultConnection', '/vaults/:id/connection', 'vault.read', idSchema, vaultConnectionSchema),
+  write('initVault', 'POST', '/vaults/init', 'owner', initVaultRequestSchema, snapshotEnvelope(vaultInitResultSchema), writeErrors),
   command('inspectVaults', '/vaults/inspections', 'vault.inspect', z.strictObject({ device_id: z.string().min(1), vault_id: z.string().min(1) })),
   command('validateVaults', '/vaults/validations', 'vault.inspect', z.strictObject({ device_id: z.string().min(1), vault_id: z.string().min(1) })),
   { ...read('getKnowledgeEditTarget', '/knowledge/:id/edit-target', 'edits.read', scopedIdSchema.extend({ document: z.string().min(1).optional() }), editTargetSchema), errors: [...readErrors, 'CONFLICT'] },
   { ...read('getStandardEditTarget', '/standards/:id/edit-target', 'edits.read', scopedIdSchema, editTargetSchema), errors: [...readErrors, 'CONFLICT'] },
   read('getEditDestination', '/edits/:id/destination', 'edits.read', scopedIdSchema, editTargetSchema),
+  read('getEditDraft', '/edits/:id/draft', 'edits.read', scopedIdSchema, editDraftSchema),
+  write('saveEditDraft', 'PUT', '/edits/:id/draft', 'edits.write', saveEditDraftRequestSchema, snapshotEnvelope(editDraftSchema), writeErrors),
   command('createEdit', '/edits', 'edits.write', editIntentRequestSchema),
   read('getEdit', '/edits/:id', 'edits.read', scopedIdSchema, editReceiptSchema),
   command('checkEdit', '/edits/:id/checks', 'edits.write', emptySchema),
@@ -616,6 +721,7 @@ export const routes: RouteDefinition[] = [
     expected_revision: z.number().int().nonnegative(), intent_id: z.string().min(1), projection_revision: z.number().int().nonnegative(),
   })),
   read('listStandards', '/standards', 'standards.read', learningPageQuery, listDataSchema),
+  read('listEvaluationDatasets', '/evaluation-datasets', 'standards.read', domainSchema, evaluationDatasetListSchema),
   read('listStandardVersions', '/standards/:id/versions', 'standards.read', scopedIdSchema, listDataSchema.extend({ candidates: z.array(z.unknown()) })),
   read('getEvaluation', '/evaluations/:id', 'standards.read', scopedIdSchema, z.unknown()),
   command('createStandardCandidate', '/standard-candidates', 'standards.write', z.strictObject({ standard_id: z.string().min(1).nullable(), draft_key: z.string().min(1) })),
@@ -634,6 +740,8 @@ export const routes: RouteDefinition[] = [
   read('getSourceReaderCapabilities', '/source-reader-capabilities', 'sources.read', domainSchema, sourceReaderCapabilitiesSchema),
   read('getSourceReceipts', '/sources/:id/receipts', 'sources.read', scopedIdSchema,
     z.strictObject({ items: z.array(sourceReceiptSchema) })),
+  write('collectSourceNow', 'POST', '/sources/:id/collect', 'owner', sourceCollectRequestSchema,
+    snapshotEnvelope(sourceCollectResultSchema), [...writeErrors, 'NOT_FOUND']),
   write('detectSources', 'POST', '/sources/detect', 'sources.detect', commandEnvelope(detectSourcePayload),
     snapshotEnvelope(sourcePreviewSchema)),
   write('putSourceCredential', 'POST', '/sources/credentials', 'owner',
@@ -651,7 +759,7 @@ export const routes: RouteDefinition[] = [
   write('validateSettings', 'POST', '/settings/validations', 'settings.validate', commandEnvelope(settingsDraftSchema),
     snapshotEnvelope(settingsValidationSchema), [...writeErrors, 'VALIDATION_STALE']),
   write('prepareSettingsControl', 'POST', '/settings/control-proposals', 'owner', commandEnvelope(settingsControlPayload),
-    snapshotEnvelope(settingsControlSchema), [...writeErrors, 'VALIDATION_STALE']),
+    snapshotEnvelope(settingsControlSchema), [...writeErrors, 'VALIDATION_STALE', 'RECENT_AUTHENTICATION_REQUIRED']),
   write('applySettingsChanges', 'POST', '/settings/changes', 'owner', commandEnvelope(settingsChangePayload),
     commandAcceptedSchema, [...writeErrors, 'VALIDATION_STALE']),
   read('getSettingsChange', '/settings/changes/:id', 'settings.read', idSchema, settingsReceiptSchema),

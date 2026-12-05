@@ -44,6 +44,20 @@ export type Usage = {
   proof: string;
 };
 
+export type SettleCallOptions = {
+  /**
+   * When true, settles `0 <= usage.amount_micros <= reserved` into `spent_micros`
+   * and releases the unused difference back from `held_micros`. Exceeding the
+   * reservation is always rejected with `UNPROCESSABLE`.
+   */
+  allowRefund?: boolean;
+};
+
+export type VariableBudgetReceipt = BudgetReceipt & {
+  settled_micros: number;
+  refunded_micros: number;
+};
+
 type ReservationRow = {
   reservation_id: string;
   business_id: string;
@@ -65,6 +79,68 @@ export function createBudgetApi(db: SqliteDatabase, principal: AdmissionPrincipa
 
   function stamp(): string {
     return now().toISOString();
+  }
+
+  function settleInTransaction(
+    reservationId: string,
+    usage: Usage | null,
+    allowRefund: boolean,
+    onSettled?: (settled: BudgetReceipt) => void,
+  ): BudgetReceipt {
+    return withImmediateTransaction(db, () => {
+      const row = db.prepare('SELECT * FROM budget_reservations WHERE reservation_id = ?').get(reservationId) as ReservationRow | undefined;
+      if (!row) throw new Error('NOT_FOUND');
+      const budget = db.prepare('SELECT account_id FROM business_budgets WHERE business_id = ?').get(row.business_id) as {
+        account_id: string;
+      } | undefined;
+      if (!budget || budget.account_id !== principal.account_id) throw new Error('FORBIDDEN');
+      if (usage === null) {
+        if (row.status === 'uncertain') return receipt(db, row);
+        if (row.status !== 'held' || !row.dispatched_at) throw new Error('UNPROCESSABLE');
+        db.prepare(`UPDATE budget_reservations SET status = 'uncertain', updated_at = ?
+          WHERE reservation_id = ? AND status = 'held' AND dispatched_at IS NOT NULL`).run(stamp(), reservationId);
+        const stored = db.prepare('SELECT * FROM budget_reservations WHERE reservation_id = ?').get(reservationId) as ReservationRow;
+        return receipt(db, stored);
+      }
+      const amountValid = Number.isInteger(usage.amount_micros)
+        && usage.amount_micros >= 0
+        && (allowRefund ? usage.amount_micros <= row.amount_micros : usage.amount_micros === row.amount_micros);
+      if (!amountValid || usage.usage_id.length === 0 || usage.proof.length === 0) {
+        throw new Error('UNPROCESSABLE');
+      }
+      if (row.status === 'settled') {
+        const prior = db.prepare('SELECT usage_id, amount_micros, proof FROM usage_receipts WHERE reservation_id = ?').get(reservationId) as {
+          usage_id: string;
+          amount_micros: number;
+          proof: string;
+        } | undefined;
+        if (prior && prior.usage_id === usage.usage_id && prior.proof === usage.proof && prior.amount_micros === usage.amount_micros) {
+          return receipt(db, row);
+        }
+        throw new Error('CONFLICT');
+      }
+      if (row.status !== 'held' || !row.dispatched_at) throw new Error('UNPROCESSABLE');
+      const stamped = stamp();
+      const moved = db.prepare(`UPDATE business_budgets
+        SET held_micros = held_micros - @reserved, spent_micros = spent_micros + @actual, updated_at = @now
+        WHERE business_id = @business_id AND held_micros >= @reserved AND @reserved >= 0 AND @actual >= 0 AND @actual <= @reserved
+        RETURNING held_micros`).get({
+        reserved: row.amount_micros,
+        actual: usage.amount_micros,
+        now: stamped,
+        business_id: row.business_id,
+      }) as { held_micros: number } | undefined;
+      if (!moved) throw new Error('CONFLICT');
+      db.prepare(`UPDATE budget_reservations SET status = 'settled', updated_at = ?
+        WHERE reservation_id = ? AND status = 'held'`).run(stamped, reservationId);
+      db.prepare(`INSERT INTO usage_receipts (usage_id, reservation_id, amount_micros, proof, created_at)
+        VALUES (?, ?, ?, ?, ?)`).run(usage.usage_id, reservationId, usage.amount_micros, usage.proof, stamped);
+      const stored = db.prepare('SELECT * FROM budget_reservations WHERE reservation_id = ?').get(reservationId) as ReservationRow;
+      const settled = receipt(db, stored);
+      // A verified result can join the same transaction as its one usage receipt.
+      onSettled?.(settled);
+      return settled;
+    });
   }
 
   return {
@@ -156,58 +232,38 @@ export function createBudgetApi(db: SqliteDatabase, principal: AdmissionPrincipa
     },
 
     async settleCall(
-      reservationId: string, usage: Usage | null, onSettled?: (receipt: BudgetReceipt) => void,
+      reservationId: string,
+      usage: Usage | null,
+      onSettled?: (receipt: BudgetReceipt) => void,
+      settleOptions?: SettleCallOptions,
     ): Promise<BudgetReceipt> {
-      return withImmediateTransaction(db, () => {
-        const row = db.prepare('SELECT * FROM budget_reservations WHERE reservation_id = ?').get(reservationId) as ReservationRow | undefined;
-        if (!row) throw new Error('NOT_FOUND');
-        const budget = db.prepare('SELECT account_id FROM business_budgets WHERE business_id = ?').get(row.business_id) as {
-          account_id: string;
-        } | undefined;
-        if (!budget || budget.account_id !== principal.account_id) throw new Error('FORBIDDEN');
-        if (usage === null) {
-          if (row.status === 'uncertain') return receipt(db, row);
-          if (row.status !== 'held' || !row.dispatched_at) throw new Error('UNPROCESSABLE');
-          db.prepare(`UPDATE budget_reservations SET status = 'uncertain', updated_at = ?
-            WHERE reservation_id = ? AND status = 'held' AND dispatched_at IS NOT NULL`).run(stamp(), reservationId);
-          const stored = db.prepare('SELECT * FROM budget_reservations WHERE reservation_id = ?').get(reservationId) as ReservationRow;
-          return receipt(db, stored);
-        }
-        if (!Number.isInteger(usage.amount_micros) || usage.amount_micros !== row.amount_micros || usage.proof.length === 0) {
-          throw new Error('UNPROCESSABLE');
-        }
-        if (row.status === 'settled') {
-          const prior = db.prepare('SELECT usage_id, amount_micros, proof FROM usage_receipts WHERE reservation_id = ?').get(reservationId) as {
-            usage_id: string;
-            amount_micros: number;
-            proof: string;
-          } | undefined;
-          if (prior && prior.usage_id === usage.usage_id && prior.proof === usage.proof && prior.amount_micros === usage.amount_micros) {
-            return receipt(db, row);
-          }
-          throw new Error('CONFLICT');
-        }
-        if (row.status !== 'held' || !row.dispatched_at) throw new Error('UNPROCESSABLE');
-        const stamped = stamp();
-        const moved = db.prepare(`UPDATE business_budgets
-          SET held_micros = held_micros - @amount, spent_micros = spent_micros + @amount, updated_at = @now
-          WHERE business_id = @business_id AND held_micros >= @amount AND @amount >= 0
-          RETURNING held_micros`).get({
-          amount: usage.amount_micros,
-          now: stamped,
-          business_id: row.business_id,
-        }) as { held_micros: number } | undefined;
-        if (!moved) throw new Error('CONFLICT');
-        db.prepare(`UPDATE budget_reservations SET status = 'settled', updated_at = ?
-          WHERE reservation_id = ? AND status = 'held'`).run(stamped, reservationId);
-        db.prepare(`INSERT INTO usage_receipts (usage_id, reservation_id, amount_micros, proof, created_at)
-          VALUES (?, ?, ?, ?, ?)`).run(usage.usage_id, reservationId, usage.amount_micros, usage.proof, stamped);
-        const stored = db.prepare('SELECT * FROM budget_reservations WHERE reservation_id = ?').get(reservationId) as ReservationRow;
-        const settled = receipt(db, stored);
-        // A verified result can join the same transaction as its one usage receipt.
-        onSettled?.(settled);
-        return settled;
+      return settleInTransaction(reservationId, usage, settleOptions?.allowRefund === true, onSettled);
+    },
+
+    async settleVariableCall(
+      reservationId: string,
+      usage: Usage | null,
+      onSettled?: (receipt: VariableBudgetReceipt) => void,
+    ): Promise<VariableBudgetReceipt> {
+      let variableReceipt!: VariableBudgetReceipt;
+      const settled = settleInTransaction(reservationId, usage, true, (base) => {
+        const settledMicros = usage ? usage.amount_micros : 0;
+        variableReceipt = {
+          ...base,
+          settled_micros: settledMicros,
+          refunded_micros: usage ? base.amount_micros - settledMicros : 0,
+        };
+        onSettled?.(variableReceipt);
       });
+      if (!variableReceipt) {
+        const settledMicros = usage ? usage.amount_micros : 0;
+        variableReceipt = {
+          ...settled,
+          settled_micros: settledMicros,
+          refunded_micros: usage ? settled.amount_micros - settledMicros : 0,
+        };
+      }
+      return variableReceipt;
     },
   };
 }

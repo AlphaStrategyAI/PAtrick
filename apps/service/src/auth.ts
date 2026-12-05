@@ -22,15 +22,44 @@ export const RP_ID = 'localhost';
 export type BrowserAuthority = Readonly<{ origin: string; rpId: string }>;
 export const LOCAL_BROWSER_AUTHORITY: BrowserAuthority = Object.freeze({ origin: ORIGIN, rpId: RP_ID });
 
-export function validateBrowserAuthority(input: BrowserAuthority, allowLocal = false): BrowserAuthority {
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname === '127.0.0.1'
+    || hostname === '[::1]'
+    || hostname === '::1';
+}
+
+function loopbackRpIdMatches(hostname: string, rpId: string): boolean {
+  if (rpId === 'localhost') return true;
+  if (hostname === '[::1]') return rpId === '::1' || rpId === '[::1]';
+  return rpId === hostname;
+}
+
+export function validateBrowserAuthority(
+  input: BrowserAuthority,
+  allowLocal = false,
+  allowLocalPort = false,
+): BrowserAuthority {
   const { origin, rpId } = input;
   if (allowLocal && origin === ORIGIN && rpId === RP_ID) return LOCAL_BROWSER_AUTHORITY;
-  if (typeof origin !== 'string' || origin.length > 512 || typeof rpId !== 'string' || rpId.length > 253 ||
-      !rpId.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
-      isIP(rpId)) throw new Error('BROWSER_AUTHORITY_INVALID');
+  if (typeof origin !== 'string' || origin.length > 512 || typeof rpId !== 'string' || rpId.length > 253) {
+    throw new Error('BROWSER_AUTHORITY_INVALID');
+  }
   let url: URL;
   try { url = new URL(origin); }
   catch { throw new Error('BROWSER_AUTHORITY_INVALID'); }
+  if (allowLocal && allowLocalPort) {
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:')
+      || url.origin !== origin
+      || !isLoopbackHostname(url.hostname)
+      || !loopbackRpIdMatches(url.hostname, rpId)) {
+      throw new Error('BROWSER_AUTHORITY_INVALID');
+    }
+    return Object.freeze({ origin, rpId });
+  }
+  if (!rpId.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+      isIP(rpId)) throw new Error('BROWSER_AUTHORITY_INVALID');
   if (url.protocol !== 'https:' || url.origin !== origin || url.hostname !== rpId) {
     throw new Error('BROWSER_AUTHORITY_INVALID');
   }
@@ -69,6 +98,32 @@ export type Principal = {
   operations: string[];
 };
 
+export type SessionStreamEvent =
+  | { type: 'auth_epoch_changed'; account_id: string }
+  | { type: 'projection.updated'; account_id: string; domain: string };
+
+type SessionStreamListener = {
+  accountId: string;
+  domains: readonly string[];
+  checkEpoch: () => void;
+  pushEvent: (event: string, data: string) => void;
+};
+
+const sessionStreamListeners = new Set<SessionStreamListener>();
+const DEFAULT_SESSION_STREAM_POLL_MS = 250;
+const SESSION_STREAM_KEEPALIVE_MS = 15_000;
+
+export function notifySessionEvent(event: SessionStreamEvent): void {
+  for (const listener of [...sessionStreamListeners]) {
+    if (listener.accountId !== event.account_id) continue;
+    if (event.type === 'auth_epoch_changed') {
+      listener.checkEpoch();
+    } else if (event.type === 'projection.updated' && listener.domains.includes(event.domain)) {
+      listener.pushEvent('projection.updated', JSON.stringify({ type: 'projection.updated', domain: event.domain }));
+    }
+  }
+}
+
 export type AuthContext = {
   db: SqliteDatabase;
   credentials: CredentialStore;
@@ -77,6 +132,10 @@ export type AuthContext = {
   ownerBootstrapCurrent?: (database: SqliteDatabase, accountId: string) => boolean;
   /** The registered owner account of this Mac. Only an installed loopback runtime sets it. */
   localOwnerAccountId?: string;
+  /** Opt-in local personal-desk trust boundary for loopback confirmation. Default false. */
+  localControlTrust?: boolean;
+  /** Optional fallback interval (ms) for session/stream auth_epoch polling. */
+  sessionStreamPollMs?: number;
 };
 
 type ChallengePurpose = 'registration' | 'authentication' | 'control';
@@ -346,6 +405,7 @@ export function mountAuthRoutes(app: Hono): void {
   app.post('/api/v1/auth/verify', (c) => handle(c, () => verifyChallenge(c)));
   app.get('/api/v1/session', (c) => handle(c, () => readSession(c)));
   app.post('/api/v1/session/local', (c) => handle(c, () => enterLocalSession(c)));
+  app.post('/api/v1/session/local/confirm', (c) => handle(c, () => confirmLocalSession(c)));
   app.delete('/api/v1/session', (c) => handle(c, () => deleteSession(c)));
   app.get('/api/v1/session/stream', (c) => openSessionStream(c));
 }
@@ -411,12 +471,19 @@ async function verifyChallenge(c: Context): Promise<Response> {
 }
 
 async function readSession(c: Context): Promise<Response> {
-  const { db, now } = authContext();
+  const { db, now, localControlTrust, localOwnerAccountId } = authContext();
   const principal = await requireSession(c.req.raw);
   const scope = principal.domains[0];
   const operations = scope ? db.prepare(`SELECT s.permission FROM caller_scopes s JOIN accounts a USING(account_id)
     WHERE s.account_id=? AND s.caller_id=? AND s.data_domain=? AND s.revoked_at IS NULL AND a.auth_epoch=?
     ORDER BY s.permission`).all(principal.account_id, principal.caller_id, scope, principal.auth_epoch) as { permission: string }[] : [];
+  const localConfirmAvailable = Boolean(
+    localControlTrust
+    && isLoopbackAuthority(browserAuthority())
+    && canConfirm(principal)
+    && principal.caller_id === WEB_CALLER
+    && (!localOwnerAccountId || principal.account_id === localOwnerAccountId),
+  );
   return c.json(snapshot(principal, {
     account_id: principal.account_id,
     caller_id: principal.caller_id,
@@ -424,6 +491,7 @@ async function readSession(c: Context): Promise<Response> {
     domains: principal.domains,
     operations: principal.operations,
     scope_operations: operations.map(({ permission }) => permission),
+    ...(localControlTrust ? { local_confirm_available: localConfirmAvailable } : {}),
   }, now(), db));
 }
 
@@ -449,8 +517,50 @@ async function enterLocalSession(c: Context): Promise<Response> {
   return c.json({ ok: true as const }, 200, { 'set-cookie': session.cookie });
 }
 
+/** Explicit interactive loopback owner re-confirmation. Mounted and enabled only when
+ * localControlTrust is opted in on a loopback authority; requires exact Origin plus a valid
+ * local web owner cookie and refreshes sessions.authenticated_at while preserving the full
+ * control_proposals -> control_receipts audit chain. */
+async function confirmLocalSession(c: Context): Promise<Response> {
+  const { db, now, localControlTrust, localOwnerAccountId } = authContext();
+  if (!localControlTrust || !isLoopbackAuthority(browserAuthority())) {
+    throw new ApiError(403, 'FORBIDDEN', { reason: 'local_confirm_unavailable' });
+  }
+  assertBrowserOrigin(c.req.raw);
+  const token = readCookie(c.req.raw, SESSION_COOKIE);
+  if (!token) throw new ApiError(401, 'UNAUTHENTICATED', { reason: 'session' });
+  const principal = await requireSession(c.req.raw);
+  if (!canConfirm(principal) || principal.caller_id !== WEB_CALLER
+      || (localOwnerAccountId && principal.account_id !== localOwnerAccountId)) {
+    throw new ApiError(403, 'FORBIDDEN', { reason: 'caller' });
+  }
+  const authenticatedAt = now().toISOString();
+  const tokenHash = sha256(token);
+  const updated = withImmediateTransaction(db, () => db.prepare(`UPDATE sessions
+    SET authenticated_at = ?
+    WHERE token_hash = ? AND account_id = ? AND caller_id = ? AND auth_epoch = ? AND expires_at > ?
+    RETURNING authenticated_at, expires_at`).get(
+    authenticatedAt,
+    tokenHash,
+    principal.account_id,
+    principal.caller_id,
+    principal.auth_epoch,
+    authenticatedAt,
+  ) as { authenticated_at: string; expires_at: string } | undefined);
+  if (!updated) throw new ApiError(401, 'UNAUTHENTICATED', { reason: 'session' });
+  return c.json({ authenticated_at: updated.authenticated_at, expires_at: updated.expires_at }, 200);
+}
+
 function isLoopbackAuthority(authority: BrowserAuthority): boolean {
-  return authority.rpId === 'localhost' || authority.rpId.endsWith('.localhost');
+  if (authority.rpId === 'localhost' || authority.rpId.endsWith('.localhost')) return true;
+  try {
+    const url = new URL(authority.origin);
+    return url.origin === authority.origin
+      && isLoopbackHostname(url.hostname)
+      && loopbackRpIdMatches(url.hostname, authority.rpId);
+  } catch {
+    return false;
+  }
 }
 
 async function deleteSession(c: Context): Promise<Response> {
@@ -465,24 +575,32 @@ async function deleteSession(c: Context): Promise<Response> {
 function openSessionStream(c: Context): Promise<Response> {
   return handle(c, async () => {
     const principal = await requireSession(c.req.raw);
-    const { db } = authContext();
+    const { db, sessionStreamPollMs } = authContext();
+    const pollMs = sessionStreamPollMs ?? DEFAULT_SESSION_STREAM_POLL_MS;
     const encoder = new TextEncoder();
+    const signal = c.req.raw.signal;
     let timer: ReturnType<typeof setInterval> | undefined;
+    let listener: SessionStreamListener | undefined;
+    let onAbort: (() => void) | undefined;
     let closed = false;
+    let lastFrameAt = Date.now();
     const stream = new ReadableStream({
       start(controller) {
         const finish = () => {
           if (closed) return;
           closed = true;
           if (timer) clearInterval(timer);
+          if (listener) sessionStreamListeners.delete(listener);
+          if (onAbort) signal.removeEventListener('abort', onAbort);
           try {
             controller.close();
           } catch {
             // The client already stopped reading.
           }
         };
-        controller.enqueue(encoder.encode(`event: open\ndata: ${principal.auth_epoch}\n\n`));
-        timer = setInterval(() => {
+        onAbort = finish;
+        const checkEpoch = (emitKeepalive = false) => {
+          if (closed) return;
           try {
             const row = db.prepare('SELECT auth_epoch FROM accounts WHERE account_id = ?').get(principal.account_id) as {
               auth_epoch: number;
@@ -491,16 +609,40 @@ function openSessionStream(c: Context): Promise<Response> {
               finish();
               return;
             }
-            controller.enqueue(encoder.encode(': ping\n\n'));
+            if (emitKeepalive && Date.now() - lastFrameAt >= SESSION_STREAM_KEEPALIVE_MS) {
+              controller.enqueue(encoder.encode(': ping\n\n'));
+              lastFrameAt = Date.now();
+            }
           } catch {
             finish();
           }
-        }, 25);
+        };
+        const pushEvent = (event: string, data: string) => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+            lastFrameAt = Date.now();
+          } catch {
+            finish();
+          }
+        };
+        listener = { accountId: principal.account_id, domains: principal.domains, checkEpoch: () => checkEpoch(false), pushEvent };
+        sessionStreamListeners.add(listener);
+        signal.addEventListener('abort', finish, { once: true });
+        if (signal.aborted) {
+          finish();
+          return;
+        }
+        controller.enqueue(encoder.encode(`event: open\ndata: ${principal.auth_epoch}\n\n`));
+        lastFrameAt = Date.now();
+        timer = setInterval(() => checkEpoch(true), pollMs);
         timer.unref();
       },
       cancel() {
         closed = true;
         if (timer) clearInterval(timer);
+        if (listener) sessionStreamListeners.delete(listener);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
       },
     });
     return new Response(stream, {

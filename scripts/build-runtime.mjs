@@ -393,6 +393,38 @@ async function copyMigrations(sourceRoot, outputRoot) {
   }
 }
 
+async function readHarness(source) {
+  const manifestBytes = await readFile(resolve(source, 'manifest.json'));
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestBytes.toString('utf8'));
+  } catch {
+    fail('HARNESS_MANIFEST_INVALID');
+  }
+  if (!manifest || !Array.isArray(manifest.tools) || manifest.tools.length < 1) {
+    fail('HARNESS_MANIFEST_INVALID');
+  }
+  const names = new Set(['manifest.json', 'mcp-server.ts']);
+  for (const tool of manifest.tools) {
+    if (!tool || typeof tool.entry !== 'string' || !/^[a-z0-9_-]+\.ts$/.test(tool.entry)) {
+      fail('HARNESS_MANIFEST_INVALID');
+    }
+    names.add(tool.entry);
+  }
+  const actual = (await readdir(source)).sort();
+  if (actual.length !== names.size || actual.some((name) => !names.has(name))) {
+    fail('HARNESS_MANIFEST_INCOMPLETE');
+  }
+  return [...names].sort();
+}
+
+async function copyHarness(sourceRoot, outputRoot) {
+  const source = resolve(sourceRoot, 'packages/executor/harness');
+  for (const path of await readHarness(source)) {
+    await copyRegular(resolve(source, path), resolve(outputRoot, 'harness', path));
+  }
+}
+
 async function loadTool(toolRoot, lock, location, version, entry) {
   const directory = await physicalDirectory(resolve(toolRoot, location), 'RUNTIME_TOOL_ROOT_INVALID');
   const pkg = JSON.parse(await readFile(resolve(directory, 'package.json'), 'utf8'));
@@ -515,6 +547,8 @@ function role(path, profile) {
   if (/^runtime\/chunk-[A-Z0-9]+\.mjs$/.test(path)) return 'runtime-shared-chunk';
   if (path === 'migrations/manifest.json') return 'storage-migration-manifest';
   if (/^migrations\/[0-9]{4}_[a-z0-9_]+\.sql$/.test(path)) return 'storage-migration';
+  if (path === 'harness/manifest.json') return 'executor-harness-manifest';
+  if (/^harness\/[a-z0-9_-]+\.ts$/.test(path)) return 'executor-harness-file';
   if (path === 'web/index.html') return 'web-entry';
   if (path.startsWith('web/')) {
     if (deployment.completeProfile(profile) &&
@@ -617,6 +651,8 @@ async function verifyArtifact(root, profile) {
     ...(v3 ? [deployment.directoryPath] : []),
     ...Object.keys(entries).map((name) => 'runtime/' + name + '.mjs'),
     'migrations/manifest.json',
+    'harness/manifest.json',
+    'harness/mcp-server.ts',
     'web/index.html',
     'node_modules/better-sqlite3/lib/index.js',
     nativePath,
@@ -629,6 +665,7 @@ async function verifyArtifact(root, profile) {
   const actual = await materialRecords(root, profile);
   if (JSON.stringify(actual) !== JSON.stringify(inventory.files)) fail('RUNTIME_MATERIAL_MISMATCH');
   await readMigrations(resolve(root, 'migrations'));
+  await readHarness(resolve(root, 'harness'));
   for (const [name, version] of Object.entries(runtimeVersions)) {
     const installed = JSON.parse(await readFile(resolve(root, 'node_modules', name, 'package.json'), 'utf8'));
     if (installed.name !== name || installed.version !== version) fail('RUNTIME_DEPENDENCY_VERSION_MISMATCH');
@@ -843,6 +880,7 @@ async function buildRuntime(values, recipe) {
       if (autoloopRoot !== undefined) await copyAutoloopHub(autoloopRoot, materials);
     }
     await copyMigrations(sourceRoot, materials);
+    await copyHarness(sourceRoot, materials);
     await buildWeb(sourceRoot, materials, vite, exports);
     await copyRuntimePackages(toolRoot, materials, lock);
     const nativeBytes = await readFile(resolve(materials, nativePath));

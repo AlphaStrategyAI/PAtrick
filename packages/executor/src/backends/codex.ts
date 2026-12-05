@@ -27,9 +27,15 @@ export const PROBE_PROMPT = 'Call the patrick-memory tool once with the domain "
   + 'the knowledge id "K-001" and the withdrawal epoch 0. Then report how many records the tool returned.';
 
 const BUNDLE_TOOLS = ['patrick-memory', 'patrick-judgment', 'patrick-bridge'];
+const EXTENDED_BUNDLE_TOOLS = ['patrick-standards', 'patrick-knowledge', 'patrick-work-context'];
 
 /** Writes the Codex home: the model route and the Harness bundle. */
-export function installCodexBundle(home: string, route: ModelRoute | null, rpc: { url: string; token: string } | null): void {
+export function installCodexBundle(
+  home: string,
+  route: ModelRoute | null,
+  rpc: { url: string; token: string } | null,
+  options?: { extendedTools?: boolean },
+): void {
   mkdirSync(home, { recursive: true });
   const lines: string[] = [];
   if (route) {
@@ -44,9 +50,13 @@ export function installCodexBundle(home: string, route: ModelRoute | null, rpc: 
       `args = [${JSON.stringify(bundleMcpServer(bundle.path))}]`, '[mcp_servers.patrick.env]',
       `PATRICK_HARNESS_RPC_URL = ${JSON.stringify(rpc.url)}`,
       `PATRICK_HARNESS_RPC_TOKEN = ${JSON.stringify(rpc.token)}`);
+    if (options?.extendedTools) {
+      lines.push('PATRICK_HARNESS_EXTENDED_TOOLS = "1"');
+    }
     // The bundle tools only read the admitted domain, so the CLI may run them
     // without asking the owner for every call.
-    for (const tool of BUNDLE_TOOLS) {
+    const tools = options?.extendedTools ? [...BUNDLE_TOOLS, ...EXTENDED_BUNDLE_TOOLS] : BUNDLE_TOOLS;
+    for (const tool of tools) {
       lines.push('', `[mcp_servers.patrick.tools.${tool}]`, 'approval_mode = "approve"');
     }
   }

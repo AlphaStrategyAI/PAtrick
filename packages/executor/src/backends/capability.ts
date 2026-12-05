@@ -5,7 +5,14 @@ import { runClosed, runCommand } from '../command.js';
 import type { BackendCapability, BackendId, TerminalParse } from '../types.js';
 import { isRecord } from './parse.js';
 
-const HARNESS_TOOL_NAMES = new Set(['patrick-memory', 'patrick-judgment', 'patrick-bridge']);
+const HARNESS_TOOL_NAMES = new Set([
+  'patrick-memory',
+  'patrick-judgment',
+  'patrick-bridge',
+  'patrick-standards',
+  'patrick-knowledge',
+  'patrick-work-context',
+]);
 const TOOL_NAME_KEYS = new Set(['name', 'tool', 'tool_name', 'toolName', 'function_name', 'functionName']);
 
 export type BackendLaunch = {

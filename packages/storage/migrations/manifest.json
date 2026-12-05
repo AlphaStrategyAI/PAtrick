@@ -98,5 +98,13 @@
   {
     "file": "0030_work_scope_approval.sql",
     "sha256": "ee13903d9ed6a50fdefacc1da2478a03ae9ae9c63276896b1c1ffab6d26dfd87"
+  },
+  {
+    "file": "0031_local_source_settings.sql",
+    "sha256": "99de3f9e0726897c850b8aaf20ecd9391f97846dd172783f7463a734bd0ed9b9"
+  },
+  {
+    "file": "0032_question_context.sql",
+    "sha256": "d02cb62f905efe8ee6b1a15f238d34cf4c29fcf8ff82974c7a80e801b981faaf"
   }
 ]

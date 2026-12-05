@@ -12,7 +12,12 @@ type ProjectionWorkerOptions = { signal?: AbortSignal; intervalMs?: number; onEr
 type SweepRow = { account_id: string; data_domain: string };
 const staleAfterMs = 60_000;
 
-export function createProductViewService(db: SqliteDatabase, now: () => Date) {
+export type ProductViewHooks = {
+  beforeStatsRefresh?: (scope: ProductScope, at: Date) => void;
+  onUpdated?: (scope: ProductScope) => void;
+};
+
+export function createProductViewService(db: SqliteDatabase, now: () => Date, hooks?: ProductViewHooks) {
   const key = db.prepare("SELECT bytes FROM product_view_keys WHERE name='cursor'").get() as { bytes: Uint8Array } | undefined;
   if (!key) throw new Error('PRODUCT_VIEW_CURSOR_KEY_MISSING');
   const projection = createWorkProjection(db, createProjectionCursorCodec(key.bytes));
@@ -41,12 +46,16 @@ export function createProductViewService(db: SqliteDatabase, now: () => Date) {
     let complete: boolean;
     try {
       const applied = projection.apply(scope, batch, () => inputStamp(at) === stamp);
+      if (applied) hooks?.beforeStatsRefresh?.(scope, at);
       complete = applied && stats.refresh(scope, at);
     } finally { authored += totalChanges() - before; }
     if (complete) {
       observed.delete(index);
       observed.set(index, stamp);
       if (observed.size > 4096) observed.delete(observed.keys().next().value!);
+      if (totalChanges() > before) {
+        try { hooks?.onUpdated?.(scope); } catch { /* Update notifications cannot break refresh. */ }
+      }
     }
   }
   function start(options: ProjectionWorkerOptions = {}): WorkerLifetime {

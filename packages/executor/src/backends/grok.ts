@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { bundleMcpServer, installHarnessBundle } from '../bundle.js';
 import { EMPTY_TERMINAL, type BackendCapability, type TerminalParse } from '../types.js';
 import { readCapability } from './capability.js';
 import { modelRouteFromEnv, type ModelRoute } from './codex.js';
@@ -87,7 +87,12 @@ function oneGrok(event: Record<string, unknown>): TerminalParse {
 }
 
 /** The model route and the bundle of the Grok home. */
-export function installGrokProfile(home: string, route: ModelRoute | null, rpc: { url: string; token: string } | null): void {
+export function installGrokProfile(
+  home: string,
+  route: ModelRoute | null,
+  rpc: { url: string; token: string } | null,
+  options?: { extendedTools?: boolean },
+): void {
   mkdirSync(home, { recursive: true });
   const lines: string[] = ['[ui]', 'permission_mode = "always-approve"'];
   if (route) {
@@ -98,14 +103,18 @@ export function installGrokProfile(home: string, route: ModelRoute | null, rpc: 
       'api_backend = "chat_completions"', 'context_window = 1000000');
   }
   if (rpc) {
+    const bundle = installHarnessBundle(join(home, 'bundle'));
+    const envEntries = [
+      `PATRICK_HARNESS_RPC_URL = ${JSON.stringify(rpc.url)}`,
+      `PATRICK_HARNESS_RPC_TOKEN = ${JSON.stringify(rpc.token)}`,
+      ...(options?.extendedTools ? ['PATRICK_HARNESS_EXTENDED_TOOLS = "1"'] : []),
+    ];
     lines.push('', '[mcp_servers.patrick]', 'command = "node"',
-      `args = [${JSON.stringify(MCP_SERVER)}]`,
-      `env = { PATRICK_HARNESS_RPC_URL = ${JSON.stringify(rpc.url)}, PATRICK_HARNESS_RPC_TOKEN = ${JSON.stringify(rpc.token)} }`);
+      `args = [${JSON.stringify(bundleMcpServer(bundle.path))}]`,
+      `env = { ${envEntries.join(', ')} }`);
   }
   writeFileSync(join(home, 'config.toml'), `${lines.join('\n')}\n`, 'utf8');
 }
-
-const MCP_SERVER = fileURLToPath(new URL('../../harness/mcp-server.ts', import.meta.url));
 
 export function probe(): Promise<BackendCapability> {
   return readCapability({
