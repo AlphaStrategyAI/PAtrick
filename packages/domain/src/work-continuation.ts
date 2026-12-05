@@ -280,6 +280,58 @@ export function dispatchDelivery(db: SqliteDatabase, workId: string, generation:
   assertDeliveryOpen(db, workId, generation);
 }
 
+export type CloseWorkAttemptInput = {
+  work_id: string;
+  generation: number;
+  attempt_id?: string;
+  grant_id?: string;
+  now?: Date;
+};
+
+/**
+ * Atomically marks a completed work attempt closed (`attempt_closed=1`,
+ * `process_tree_stopped=1`, `effects_reconciled=1`) and revokes its active
+ * `execution_grants` row so subsequent continuation claims are not blocked
+ * by `attemptStillOpen()`.
+ */
+export function closeWorkAttempt(db: SqliteDatabase, input: CloseWorkAttemptInput): void {
+  const stamped = (input.now ?? new Date()).toISOString();
+  withImmediateTransaction(db, () => {
+    assertWorkRecovery(db, input.work_id, input.generation);
+    if (input.grant_id) {
+      db.prepare(`UPDATE execution_grants SET revoked_at = ?
+        WHERE subject_kind = 'work' AND work_id = ? AND generation = ? AND grant_id = ? AND revoked_at IS NULL`).run(
+        stamped,
+        input.work_id,
+        input.generation,
+        input.grant_id,
+      );
+    } else if (input.attempt_id) {
+      db.prepare(`UPDATE execution_grants SET revoked_at = ?
+        WHERE subject_kind = 'work' AND work_id = ? AND generation = ? AND attempt_id = ? AND revoked_at IS NULL`).run(
+        stamped,
+        input.work_id,
+        input.generation,
+        input.attempt_id,
+      );
+    } else {
+      db.prepare(`UPDATE execution_grants SET revoked_at = ?
+        WHERE subject_kind = 'work' AND work_id = ? AND generation = ? AND revoked_at IS NULL`).run(
+        stamped,
+        input.work_id,
+        input.generation,
+      );
+    }
+    db.prepare(`UPDATE work_generations SET
+      attempt_closed = 1, process_tree_stopped = 1, effects_reconciled = 1, updated_at = ?
+      WHERE work_id = ? AND generation = ?`).run(
+      stamped,
+      input.work_id,
+      input.generation,
+    );
+  });
+}
+
 function assertWorkRecovery(db: SqliteDatabase, workId: string, generation: number): void {
   const work = db.prepare('SELECT data_domain FROM work_generations WHERE work_id = ? AND generation = ?').get(workId, generation) as { data_domain: string } | undefined;
   if (!work) throw new Error('NOT_FOUND');
@@ -298,6 +350,7 @@ function signGrant(
 ): ExecutionGrant {
   const basis = requireBasis(db, key.work_id, key.generation);
   const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  let grant: ExecutionGrant;
   if (key.phase === 'evidence_ready') {
     prepareWork(db, key, stamped, {
       phase: 'delivery',
@@ -305,7 +358,7 @@ function signGrant(
       collectionId: null,
       evidenceReady: 1,
     });
-    return issueWorkGrant(db, principal, domain, stamped, {
+    grant = issueWorkGrant(db, principal, domain, stamped, {
       work_id: key.work_id,
       generation: key.generation,
       attempt_id: attemptId,
@@ -314,8 +367,7 @@ function signGrant(
       allowed_effects: ['publish_pr'],
       expires_at: expiresAt,
     }, basis);
-  }
-  if (nextAction.startsWith('collect:')) {
+  } else if (nextAction.startsWith('collect:')) {
     const collectionId = nextAction.slice('collect:'.length);
     prepareWork(db, key, stamped, {
       phase: 'collect_evidence',
@@ -323,7 +375,7 @@ function signGrant(
       collectionId,
       evidenceReady: 0,
     });
-    return issueWorkGrant(db, principal, domain, stamped, {
+    grant = issueWorkGrant(db, principal, domain, stamped, {
       work_id: key.work_id,
       generation: key.generation,
       attempt_id: attemptId,
@@ -333,22 +385,53 @@ function signGrant(
       collection_id: collectionId,
       expires_at: expiresAt,
     }, basis);
+  } else if (key.phase === 'answer' && nextAction === 'publish_pr' && canDirectDeliver(db, key.work_id, key.generation)) {
+    prepareWork(db, key, stamped, {
+      phase: 'delivery',
+      nextAction: 'publish_pr',
+      collectionId: null,
+      evidenceReady: 1,
+    });
+    grant = issueWorkGrant(db, principal, domain, stamped, {
+      work_id: key.work_id,
+      generation: key.generation,
+      attempt_id: attemptId,
+      phase: 'delivery',
+      next_action: 'publish_pr',
+      allowed_effects: ['publish_pr'],
+      expires_at: expiresAt,
+    }, basis);
+  } else {
+    prepareWork(db, key, stamped, {
+      phase: 'judgment',
+      nextAction,
+      collectionId: null,
+      evidenceReady: 0,
+    });
+    grant = issueWorkGrant(db, principal, domain, stamped, {
+      work_id: key.work_id,
+      generation: key.generation,
+      attempt_id: attemptId,
+      phase: 'judgment',
+      next_action: nextAction,
+      allowed_effects: [],
+      expires_at: expiresAt,
+    }, basis);
   }
-  prepareWork(db, key, stamped, {
-    phase: 'judgment',
-    nextAction,
-    collectionId: null,
-    evidenceReady: 0,
-  });
-  return issueWorkGrant(db, principal, domain, stamped, {
-    work_id: key.work_id,
-    generation: key.generation,
-    attempt_id: attemptId,
-    phase: 'judgment',
-    next_action: nextAction,
-    allowed_effects: [],
-    expires_at: expiresAt,
-  }, basis);
+  // Mark the newly granted continuation attempt open (after issueWorkGrant verified prior attempt closure).
+  db.prepare(`UPDATE work_generations SET
+    attempt_closed = 0, process_tree_stopped = 0, effects_reconciled = 0, updated_at = ?
+    WHERE work_id = ? AND generation = ?`).run(stamped, key.work_id, key.generation);
+  return grant;
+}
+
+function canDirectDeliver(db: SqliteDatabase, workId: string, generation: number): boolean {
+  const stage = db.prepare('SELECT stage FROM work_stages WHERE work_id = ? AND generation = ?')
+    .get(workId, generation) as { stage: string } | undefined;
+  if (stage?.stage === 'waiting_evidence') return false;
+  const work = db.prepare('SELECT collection_id FROM work_generations WHERE work_id = ? AND generation = ?')
+    .get(workId, generation) as { collection_id: string | null } | undefined;
+  return (work?.collection_id ?? null) === null;
 }
 
 function prepareWork(

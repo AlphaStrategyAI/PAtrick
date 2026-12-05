@@ -11,14 +11,166 @@ import type { createPrDeliveryService } from '../pr-delivery.js';
 import { assertPayloadHash, assertWriteOrigin, handle, readJson, requirePermission, routeId } from './http.js';
 import { domainPrincipal, queryParameter } from './learning-scope.js';
 
+export type WorkDeliveryDetails = {
+  work_id: string;
+  generation: number;
+  status: 'none' | 'pending' | 'blocked' | 'uncertain' | 'conflict' | 'verified';
+  remote_number: number | null;
+  repo_owner: string | null;
+  repo_name: string | null;
+  repo_id: string | null;
+  base_ref: string | null;
+  branch: string | null;
+  pr_url: string | null;
+  title: string | null;
+  outcome: 'accepted' | 'rejected' | 'rework' | 'failure' | 'unknown' | null;
+  outcome_observed_at: string | null;
+  source_locator: string | null;
+};
+
 type ScopeAccess = ReturnType<typeof createPrDeliveryService>['scopeRepository'];
 type Envelope = { client_request_id: string; expected_revision: number | null; payload_hash: string };
 type Proposal = ScopeProposal & { work_id: string; generation: number; data_domain: string; target: string; action: string;
   proposal_hash: string; base_revision: number; expires_at: string; scope: string };
 const proposalPath = '/api/v1/work-scope-proposals/';
 const reviewPath = '/api/v1/work/:id/scope-approval';
+const deliveryPath = '/api/v1/work/:id/delivery';
+
+const SAFE_OWNER = /^[A-Za-z0-9-]+$/u;
+const SAFE_REPO = /^[A-Za-z0-9_.-]+$/u;
+
+export function readWorkDeliveryDetails(
+  db: SqliteDatabase,
+  accountId: string,
+  domain: string,
+  workId: string,
+  generation: number,
+): WorkDeliveryDetails {
+  const intentRow = db.prepare(`SELECT
+      i.repo_owner, i.repo_name, i.repo_id, i.base_ref, i.branch, i.title,
+      i.dataset_id, i.case_id,
+      r.status, r.remote_number
+    FROM effect_intents i
+    JOIN effect_receipts r ON r.intent_id = i.intent_id
+    WHERE i.work_id = ? AND i.generation = ? AND i.account_id = ? AND i.data_domain = ? AND i.action = 'publish_pr'
+    LIMIT 1`).get(workId, generation, accountId, domain) as {
+    repo_owner: string;
+    repo_name: string;
+    repo_id: string;
+    base_ref: string;
+    branch: string;
+    title: string;
+    dataset_id: string;
+    case_id: string;
+    status: 'pending' | 'blocked' | 'uncertain' | 'conflict' | 'verified';
+    remote_number: number | null;
+  } | undefined;
+
+  const refSource = db.prepare(`SELECT o.locator AS source_locator
+    FROM work_refs w
+    JOIN source_objects o ON o.source_id = w.source_id AND o.object_id = w.object_id
+    WHERE w.work_id = ? AND w.account_id = ? AND w.data_domain = ?
+    LIMIT 1`).get(workId, accountId, domain) as { source_locator: string } | undefined;
+
+  const buildSource = refSource ? undefined : db.prepare(`SELECT o.locator AS source_locator
+    FROM work_pr_builds b
+    JOIN source_revisions sr ON sr.revision_id = b.source_revision_id
+    JOIN source_objects o ON o.source_id = sr.source_id AND o.object_id = sr.object_id
+    WHERE b.work_id = ? AND b.generation = ?
+    LIMIT 1`).get(workId, generation) as { source_locator: string } | undefined;
+
+  const sourceLocator = refSource?.source_locator ?? buildSource?.source_locator ?? null;
+
+  if (!intentRow) {
+    return {
+      work_id: workId,
+      generation,
+      status: 'none',
+      remote_number: null,
+      repo_owner: null,
+      repo_name: null,
+      repo_id: null,
+      base_ref: null,
+      branch: null,
+      pr_url: null,
+      title: null,
+      outcome: null,
+      outcome_observed_at: null,
+      source_locator: sourceLocator,
+    };
+  }
+
+  const validSlug = SAFE_OWNER.test(intentRow.repo_owner)
+    && SAFE_REPO.test(intentRow.repo_name)
+    && intentRow.repo_name !== '.'
+    && intentRow.repo_name !== '..';
+  const prUrl = intentRow.remote_number !== null && Number.isSafeInteger(intentRow.remote_number)
+    && intentRow.remote_number > 0 && validSlug
+    ? `https://github.com/${encodeURIComponent(intentRow.repo_owner)}/${encodeURIComponent(intentRow.repo_name)}/pull/${intentRow.remote_number}`
+    : null;
+
+  let outcome: WorkDeliveryDetails['outcome'] = null;
+  let outcomeObservedAt: string | null = null;
+  if (intentRow.remote_number !== null && intentRow.repo_id) {
+    const remoteRef = `github:${intentRow.repo_id}/pull/${intentRow.remote_number}`;
+    const observed = db.prepare(`SELECT result, observed_at
+      FROM case_outcomes
+      WHERE dataset_id = ? AND case_id = ? AND source = ?
+      ORDER BY observed_at DESC, created_at DESC, rowid DESC
+      LIMIT 1`).get(intentRow.dataset_id, intentRow.case_id, remoteRef) as {
+      result: 'accepted' | 'rejected' | 'rework' | 'failure' | 'unknown';
+      observed_at: string;
+    } | undefined;
+    if (observed) {
+      outcome = observed.result;
+      outcomeObservedAt = observed.observed_at;
+    }
+  }
+
+  return {
+    work_id: workId,
+    generation,
+    status: intentRow.status,
+    remote_number: intentRow.remote_number,
+    repo_owner: intentRow.repo_owner,
+    repo_name: intentRow.repo_name,
+    repo_id: intentRow.repo_id,
+    base_ref: intentRow.base_ref,
+    branch: intentRow.branch,
+    pr_url: prUrl,
+    title: intentRow.title,
+    outcome,
+    outcome_observed_at: outcomeObservedAt,
+    source_locator: sourceLocator,
+  };
+}
 
 export function mountWorkScopeApprovalRoutes(app: Hono, access: ScopeAccess): void {
+  app.get(deliveryPath, (c) => handle(c, async () => {
+    const principal = await requirePermission(c.req.raw, 'work.read');
+    const { db, now } = authContext();
+    const workId = routeId(c.req.param('id'));
+    const rawGeneration = queryParameter(c, 'generation');
+    let generation: number | undefined;
+    if (rawGeneration !== undefined) {
+      if (!/^(0|[1-9][0-9]*)$/u.test(rawGeneration) || !Number.isSafeInteger(Number(rawGeneration))) invalid('generation');
+      generation = Number(rawGeneration);
+    }
+    const requested = queryParameter(c, 'domain');
+    return c.json(withDeferredTransaction(db, () => {
+      const work = generation !== undefined
+        ? db.prepare('SELECT generation, data_domain FROM work_generations WHERE work_id = ? AND generation = ? AND account_id = ?')
+          .get(workId, generation, principal.account_id) as { generation: number; data_domain: string } | undefined
+        : db.prepare('SELECT generation, data_domain FROM work_generations WHERE work_id = ? AND account_id = ? ORDER BY generation DESC LIMIT 1')
+          .get(workId, principal.account_id) as { generation: number; data_domain: string } | undefined;
+      if (!work) forbidden('work');
+      if (requested !== undefined && requested !== work.data_domain) forbidden('scope');
+      assertDomainPermission(db, principal, work.data_domain, 'work.read');
+      const details = readWorkDeliveryDetails(db, principal.account_id, work.data_domain, workId, work.generation);
+      return snapshot(domainPrincipal(db, principal, work.data_domain), details, now(), db);
+    }));
+  }));
+
   app.get(reviewPath, (c) => handle(c, async () => {
     const principal = await requirePermission(c.req.raw, 'owner');
     const { db, now } = authContext();

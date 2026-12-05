@@ -77,7 +77,17 @@ type Snap = {
   data_domain: string;
 };
 
-const sockets = new Map<string, { id: string }>();
+export type SupervisedSocketHandle = {
+  id: string;
+  close?: () => void | Promise<void>;
+  status?: () => string;
+};
+
+export type SupervisedSocketFactory<T extends SupervisedSocketHandle = SupervisedSocketHandle> = (
+  context: Readonly<{ id: string; appId: string; tenant: string }>,
+) => T;
+
+const sockets = new Map<string, SupervisedSocketHandle>();
 
 /**
  * The Feishu application credentials of this installation.
@@ -108,13 +118,25 @@ export function feishuAppCredentials(env: NodeJS.ProcessEnv = process.env):
   return { appId, appSecret, source: 'file' };
 }
 
-export function openSupervisedSocket(appId: string, tenant: string): { id: string } {
+export function openSupervisedSocket<T extends SupervisedSocketHandle = SupervisedSocketHandle>(
+  appId: string,
+  tenant: string,
+  factory?: SupervisedSocketFactory<T>,
+): T {
   const key = `${appId}/${tenant}`;
   const existing = sockets.get(key);
-  if (existing) return existing;
-  const socket = { id: key };
+  if (existing) return existing as T;
+  const socket = factory ? factory({ id: key, appId, tenant }) : ({ id: key } as T);
   sockets.set(key, socket);
   return socket;
+}
+
+export async function closeSupervisedSocket(appId: string, tenant: string): Promise<void> {
+  const key = `${appId}/${tenant}`;
+  const existing = sockets.get(key);
+  if (!existing) return;
+  sockets.delete(key);
+  await existing.close?.();
 }
 
 export function probeDeferredCard(): {

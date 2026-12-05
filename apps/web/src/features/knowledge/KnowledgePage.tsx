@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import { asClientError, useScopedSnapshot } from '../../api/query.js';
+import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError, SafeMarkdown } from '../../components/shared.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { EditDialog, parseEditTarget, type EditRequest } from '../edits/EditDialog.js';
@@ -18,6 +18,10 @@ function parseEvidence(data: unknown) {
       status: string(row.status), source: typeof row.source_id === 'string' ? row.source_id : undefined, citation: typeof row.source_citation === 'string' ? row.source_citation : undefined };
   });
 }
+function parseVault(data: unknown) {
+  const row = record(data);
+  return { vault_id: string(row.vault_id), status: string(row.status), data_domain: string(row.data_domain) };
+}
 type Knowledge = ReturnType<typeof parseKnowledge>;
 
 export function KnowledgePage() {
@@ -25,18 +29,40 @@ export function KnowledgePage() {
 }
 
 function KnowledgeView({ operations }: { operations: readonly string[] }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
+  const { scope } = useService();
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
   const [selected, select] = useState<Knowledge>();
+  const [newNoteDraft, setNewNoteDraft] = useState<EditRequest>();
   const list = useScopedSnapshot('listKnowledge', { q: query || undefined }, (value) => parseList(value, parseKnowledge));
+  const canCreateNote = may(operations, 'vault.read') && may(operations, 'edits.write') && may(operations, 'edits.read');
+  const vaults = useScopedSnapshot('listVaults', {}, (value) => parseList(value, parseVault), { enabled: canCreateNote });
+  const connectedVault = vaults.data?.data.find((vault) => vault.status === 'connected' && (!scope || vault.data_domain === scope.data_domain));
   const results = list.data?.data;
+
+  function startNewKnowledgeNote() {
+    if (!connectedVault) return;
+    const slug = `note-${crypto.randomUUID().slice(0, 8)}`;
+    setNewNoteDraft({
+      operation: 'supplement_knowledge',
+      vault_id: connectedVault.vault_id,
+      knowledge_id: slug,
+      expected_knowledge_revision: 0,
+      draft_key: slug,
+    });
+  }
+
   return <>
     <section className="card">
       <form className="actions" onSubmit={(event) => { event.preventDefault(); select(undefined); setQuery(filter.trim()); }}>
         <label>{t('learning.search')} <input type="search" maxLength={160} value={filter}
           onChange={(event) => setFilter(event.target.value)} /></label>
         <button type="submit">{t('learning.submitSearch')}</button>
+        {connectedVault && <button type="button" className="primary" data-testid="new-knowledge-note"
+          onClick={startNewKnowledgeNote}>
+          {locale === 'zh' ? '新建知识笔记' : 'New Knowledge Note'}
+        </button>}
       </form>
       {list.error && <LocalizedError code={asClientError(list.error).code} onRetry={() => { void list.refetch(); }} />}
       {results?.length === 0 && <p>{t(query ? 'learning.noMatches' : 'empty.knowledge')}</p>}
@@ -48,6 +74,14 @@ function KnowledgeView({ operations }: { operations: readonly string[] }) {
       </li>)}</ul>}
     </section>
     {selected && <KnowledgeDetail key={selected.id} item={selected} operations={operations} />}
+    {newNoteDraft && <EditDialog
+      operation={newNoteDraft.operation}
+      payload={newNoteDraft}
+      onClose={() => {
+        setNewNoteDraft(undefined);
+        void list.refetch();
+      }}
+    />}
   </>;
 }
 

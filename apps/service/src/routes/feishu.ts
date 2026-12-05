@@ -7,7 +7,7 @@ import { encodeHubAnswer, type LocalHubPort } from '@patrick/integrations/autolo
 import { channelPermit, createAnswerGate, type AnswerPayload } from '../../../../packages/domain/src/answer-gate.js';
 import { createFeishuChannel, feishuConnectionId, type EnableProof } from '../../../../packages/integrations/feishu/connection.js';
 import { claimFeishuOutboundTest, dispatchClaimedFeishuTest, type FeishuOutboundLifetime, type FeishuTestOutbound } from '../../../../packages/integrations/feishu/outbound.js';
-import { assertDomainPermission, browserAuthority, domainsWithPermission, requireSession, snapshot, type Principal } from '../auth.js';
+import { assertDomainPermission, authContext, browserAuthority, domainsWithPermission, requireSession, snapshot, type Principal } from '../auth.js';
 import { ApiError } from '../errors.js';
 import { assertBusinessWrite } from '../recovery-runtime.js';
 import { registerSettingsOperation, runSettingsOperation, runSettingsOperationNow } from '../settings/registry.js';
@@ -21,8 +21,43 @@ type PairingCodes = Map<string, { code: string; expires_at: string; connection_i
 function secureSetupOrigin(): string {
   return browserAuthority().origin.replace(/^http:/u, 'https:');
 }
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.origin !== origin) return false;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname;
+    return host === 'localhost'
+      || host.endsWith('.localhost')
+      || host === '127.0.0.1'
+      || host === '[::1]'
+      || host === '::1';
+  } catch {
+    return false;
+  }
+}
+function localLoopbackSetupAllowed(): boolean {
+  try {
+    return Boolean(authContext().localControlTrust) && isLoopbackOrigin(browserAuthority().origin);
+  } catch {
+    return false;
+  }
+}
+function isAllowedSetupOrigin(request: Request, requireOriginHeader: boolean): boolean {
+  const url = new URL(request.url);
+  const headerOrigin = request.headers.get('origin');
+  const secureOrigin = secureSetupOrigin();
+  if (url.origin === secureOrigin && (headerOrigin === secureOrigin || (!requireOriginHeader && headerOrigin === null))) {
+    return true;
+  }
+  if (!localLoopbackSetupAllowed()) return false;
+  const authorityOrigin = browserAuthority().origin;
+  const authorityUrl = new URL(authorityOrigin);
+  if (url.protocol !== authorityUrl.protocol || !isLoopbackOrigin(url.origin)) return false;
+  return headerOrigin === authorityOrigin || (!requireOriginHeader && headerOrigin === null);
+}
 function requireSecureSetup(request: Request) {
-  if (new URL(request.url).origin !== secureSetupOrigin() || request.headers.get('origin') !== secureSetupOrigin()) {
+  if (!isAllowedSetupOrigin(request, true)) {
     throw new ApiError(409, 'CONFLICT', { reason: 'tls_required' });
   }
 }
@@ -179,8 +214,7 @@ async function readBinding(c: Context, ready: Ready, codes: PairingCodes): Promi
   const isCurrent = !!pairing && pairing.pairing_id === connection?.current_pairing_id;
   const expired = !!pairing && pairing.status !== 'consumed' &&
     (!isCurrent || pairing.status === 'expired' || pairing.expires_at <= stamped.toISOString());
-  const origin = c.req.header('origin');
-  const secureView = new URL(c.req.url).origin === secureSetupOrigin() && (origin === undefined || origin === secureSetupOrigin());
+  const secureView = isAllowedSetupOrigin(c.req.raw, false);
   const pairingAvailable = owner && secureView && connection?.status === 'needs_binding' &&
     connection.transport_mode === 'probe' && admittedPairingProbe(connection);
   const disclose = !current && isCurrent && pairing.status === 'open' && !expired && owner && secureView;

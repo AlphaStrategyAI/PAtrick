@@ -55,7 +55,8 @@ export function renderCommittedView(db: SqliteDatabase, row: { account_id: strin
     WHERE account_id=? AND data_domain=? AND status='open' ORDER BY standard_id,candidate_id`).all(...scope) as Json[];
   const knowledge = db.prepare(`SELECT knowledge_id,title,revision,status FROM knowledge_records
     WHERE account_id=? AND data_domain=? AND status<>'withdrawn' ORDER BY knowledge_id`).all(...scope) as Json[];
-  // Only committed view data; draft contents and evaluation samples (including held-out cases) never enter this export.
+  // Only committed view data; draft contents and held-out evaluation cases never enter this export.
+  const exportedCases = loadExportableCases(db, row.data_domain);
   const kitRoot = resolveVaultKit(import.meta.url, '../../../assets/vault-kit/');
   const template = (name: string) => readFileSync(join(kitRoot, '系统视图', name), 'utf8');
   return {
@@ -66,11 +67,87 @@ export function renderCommittedView(db: SqliteDatabase, row: { account_id: strin
         exceptions: item.exceptions_text, counterexamples: item.counterexamples_text }),
     ].join('\n\n')).join('\n\n'),
     '候选标准/当前.md': '# 候选标准\n\n' + candidates.map(asMarkdownText).join('\n\n'),
-    '案例/当前.md': '# 案例\n\n暂无获准导出的案例。\n',
+    '案例/当前.md': exportedCases.length === 0
+      ? '# 案例\n\n暂无案例。\n'
+      : '# 案例\n\n' + exportedCases.map((item) => [
+        asMarkdownText(`${item.case_id} · ${item.dataset_id} · v${item.case_version}`),
+        asMarkdownText({
+          dataset_id: item.dataset_id,
+          case_id: item.case_id,
+          situation: item.situation,
+          expected_choice: item.expected_choice,
+          latest_outcome: item.outcomes[0]?.result ?? null,
+          outcomes: item.outcomes,
+        }),
+      ].join('\n\n')).join('\n\n') + '\n',
     '知识.base': template('知识.base'),
     '标准.base': template('标准.base'),
     '知识关系.canvas': template('知识关系.canvas'),
   };
+}
+
+type ExportedCaseOutcome = { result: string; source: string; observed_at: string };
+type ExportedCase = {
+  dataset_id: string;
+  case_id: string;
+  situation: string;
+  expected_choice: string;
+  case_version: number;
+  outcomes: ExportedCaseOutcome[];
+};
+
+function loadExportableCases(db: SqliteDatabase, dataDomain: string): ExportedCase[] {
+  const datasetRows = db.prepare(`SELECT holdout_ids FROM evaluation_datasets WHERE data_domain = ?`)
+    .all(dataDomain) as Array<{ holdout_ids: string }>;
+  const holdoutIds = new Set<string>();
+  for (const dataset of datasetRows) {
+    try {
+      const parsed = JSON.parse(dataset.holdout_ids) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) {
+          if (typeof id === 'string') holdoutIds.add(id);
+        }
+      }
+    } catch {
+      // Ignore malformed holdout metadata; role='training' filter still applies.
+    }
+  }
+  const caseRows = db.prepare(`SELECT dataset_id, case_id, situation, expected_choice, case_version
+    FROM cases
+    WHERE data_domain = ? AND role = 'training'
+    ORDER BY dataset_id, case_id
+    LIMIT 200`).all(dataDomain) as Array<{
+    dataset_id: string;
+    case_id: string;
+    situation: string;
+    expected_choice: string;
+    case_version: number;
+  }>;
+  const visible = caseRows.filter((item) => !holdoutIds.has(item.case_id));
+  if (visible.length === 0) return [];
+  const outcomeRows = db.prepare(`SELECT o.dataset_id, o.case_id, o.result, o.source, o.observed_at
+    FROM case_outcomes o
+    JOIN cases c ON c.dataset_id = o.dataset_id AND c.case_id = o.case_id
+    WHERE c.data_domain = ? AND c.role = 'training'
+    ORDER BY o.observed_at DESC, o.created_at DESC, o.outcome_id ASC`).all(dataDomain) as Array<{
+    dataset_id: string;
+    case_id: string;
+    result: string;
+    source: string;
+    observed_at: string;
+  }>;
+  const outcomesByCase = new Map<string, ExportedCaseOutcome[]>();
+  for (const outcome of outcomeRows) {
+    if (holdoutIds.has(outcome.case_id)) continue;
+    const key = `${outcome.dataset_id}\0${outcome.case_id}`;
+    const list = outcomesByCase.get(key) ?? [];
+    list.push({ result: outcome.result, source: outcome.source, observed_at: outcome.observed_at });
+    outcomesByCase.set(key, list);
+  }
+  return visible.map((item) => ({
+    ...item,
+    outcomes: outcomesByCase.get(`${item.dataset_id}\0${item.case_id}`) ?? [],
+  }));
 }
 
 function asMarkdownText(value: Json): string {

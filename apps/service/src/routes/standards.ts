@@ -19,6 +19,7 @@ const adoptRequest = routeRequest('adoptStandardCandidate');
 
 export function mountStandardRoutes(app: Hono, ready: Ready): void {
   app.get('/api/v1/standards', (c) => handle(c, () => listStandards(c, ready)));
+  app.get('/api/v1/evaluation-datasets', (c) => handle(c, () => listEvaluationDatasets(c, ready)));
   app.get('/api/v1/standards/:id/edit-target', (c) => handle(c, () => standardEditTarget(c, ready)));
   app.get('/api/v1/standards/:id/versions', (c) => handle(c, () => listVersions(c, ready)));
   app.get('/api/v1/evaluations/:id', (c) => handle(c, () => readEvaluation(c, ready)));
@@ -41,6 +42,31 @@ async function listStandards(c: Context, ready: Ready): Promise<Response> {
   return c.json(snapshot(caller, { items }, now(), db));
 }
 
+async function listEvaluationDatasets(c: Context, ready: Ready): Promise<Response> {
+  const principal = await requirePermission(c.req.raw, 'standards.read');
+  const { db, now } = ready();
+  const domain = learningDomain(db, principal, 'standards.read', queryParameter(c, 'domain'));
+  const caller = domainPrincipal(db, principal, domain);
+  const items = db.prepare(`SELECT d.dataset_id, d.data_domain, d.policy_id, d.created_at,
+      (SELECT COUNT(*) FROM cases c WHERE c.dataset_id = d.dataset_id AND c.data_domain = d.data_domain) AS case_count,
+      (SELECT COUNT(*) FROM cases c WHERE c.dataset_id = d.dataset_id AND c.data_domain = d.data_domain AND c.role = 'training') AS training_count,
+      (SELECT COUNT(*) FROM cases c WHERE c.dataset_id = d.dataset_id AND c.data_domain = d.data_domain AND c.role = 'holdout') AS holdout_count
+    FROM evaluation_datasets d
+    WHERE d.data_domain = ?
+    ORDER BY CASE WHEN EXISTS (
+      SELECT 1 FROM evaluation_policies p WHERE p.data_domain = d.data_domain AND p.dataset_id = d.dataset_id
+    ) THEN 0 ELSE 1 END, d.created_at DESC, d.dataset_id ASC`).all(domain) as Array<{
+    dataset_id: string;
+    data_domain: string;
+    policy_id: string;
+    created_at: string;
+    case_count: number;
+    training_count: number;
+    holdout_count: number;
+  }>;
+  return c.json(snapshot(caller, { items }, now(), db));
+}
+
 async function listVersions(c: Context, ready: Ready): Promise<Response> {
   const principal = await requirePermission(c.req.raw, 'standards.read');
   const { db, now } = ready();
@@ -53,9 +79,11 @@ async function listVersions(c: Context, ready: Ready): Promise<Response> {
     WHERE a.standard_id=? AND a.data_domain=?`).all(principal.account_id,id,domain) as { active_version: number; report_id: string }[];
   const reports = new Map(links.map((link) => [link.active_version, link.report_id]));
   const items = versions.map((version) => ({ ...version, report_id: reports.get(version.version) ?? null }));
-  const candidates = db.prepare(`SELECT c.candidate_id,c.status,c.base_version,c.source_revision,
+  const candidates = db.prepare(`SELECT c.candidate_id,c.status,c.base_version,c.source_revision,c.pointer_revision,
     (SELECT r.report_id FROM evaluation_reports r WHERE r.candidate_id=c.candidate_id AND r.account_id=c.account_id
-      AND r.data_domain=c.data_domain ORDER BY r.frozen_at DESC,r.report_id LIMIT 1) AS report_id
+      AND r.data_domain=c.data_domain ORDER BY r.frozen_at DESC,r.report_id LIMIT 1) AS report_id,
+    (SELECT r.decision FROM evaluation_reports r WHERE r.candidate_id=c.candidate_id AND r.account_id=c.account_id
+      AND r.data_domain=c.data_domain ORDER BY r.frozen_at DESC,r.report_id LIMIT 1) AS report_decision
     FROM standard_candidates c WHERE c.standard_id=? AND c.account_id=? AND c.data_domain=? AND c.status<>'adopted'
     ORDER BY c.created_at DESC,c.candidate_id LIMIT 50`).all(id, principal.account_id,domain);
   return c.json(snapshot(caller, { items, candidates }, now(), db));
@@ -214,7 +242,8 @@ async function adoptCandidate(c: Context, ready: Ready): Promise<Response> {
     if (pending) await api.projectPendingStandardAdoption(candidateId, reportId, authorize);
     return c.json(accepted(existing, 'adoptStandardCandidate', commandResource(db, existing)), 202);
   }
-  const adopted = await standardsApi(db, principal, now, candidate.data_domain).adoptStandard(candidateId, reportId, body.expected_revision);
+  const origin = c.req.header('origin') ?? undefined;
+  const adopted = await standardsApi(db, principal, now, candidate.data_domain, origin).adoptStandard(candidateId, reportId, body.expected_revision);
   if (adopted === 'adopted') {
     // A response lost before the command record can resume the pending publication with the same command.
     await api.projectPendingStandardAdoption(candidateId, reportId, authorize);
@@ -233,7 +262,13 @@ async function adoptCandidate(c: Context, ready: Ready): Promise<Response> {
   return c.json(accepted(commandId, 'adoptStandardCandidate', body.payload.report_id), 202);
 }
 
-function standardsApi(db: SqliteDatabase, principal: Principal, now: () => Date, domain = principal.domains[0] ?? 'personal') {
+function standardsApi(
+  db: SqliteDatabase,
+  principal: Principal,
+  now: () => Date,
+  domain = principal.domains[0] ?? 'personal',
+  origin?: string,
+) {
   const caller: StandardsPrincipal = {
     account_id: principal.account_id,
     caller_id: principal.caller_id,
@@ -241,7 +276,7 @@ function standardsApi(db: SqliteDatabase, principal: Principal, now: () => Date,
     domains: principal.domains,
     operations: principal.operations,
   };
-  return createStandardsApi(db, caller, { now, domain });
+  return createStandardsApi(db, caller, { now, domain, ...(origin ? { origin } : {}) });
 }
 
 function openStandardDraft(db: SqliteDatabase, principal: Principal, draftKey: string) {

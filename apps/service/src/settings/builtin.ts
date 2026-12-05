@@ -11,12 +11,23 @@ import { ApiError } from '../errors.js';
 import { assertSettingsControl } from './authority.js';
 import { SettingsApplyBlocked, type SettingsDraft, type SettingsHandler } from './changes.js';
 
+export type FeishuLiveProbe = (input: Readonly<{
+  appId: string;
+  appSecret: string;
+}>) => Promise<Readonly<{ tenant_key: string }> | null>;
+
+const DEFAULT_FEISHU_CREDENTIAL_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+
 type Input = { db: SqliteDatabase; credentials: CredentialStore; now: () => Date; hub: () => LocalHubPort; host?: string;
   /** The provider that holds the Feishu app secret; the session store is not one. */
-  feishuCredentials?: CredentialStore };
+  feishuCredentials?: CredentialStore;
+  /** Optional live Feishu credential probe; without it, connections keep pending-tenant / NATIVE_PROBE_REQUIRED. */
+  feishuProbe?: FeishuLiveProbe;
+  /** Durable TTL used when persisting verified Feishu credentials into feishuCredentials. */
+  feishuCredentialTtlMs?: number };
 type VaultClient = { device_id: string; mapping_revision: number };
 type Channel = { connection_id: string; status: string; transport_mode: string; config_revision: number; binding_revision: number;
-  app_id: string; tenant_key: string; credential_ref: string; owner_open_id: string | null; chat_id: string | null;
+  app_id: string; tenant_key: string; reason_code: string | null; credential_ref: string; owner_open_id: string | null; chat_id: string | null;
   credential_version: number; channel_incarnation: number; connection_epoch: number; current_test_id: string | null;
   verified_hash: string | null; test_binding_id: string | null; test_message_id: string | null; test_inbound_evidence: string | null };
 const hash = (value: Json) => createHash('sha256').update(canonicalPayload(value)).digest('hex');
@@ -29,7 +40,8 @@ const device = (value: Json): string => {
 };
 
 export function builtinSettingsHandlers(options: Input): Record<string, SettingsHandler> {
-  const { db, credentials, now, hub, feishuCredentials } = options;
+  const { db, credentials, now, hub, feishuCredentials, feishuProbe } = options;
+  const feishuCredentialTtlMs = options.feishuCredentialTtlMs ?? DEFAULT_FEISHU_CREDENTIAL_TTL_MS;
   const host = options.host ?? hostname();
   const authorize: SettingsHandler['authorize'] = (principal, draft, proof, receiptId) => assertSettingsControl(
     db, credentials, principal, now(), receiptId,
@@ -80,7 +92,7 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
   function channelFor(principal: Principal, draft: SettingsDraft, allowInput = false) {
     if (!allowInput && draft.input !== null) throw new ApiError(422, 'UNPROCESSABLE', { reason: 'settings_input' });
     const row = db.prepare(`SELECT c.connection_id,c.status,c.transport_mode,c.config_revision,c.binding_revision,c.credential_version,
-      c.app_id,c.tenant_key,c.credential_ref,c.owner_open_id,c.chat_id,c.channel_incarnation,c.connection_epoch,c.current_test_id,
+      c.app_id,c.tenant_key,c.reason_code,c.credential_ref,c.owner_open_id,c.chat_id,c.channel_incarnation,c.connection_epoch,c.current_test_id,
       t.binding_id AS test_binding_id,t.message_id AS test_message_id,t.inbound_evidence AS test_inbound_evidence,
       CASE WHEN t.status='verified' THEN t.preview_hash ELSE NULL END AS verified_hash
       FROM channel_connections c LEFT JOIN channel_tests t ON t.test_id=c.current_test_id
@@ -93,12 +105,54 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
   /** The connection of the account in this domain, if one is configured. */
   function existingChannel(principal: Principal, draft: SettingsDraft) {
     return db.prepare(`SELECT connection_id,config_revision,credential_version,binding_revision,channel_incarnation,
-      connection_epoch,status,app_id,credential_ref FROM channel_connections
+      connection_epoch,status,app_id,tenant_key,reason_code,credential_ref FROM channel_connections
       WHERE account_id=? AND data_domain=? ORDER BY updated_at DESC LIMIT 1`).get(
       principal.account_id, draft.domain) as {
       connection_id: string; config_revision: number; credential_version: number; binding_revision: number;
-      channel_incarnation: number; connection_epoch: number; status: string; app_id: string; credential_ref: string;
+      channel_incarnation: number; connection_epoch: number; status: string; app_id: string;
+      tenant_key: string; reason_code: string | null; credential_ref: string;
     } | undefined;
+  }
+
+  function hasFeishuSecret(reference: string): boolean {
+    if (!feishuCredentials) return false;
+    const resolved = feishuCredentials.resolve(reference);
+    if (!resolved) return false;
+    resolved.fill(0);
+    return true;
+  }
+
+  async function probeFeishuCandidate(appId: string, credentialRef: string): Promise<
+    { ok: true; tenantKey: string | null } | { ok: false; reason: 'candidate_credential_unavailable' | 'feishu_probe_failed' }
+  > {
+    if (!feishuCredentials) return { ok: false, reason: 'candidate_credential_unavailable' };
+    const secretBytes = feishuCredentials.resolve(credentialRef);
+    if (!secretBytes) return { ok: false, reason: 'candidate_credential_unavailable' };
+    try {
+      if (!feishuProbe) return { ok: true, tenantKey: null };
+      const appSecret = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(secretBytes);
+      const probed = await feishuProbe({ appId, appSecret });
+      const tenantKey = typeof probed?.tenant_key === 'string' ? probed.tenant_key.trim() : '';
+      if (!tenantKey || tenantKey === 'pending-tenant') {
+        return { ok: false, reason: 'feishu_probe_failed' };
+      }
+      return { ok: true, tenantKey };
+    } catch {
+      return { ok: false, reason: 'feishu_probe_failed' };
+    } finally {
+      secretBytes.fill(0);
+    }
+  }
+
+  function persistFeishuCredential(credentialRef: string): string {
+    if (!feishuCredentials) throw new SettingsApplyBlocked('candidate_credential_unavailable');
+    const secretBytes = feishuCredentials.resolve(credentialRef);
+    if (!secretBytes) throw new SettingsApplyBlocked('candidate_credential_unavailable');
+    try {
+      return feishuCredentials.put(secretBytes, feishuCredentialTtlMs);
+    } finally {
+      secretBytes.fill(0);
+    }
   }
   const enabledChannel: SettingsHandler = {
     binding(principal, draft) {
@@ -196,21 +250,20 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
           row.connection_epoch, row.app_id, candidate]) };
     },
     async validate(principal, draft) {
-      channelFor(principal, draft, true);
+      const row = channelFor(principal, draft, true);
       const candidate = candidateCredential(draft);
-      if (!feishuCredentials) return { valid: false };
       // The candidate must still resolve: a staged secret that expired cannot be
       // proven and must not be swapped in.
-      return { valid: feishuCredentials.resolve(candidate) !== null };
+      const checked = await probeFeishuCandidate(row.app_id, candidate);
+      return { valid: checked.ok };
     },
     authorize,
-    async apply(principal, draft, proof, beforeWrite) {
+    async apply(principal, draft, proof, beforeWrite, revalidateAuthorization) {
       const row = channelFor(principal, draft, true);
       const candidate = candidateCredential(draft);
       if (row.config_revision !== proof.base_revision) throw new SettingsApplyBlocked('confirmation_changed');
-      if (!feishuCredentials || feishuCredentials.resolve(candidate) === null) {
-        throw new SettingsApplyBlocked('candidate_credential_unavailable');
-      }
+      const probed = await probeFeishuCandidate(row.app_id, candidate);
+      if (!probed.ok) throw new SettingsApplyBlocked(probed.reason);
       const endpoint = createFeishuChannel(db, { domain: draft.domain, connectionId: row.connection_id, now, hub: hub(), encode: encodeHubAnswer });
       let drained = false;
       if (row.status === 'ready' && row.transport_mode === 'active') {
@@ -221,21 +274,26 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
         }
         drained = true;
       }
-      const stamped = beforeWrite();
+      // The drain moved the connection epoch the confirmation was bound to, so the binding check in
+      // beforeWrite() can no longer match; authority is revalidated instead of the stale binding.
+      const stamped = drained && revalidateAuthorization ? revalidateAuthorization() : beforeWrite();
       const current = channelFor(principal, draft, true);
       if (current.config_revision !== row.config_revision || current.credential_version !== row.credential_version) {
         throw new SettingsApplyBlocked('confirmation_changed');
       }
+      const storedCredentialRef = feishuProbe ? persistFeishuCredential(candidate) : candidate;
+      const nextTenantKey = probed.tenantKey ?? current.tenant_key;
+      const nextReasonCode = feishuProbe ? null : 'CREDENTIAL_ROTATED';
       const next = current.config_revision + 1;
       // The drain already fenced the old permits with its own epoch; without one the
       // rotation has to move the epoch itself so the old permits stop counting.
       const epoch = drained ? current.connection_epoch : current.connection_epoch + 1;
-      const updated = db.prepare(`UPDATE channel_connections SET credential_ref=?, credential_version=?, config_revision=?,
+      const updated = db.prepare(`UPDATE channel_connections SET credential_ref=?, tenant_key=?, credential_version=?, config_revision=?,
         binding_revision=?, channel_incarnation=?, connection_epoch=?, status='needs_binding', transport_mode='probe',
-        reason_code='CREDENTIAL_ROTATED', current_pairing_id=NULL, current_test_id=NULL, owner_open_id=NULL, chat_id=NULL,
+        reason_code=?, current_pairing_id=NULL, current_test_id=NULL, owner_open_id=NULL, chat_id=NULL,
         cutoff_seq=NULL, updated_at=? WHERE connection_id=? AND config_revision=? AND credential_version=?`).run(
-        candidate, current.credential_version + 1, next, current.binding_revision + 1, current.channel_incarnation + 1,
-        epoch, stamped, current.connection_id, current.config_revision, current.credential_version);
+        storedCredentialRef, nextTenantKey, current.credential_version + 1, next, current.binding_revision + 1, current.channel_incarnation + 1,
+        epoch, nextReasonCode, stamped, current.connection_id, current.config_revision, current.credential_version);
       if (updated.changes !== 1) throw new SettingsApplyBlocked('confirmation_changed');
       db.prepare(`INSERT INTO channel_receipts(receipt_id,connection_id,kind,status,created_at) VALUES (?,?,'rotate','applied',?)`)
         .run(`ch_${hash([current.connection_id, 'rotate', next]).slice(0, 16)}`, current.connection_id, stamped);
@@ -243,7 +301,9 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
     },
     async recheck(principal, draft, applied) {
       const row = channelFor(principal, draft, true);
-      const verified = row.config_revision === applied.revision && row.status === 'needs_binding';
+      const verified = row.config_revision === applied.revision && row.status === 'needs_binding'
+        && (!feishuProbe || (row.tenant_key !== 'pending-tenant' && row.reason_code !== 'NATIVE_PROBE_REQUIRED'
+          && hasFeishuSecret(row.credential_ref)));
       return { verified, ...(!verified ? { issue: 'feishu_recheck' } : {}) };
     },
   };
@@ -258,8 +318,8 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
     },
     async validate(principal, draft) {
       const input = channelConfiguration(draft);
-      if (!feishuCredentials) return { valid: false };
-      if (feishuCredentials.resolve(input.credential_ref) === null) return { valid: false };
+      const checked = await probeFeishuCandidate(input.app_id, input.credential_ref);
+      if (!checked.ok) return { valid: false };
       existingChannel(principal, draft);
       return { valid: true };
     },
@@ -267,45 +327,55 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
     async apply(principal, draft, proof, beforeWrite) {
       const input = channelConfiguration(draft);
       const row = existingChannel(principal, draft);
-      if (!feishuCredentials || feishuCredentials.resolve(input.credential_ref) === null) {
-        throw new SettingsApplyBlocked('candidate_credential_unavailable');
-      }
       if ((row?.config_revision ?? 0) !== proof.base_revision) throw new SettingsApplyBlocked('confirmation_changed');
+      const probed = await probeFeishuCandidate(input.app_id, input.credential_ref);
+      if (!probed.ok) throw new SettingsApplyBlocked(probed.reason);
       const stamped = beforeWrite();
-      if (!row) {
+      const current = existingChannel(principal, draft);
+      if ((current?.config_revision ?? 0) !== proof.base_revision) throw new SettingsApplyBlocked('confirmation_changed');
+      const storedCredentialRef = feishuProbe ? persistFeishuCredential(input.credential_ref) : input.credential_ref;
+      if (!current) {
         const connectionId = feishuConnectionId(principal.account_id);
+        const tenantKey = probed.tenantKey ?? 'pending-tenant';
+        const reasonCode = feishuProbe ? null : 'NATIVE_PROBE_REQUIRED';
         db.prepare(`INSERT INTO channel_connections (
           connection_id, account_id, data_domain, app_id, tenant_key, credential_ref, credential_version,
           config_revision, channel_incarnation, connection_epoch, binding_revision, current_pairing_id, current_test_id,
           owner_open_id, chat_id, status, transport_mode, reason_code, cutoff_seq, schema_version, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'pending-tenant', ?, 1, 1, 1, 1, 1, NULL, NULL, NULL, NULL,
-          'needs_binding', 'probe', 'NATIVE_PROBE_REQUIRED', NULL, '1.0', ?, ?)`).run(
-          connectionId, principal.account_id, draft.domain, input.app_id, input.credential_ref, stamped, stamped,
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, 1, 1, NULL, NULL, NULL, NULL,
+          'needs_binding', 'probe', ?, NULL, '1.0', ?, ?)`).run(
+          connectionId, principal.account_id, draft.domain, input.app_id, tenantKey, storedCredentialRef, reasonCode, stamped, stamped,
         );
         db.prepare('INSERT INTO channel_receipts(receipt_id,connection_id,kind,status,created_at) VALUES (?,?,?,?,?)')
           .run(`ch_${hash([connectionId, 'configure', 1]).slice(0, 16)}`, connectionId, 'configure', 'applied', stamped);
         return { revision: 1, effects: [{ item: 'feishu_connection', outcome: 'applied', revision: 1 }] };
       }
-      const next = row.config_revision + 1;
+      const next = current.config_revision + 1;
+      const nextTenantKey = probed.tenantKey ?? current.tenant_key;
+      const nextReasonCode = feishuProbe ? null : 'CONNECTION_CONFIGURED';
       // The old binding and the old permits are cleared with the new
       // configuration, so a stale pairing or test cannot make it ready.
-      const epoch = row.connection_epoch + 1;
-      const updated = db.prepare(`UPDATE channel_connections SET credential_ref=?, credential_version=?, config_revision=?,
+      const epoch = current.connection_epoch + 1;
+      const updated = db.prepare(`UPDATE channel_connections SET credential_ref=?, tenant_key=?, credential_version=?, config_revision=?,
         binding_revision=?, channel_incarnation=?, connection_epoch=?, status='needs_binding', transport_mode='probe',
-        app_id=?, reason_code='CONNECTION_CONFIGURED', current_pairing_id=NULL, current_test_id=NULL, owner_open_id=NULL,
+        app_id=?, reason_code=?, current_pairing_id=NULL, current_test_id=NULL, owner_open_id=NULL,
         chat_id=NULL, cutoff_seq=NULL, updated_at=? WHERE connection_id=? AND config_revision=? AND credential_version=?`).run(
-        input.credential_ref, row.credential_version + 1, next, row.binding_revision + 1, row.channel_incarnation + 1,
-        epoch, input.app_id, stamped, row.connection_id, row.config_revision, row.credential_version);
+        storedCredentialRef, nextTenantKey, current.credential_version + 1, next, current.binding_revision + 1, current.channel_incarnation + 1,
+        epoch, input.app_id, nextReasonCode, stamped, current.connection_id, current.config_revision, current.credential_version);
       if (updated.changes !== 1) throw new SettingsApplyBlocked('confirmation_changed');
       db.prepare(`INSERT INTO channel_receipts(receipt_id,connection_id,kind,status,created_at) VALUES (?,?,'configure','applied',?)`)
-        .run(`ch_${hash([row.connection_id, 'configure', next]).slice(0, 16)}`, row.connection_id, stamped);
+        .run(`ch_${hash([current.connection_id, 'configure', next]).slice(0, 16)}`, current.connection_id, stamped);
       return { revision: next, effects: [{ item: 'feishu_connection', outcome: 'applied', revision: next }] };
     },
     async recheck(principal, draft, applied) {
       const input = channelConfiguration(draft);
       const row = existingChannel(principal, draft);
+      const credentialVerified = feishuProbe
+        ? !!row && row.tenant_key !== 'pending-tenant' && row.reason_code !== 'NATIVE_PROBE_REQUIRED'
+          && hasFeishuSecret(row.credential_ref)
+        : row?.credential_ref === input.credential_ref;
       const verified = !!row && row.config_revision === applied.revision && row.status === 'needs_binding'
-        && row.app_id === input.app_id && row.credential_ref === input.credential_ref;
+        && row.app_id === input.app_id && credentialVerified;
       return { verified, ...(!verified ? { issue: 'feishu_recheck' } : {}) };
     },
   };

@@ -33,7 +33,14 @@ async function readQuestion(c: Context, ready: Ready): Promise<Response> {
     FROM question_bindings WHERE question_id = ? AND account_id = ? ORDER BY question_version DESC LIMIT 1`).get(
     questionId,
     principal.account_id,
-  ) as { data_domain: string; account_id: string; options_json: string; custom_allowed: 0 | 1 } | undefined;
+  ) as {
+    question_id: string;
+    question_version: number;
+    data_domain: string;
+    account_id: string;
+    options_json: string;
+    custom_allowed: 0 | 1;
+  } | undefined;
   if (!row || !principal.domains.includes(row.data_domain)) throw new ApiError(403, 'FORBIDDEN', { reason: 'scope' });
   assertDomainPermission(db, principal, row.data_domain, 'questions.read');
   const { options_json, custom_allowed, ...binding } = row;
@@ -52,7 +59,32 @@ async function readQuestion(c: Context, ready: Ready): Promise<Response> {
     difference: difference ?? null,
     missing: missing ?? [],
   }));
-  return c.json(snapshot({ ...principal, domains: [row.data_domain] }, { ...binding, options, custom_allowed: !!custom_allowed }, now(), db));
+  const context = db.prepare(`SELECT title, summary, recommendation, basis_summary, source_locator
+    FROM question_context WHERE question_id = ? AND question_version = ?`).get(
+    row.question_id,
+    row.question_version,
+  ) as {
+    title: string | null;
+    summary: string | null;
+    recommendation: string | null;
+    basis_summary: string | null;
+    source_locator: string | null;
+  } | undefined;
+  const contextFields = context
+    ? {
+      ...(context.title !== null ? { title: context.title } : {}),
+      ...(context.summary !== null ? { summary: context.summary } : {}),
+      ...(context.recommendation !== null ? { recommendation: context.recommendation } : {}),
+      ...(context.basis_summary !== null ? { basis_summary: context.basis_summary } : {}),
+      ...(context.source_locator !== null ? { source_locator: context.source_locator } : {}),
+    }
+    : {};
+  return c.json(snapshot(
+    { ...principal, domains: [row.data_domain] },
+    { ...binding, options, custom_allowed: !!custom_allowed, ...contextFields },
+    now(),
+    db,
+  ));
 }
 
 async function postAnswer(c: Context, ready: Ready): Promise<Response> {

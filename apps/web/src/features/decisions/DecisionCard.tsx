@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError, SafeMarkdown } from '../../components/shared.js';
+import { useLocale } from '../../i18n/LocaleProvider.js';
 import { browserDrafts } from '../../state/browserDrafts.js';
 import type { DraftKey } from '../../state/drafts.js';
 import { useCommands } from '../work/CommandSession.js';
@@ -32,6 +33,7 @@ export function DecisionCard({ card, refresh, retain, stale = false }: {
   stale?: boolean;
 }) {
   const t = useT15();
+  const zh = useLocale().locale === 'zh';
   const [detail, setDetail] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const { scope } = useService();
@@ -71,6 +73,9 @@ export function DecisionCard({ card, refresh, retain, stale = false }: {
     : acceptOption && card.options.some((option) => option.option_id === acceptOption)
       ? { kind: 'option', option_id: acceptOption } : undefined;
   const successor = result?.successor_question_id ?? card.successor_question_id;
+  const hasContext = Boolean(
+    card.title || card.summary || card.recommendation || card.source_locator || card.basis_summary,
+  );
 
   function choose(next: LocalDraft['selected'], value = current.text, typing = false) {
     if (changed && draft.text) setOldText(draft.text);
@@ -83,6 +88,19 @@ export function DecisionCard({ card, refresh, retain, stale = false }: {
   return <article className="card t15-decision" data-testid={'decision-' + card.question_id}>
     <h2>{t.decision} {card.question_id}</h2>
     <Link to={'/work/' + encodeURIComponent(card.work_id)}>{t.viewWork} {card.work_id}</Link>
+    {hasContext && <section className="decision-context" data-testid={'decision-context-' + card.question_id}>
+      {card.title && <h3>{card.title}</h3>}
+      {card.source_locator && <p className="decision-source">
+        <strong>{zh ? '来源文件' : 'Source'}:</strong> <code>{card.source_locator}</code>
+      </p>}
+      {card.summary && <div className="decision-summary"><SafeMarkdown>{card.summary}</SafeMarkdown></div>}
+      {card.recommendation && <p className="decision-recommendation">
+        <strong>{zh ? '建议' : 'Recommendation'}:</strong> {card.recommendation}
+      </p>}
+      {card.basis_summary && <p className="decision-basis">
+        <strong>{zh ? '判断依据' : 'Basis'}:</strong> {card.basis_summary}
+      </p>}
+    </section>}
     {!open && <p role="status">{expired ? t.stale : t.closeQuestion}</p>}
     {open && card.options.length === 0 && <p role="status">{t.preparingOptions}</p>}
     <form onSubmit={(event) => {

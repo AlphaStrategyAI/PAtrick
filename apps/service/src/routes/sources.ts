@@ -1,25 +1,73 @@
 import { createHash } from 'node:crypto';
 import type { Hono } from 'hono';
-import { commandEnvelope, detectSourcePayload, rssHistoryPreviewPayload, type Json, type BrowserCreationScope } from '@patrick/contracts';
+import {
+  commandEnvelope,
+  detectSourcePayload,
+  rssHistoryPreviewPayload,
+  sourceCollectRequestSchema,
+  type BrowserCreationScope,
+  type Json,
+} from '@patrick/contracts';
 import { commandFingerprint, recordCommand, withDeferredTransaction, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
-import { directoryReaderCapability, type RssHistoryActor, type SourceRegistry } from '@patrick/integrations/sources/registry';
+import { directoryReaderCapability, sourceUrl, type HttpConnectorType, type RssHistoryActor, type SourceRegistry } from '@patrick/integrations/sources/registry';
 import type { CredentialStore } from '@patrick/host';
 import { assertDomainPermission, domainsWithPermission, requireSession, snapshot, type Principal } from '../auth.js';
 import { assertBusinessWrite } from '../recovery-runtime.js';
 import { ApiError } from '../errors.js';
+import {
+  approveLocalHttpTarget,
+  hasApprovedLocalHttpTarget,
+  removeApprovedLocalHttpTarget,
+} from '../settings/sources.js';
 import { assertPayloadHash, assertWriteOrigin, handle, readJson, requirePermission, routeId } from './http.js';
 import { oneValue } from './work.js';
 
-type Ready = () => { db: SqliteDatabase; now: () => Date; registry: SourceRegistry;
-  sourceCredentials?: CredentialStore };
-type SourceRow = { source_id: string; connector_type: string; normalized_target: string; frequency: string;
-  config_revision: number; status: string; updated_at: string };
+type Ready = () => {
+  db: SqliteDatabase;
+  now: () => Date;
+  registry: SourceRegistry;
+  sourceCredentials?: CredentialStore;
+  localControlTrust?: boolean;
+};
+type SourceRow = {
+  source_id: string;
+  connector_type: string;
+  normalized_target: string;
+  frequency: string;
+  config_revision: number;
+  status: string;
+  updated_at: string;
+  has_trigger_rule: number;
+};
 type StoredCommand = { command_fingerprint: string; snapshot: string | null };
 const detectSourceSchema = commandEnvelope(detectSourcePayload);
-const select = 'source_id,connector_type,normalized_target,frequency,config_revision,status,updated_at';
+const select = 'source_id,connector_type,normalized_target,frequency,config_revision,status,updated_at,has_trigger_rule';
 const operation = 'detectSources';
 const historyOperation = 'previewRssHistory';
 const historyPayload = commandEnvelope(rssHistoryPreviewPayload);
+
+function formatSourceRow(row: SourceRow) {
+  return {
+    source_id: row.source_id,
+    connector_type: row.connector_type,
+    normalized_target: row.normalized_target,
+    frequency: row.frequency,
+    config_revision: row.config_revision,
+    status: row.status,
+    updated_at: row.updated_at,
+    has_trigger_rule: row.has_trigger_rule === 1,
+  };
+}
+
+async function readOptionalJson(request: Request): Promise<unknown> {
+  const raw = await request.text();
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    throw new ApiError(422, 'UNPROCESSABLE', { reason: 'json' });
+  }
+}
 
 export function mountSourceRoutes(app: Hono, ready: Ready) {
   const inFlight = new Map<string, { fingerprint: string; reply: Promise<string> }>();
@@ -57,7 +105,7 @@ export function mountSourceRoutes(app: Hono, ready: Ready) {
     return c.json(withDeferredTransaction(db, () => {
       const items = db.prepare(`SELECT ${select} FROM source_configs WHERE account_id=? AND data_domain=? AND source_id>?
         ORDER BY source_id LIMIT ?`).all(principal.account_id, domain, cursor, +limit + 1) as SourceRow[];
-      return snapshot({ ...principal, domains: [domain] }, { items: items.slice(0, +limit),
+      return snapshot({ ...principal, domains: [domain] }, { items: items.slice(0, +limit).map(formatSourceRow),
         next_cursor: items.length > +limit ? items[+limit - 1].source_id : null }, now(), db);
     }));
   }));
@@ -70,7 +118,51 @@ export function mountSourceRoutes(app: Hono, ready: Ready) {
     const found = db.prepare(`SELECT ${select} FROM source_configs WHERE account_id=? AND data_domain=? AND source_id=?`)
       .get(principal.account_id, domain, id) as SourceRow | undefined;
     if (!found) forbidden();
-    return c.json(snapshot({ ...principal, domains: [domain] }, found, now(), db));
+    return c.json(snapshot({ ...principal, domains: [domain] }, formatSourceRow(found), now(), db));
+  }));
+
+  app.post('/api/v1/sources/:id/collect', (c) => handle(c, async () => {
+    c.header('Cache-Control', 'no-store');
+    assertWriteOrigin(c.req.raw);
+    const principal = await requirePermission(c.req.raw, 'owner');
+    const parsed = sourceCollectRequestSchema.safeParse(await readOptionalJson(c.req.raw));
+    if (!parsed.success) throw new ApiError(422, 'UNPROCESSABLE', { reason: 'source_collect' });
+    const { db, now, registry } = ready();
+    const ownerDomains = domainsWithPermission(db, principal, 'owner', false);
+    const requestedDomain = parsed.data.domain ?? oneValue(new URL(c.req.url).searchParams, 'domain');
+    const domain = requestedDomain ?? ownerDomains[0];
+    if (!domain || !ownerDomains.includes(domain)) forbidden();
+    const id = routeId(c.req.param('id'));
+    const found = db.prepare(`SELECT source_id, status, config_revision
+      FROM source_configs WHERE account_id=? AND data_domain=? AND source_id=?`)
+      .get(principal.account_id, domain, id) as { source_id: string; status: string; config_revision: number } | undefined;
+    if (!found) throw new ApiError(404, 'NOT_FOUND', { reason: 'source' });
+    assertBusinessWrite(db, domain);
+    let receipt;
+    try {
+      receipt = await registry.collectSource(found.source_id, found.config_revision);
+    } catch (cause) {
+      if (cause instanceof ApiError || !(cause instanceof Error)) throw cause;
+      if (cause.message === 'RECOVERY_WRITE_BLOCKED') throw cause;
+      if (cause.message === 'SOURCE_NOT_FOUND') throw new ApiError(404, 'NOT_FOUND', { reason: 'source' });
+      if (cause.message === 'DIRECTORY_READER_UNAVAILABLE') {
+        throw new ApiError(503, 'UNAVAILABLE', { reason: 'source_reader' }, true);
+      }
+      if (['GITHUB_CREDENTIAL_REQUIRED', 'GITHUB_CREDENTIAL_UNAVAILABLE'].includes(cause.message)) {
+        throw new ApiError(422, 'UNPROCESSABLE', { reason: 'source_credential' });
+      }
+      throw new ApiError(503, 'UNAVAILABLE', { reason: 'source_collect' }, true);
+    }
+    const latest = db.prepare('SELECT status FROM source_configs WHERE source_id=?')
+      .get(found.source_id) as { status: string } | undefined;
+    return c.json(snapshot({ ...principal, domains: [domain] }, {
+      source_id: receipt.sourceId,
+      collected: receipt.accepted,
+      object_count: receipt.count,
+      status: latest?.status ?? found.status,
+      event_id: receipt.eventId.length > 0 ? receipt.eventId : null,
+      reason: receipt.reason ?? null,
+    }, now(), db));
   }));
 
   app.get('/api/v1/sources/:id/receipts', (c) => handle(c, async () => {
@@ -161,7 +253,7 @@ export function mountSourceRoutes(app: Hono, ready: Ready) {
     const { payload, payload_hash, client_request_id } = checked.data;
     assertPayloadHash(payload as Json, payload_hash);
     const principal = await requireSession(c.req.raw);
-    const { db, now, registry } = ready();
+    const { db, now, registry, localControlTrust } = ready();
     bindScope(db, principal, payload.request_scope);
     const domain = payload.request_scope.data_domain;
     const fingerprint = commandFingerprint({ operation, resource_id: payload.target, expected_revision: null,
@@ -183,46 +275,86 @@ export function mountSourceRoutes(app: Hono, ready: Ready) {
     }
     if (inFlight.size >= 64) throw new ApiError(429, 'RATE_LIMITED', { reason: 'source_preview' }, true);
     const reply = (async () => {
+      let tentativeHttpApproval: { connectorType: HttpConnectorType; normalizedUrl: string } | null = null;
+      const rollbackTentativeApproval = () => {
+        if (!tentativeHttpApproval) return;
+        removeApprovedLocalHttpTarget(db, {
+          accountId: principal.account_id,
+          dataDomain: domain,
+          connectorType: tentativeHttpApproval.connectorType,
+          normalizedUrl: tentativeHttpApproval.normalizedUrl,
+        });
+        tentativeHttpApproval = null;
+      };
       let preview;
-      try { preview = await registry.detectSource({ accountId: principal.account_id, dataDomain: domain },
-        { type: payload.type, target: payload.target, repo: payload.repo, branch: payload.branch,
-          path: payload.path, credentialRef: payload.credential_ref }, { signal: c.req.raw.signal,
-          async assertLive() {
-            bindScope(db, await requireSession(c.req.raw), payload.request_scope);
-            assertBusinessWrite(db, domain);
-          } }); }
-      catch (cause) {
+      try {
+        if (localControlTrust && (payload.type === 'rss' || payload.type === 'webpage')
+          && domainsWithPermission(db, principal, 'owner', false).includes(domain)) {
+          // Validate URL hygiene before tentative local approval; DNS SSRF BlockList still runs in readRegisteredHttp.
+          const normalizedUrl = sourceUrl(payload.target).href;
+          const alreadyApproved = hasApprovedLocalHttpTarget(db, {
+            accountId: principal.account_id,
+            dataDomain: domain,
+            connectorType: payload.type,
+            normalizedUrl,
+          });
+          if (!alreadyApproved) {
+            approveLocalHttpTarget(db, {
+              accountId: principal.account_id,
+              dataDomain: domain,
+              connectorType: payload.type,
+              target: normalizedUrl,
+              now,
+            });
+            tentativeHttpApproval = { connectorType: payload.type, normalizedUrl };
+          }
+        }
+        preview = await registry.detectSource({ accountId: principal.account_id, dataDomain: domain },
+          { type: payload.type, target: payload.target, repo: payload.repo, branch: payload.branch,
+            path: payload.path, credentialRef: payload.credential_ref }, { signal: c.req.raw.signal,
+            async assertLive() {
+              bindScope(db, await requireSession(c.req.raw), payload.request_scope);
+              assertBusinessWrite(db, domain);
+            } });
+      } catch (cause) {
+        rollbackTentativeApproval();
         if (cause instanceof ApiError || !(cause instanceof Error)) throw cause;
         if (cause.message === 'SOURCE_ROOT_TAKEN') throw new ApiError(409, 'CONFLICT', { reason: 'source_exists' });
         if (cause.message === 'SOURCE_TARGET_OUTSIDE_SCOPE') throw new ApiError(422, 'UNPROCESSABLE', { reason: 'source_target' });
         if (cause.message === 'SOURCE_TARGET_INVALID') throw new ApiError(422, 'UNPROCESSABLE', { reason: 'source_target' });
         if (cause.message === 'DIRECTORY_READER_UNAVAILABLE') throw new ApiError(503, 'UNAVAILABLE', { reason: 'source_reader' }, true);
         if (['SOURCE_URL_INVALID', 'SOURCE_CREDENTIAL_IN_TARGET', 'SOURCE_REQUIRES_LOGIN', 'SOURCE_MEDIA_TYPE',
-          'SOURCE_FEED_INVALID', 'SOURCE_XML_DTD_DENIED', 'SOURCE_HTML_REDIRECT'].includes(cause.message)) {
+          'SOURCE_FEED_INVALID', 'SOURCE_XML_DTD_DENIED', 'SOURCE_HTML_REDIRECT',
+          'GITHUB_CREDENTIAL_REQUIRED', 'GITHUB_CREDENTIAL_UNAVAILABLE'].includes(cause.message)) {
           throw new ApiError(422, 'UNPROCESSABLE', { reason: 'source_preview' });
         }
         throw new ApiError(503, 'UNAVAILABLE', { reason: 'source_preview' }, true);
       }
-      const current = await requireSession(c.req.raw);
-      return withImmediateTransaction(db, () => {
-        bindScope(db, current, payload.request_scope);
-        const same = get();
-        if (same) return checkStored(same, fingerprint);
-        const observedAt = now();
-        assertBusinessWrite(db, domain);
-        const commandId = 'preview_' + createHash('sha256').update(key).digest('hex');
-        recordCommand(db, { account_id: current.account_id, caller_id: current.caller_id, client_request_id,
-          command_fingerprint: fingerprint, command_id: commandId });
-        const result = JSON.stringify(snapshot({ ...current, domains: [domain] }, {
-          preview_id: commandId, target: preview.normalizedTarget, type: payload.type, duplicate_source_id: preview.sourceId,
-          draft_hash: preview.draftHash, allowed_urls: preview.scope.httpTargets ?? [], samples: preview.samples, expires_at: preview.expiresAt,
-        }, observedAt, db));
-        db.prepare(`INSERT INTO command_records(command_id,account_id,caller_id,operation,resource_id,data_domain,permission,created_at)
-          VALUES (?,?,?,?,?,?,'sources.detect',?)`).run(commandId, current.account_id, current.caller_id, operation, commandId, domain, observedAt.toISOString());
-        db.prepare('INSERT INTO source_preview_receipts(command_id,snapshot,baseline) VALUES (?,?,?)')
-          .run(commandId, result, JSON.stringify(preview.httpBaseline ?? []));
-        return result;
-      });
+      try {
+        const current = await requireSession(c.req.raw);
+        return withImmediateTransaction(db, () => {
+          bindScope(db, current, payload.request_scope);
+          const same = get();
+          if (same) return checkStored(same, fingerprint);
+          const observedAt = now();
+          assertBusinessWrite(db, domain);
+          const commandId = 'preview_' + createHash('sha256').update(key).digest('hex');
+          recordCommand(db, { account_id: current.account_id, caller_id: current.caller_id, client_request_id,
+            command_fingerprint: fingerprint, command_id: commandId });
+          const result = JSON.stringify(snapshot({ ...current, domains: [domain] }, {
+            preview_id: commandId, target: preview.normalizedTarget, type: payload.type, duplicate_source_id: preview.sourceId,
+            draft_hash: preview.draftHash, allowed_urls: preview.scope.httpTargets ?? [], samples: preview.samples, expires_at: preview.expiresAt,
+          }, observedAt, db));
+          db.prepare(`INSERT INTO command_records(command_id,account_id,caller_id,operation,resource_id,data_domain,permission,created_at)
+            VALUES (?,?,?,?,?,?,'sources.detect',?)`).run(commandId, current.account_id, current.caller_id, operation, commandId, domain, observedAt.toISOString());
+          db.prepare('INSERT INTO source_preview_receipts(command_id,snapshot,baseline) VALUES (?,?,?)')
+            .run(commandId, result, JSON.stringify(preview.httpBaseline ?? []));
+          return result;
+        });
+      } catch (cause) {
+        rollbackTentativeApproval();
+        throw cause;
+      }
     })();
     inFlight.set(key, { fingerprint, reply });
     try { return c.body(await reply, 200, { 'content-type': 'application/json' }); }

@@ -8,6 +8,7 @@ import { assertDirectoryReaderAvailable } from './directory-capability.js';
 import { listSamples as listGithubFixtureSamples, scanDirectory as scanGithubFixture } from './github-fixture-directory.js';
 export { directoryReaderCapability } from './directory-capability.js';
 import { readRegisteredHttp, sourceUrl, type HttpReadPort, type RegisteredHttpSource } from './http-read.js';
+export { sourceUrl, type HttpReadPort };
 import { parseFeed } from './rss.js';
 import { planRssHistory, type RssHistoryLimits, type RssHistorySelection } from './http-history.js';
 import { extractPage } from './webpage.js';
@@ -106,6 +107,10 @@ export type GithubWebhookInput = {
 export const httpFrequencies = ['poll', '30m', '1h', '6h', '24h'] as const;
 export type HttpSourceOperation = 'modify' | 'pause' | 'resume' | 'disconnect';
 export type SourceOperation = 'modify' | 'pause' | 'resume' | 'disconnect';
+export type SourceTriggerChange = {
+  hasTriggerRule?: boolean;
+  triggerMandateTypeId?: string | null;
+};
 type SourceEnableGuard = { draftHash: string; httpBaseline?: HttpBaselineEntry[]; beforeWrite(): string };
 type AsyncTracker = <T>(pending: Promise<T>) => Promise<T>;
 type CollectionGuard = { signal: AbortSignal; isLive(): boolean; trackAsync?: AsyncTracker };
@@ -147,15 +152,21 @@ export type SourceRegistry = {
   detectSource(principal: Principal, draft: SourceDraft, guard?: PreviewGuard): Promise<SourcePreview>;
   enableSource(principal: Principal, draft: SourceDraft, guard?: SourceEnableGuard): Promise<CollectionReceipt>;
   inspectHttpDraft(principal: Principal, draft: SourceDraft): { draftHash: string; sourceId: string | null; revision: number };
-  describeHttpSource(principal: Principal, sourceId: string): { revision: number; status: SourceStatus; frequency: string; binding: string };
+  describeHttpSource(principal: Principal, sourceId: string): {
+    revision: number; status: SourceStatus; frequency: string; binding: string;
+    hasTriggerRule: boolean; triggerMandateTypeId: string | null;
+  };
   changeHttpSource(principal: Principal, sourceId: string, operation: HttpSourceOperation, expectedRevision: number,
-    frequency: string | undefined, beforeWrite: () => string): { changed: boolean; revision: number; status: SourceStatus };
+    frequency: string | undefined, beforeWrite: () => string, trigger?: SourceTriggerChange): { changed: boolean; revision: number; status: SourceStatus };
   /** Inspects a draft of any connector type. A directory draft resolves its root on disk. */
   inspectSourceDraft(principal: Principal, draft: SourceDraft): Promise<{ draftHash: string; sourceId: string | null; revision: number }>;
-  describeSource(principal: Principal, sourceId: string): { revision: number; status: SourceStatus; frequency: string;
-    binding: string; target: string };
+  describeSource(principal: Principal, sourceId: string): {
+    revision: number; status: SourceStatus; frequency: string;
+    binding: string; target: string; connectorType: ConnectorType; credentialRef: string | null;
+    hasTriggerRule: boolean; triggerMandateTypeId: string | null;
+  };
   changeSource(principal: Principal, sourceId: string, operation: SourceOperation, expectedRevision: number,
-    frequency: string | undefined, beforeWrite: () => string): { changed: boolean; revision: number; status: SourceStatus };
+    frequency: string | undefined, beforeWrite: () => string, trigger?: SourceTriggerChange): { changed: boolean; revision: number; status: SourceStatus };
   pauseSource(sourceId: string): Promise<CollectionReceipt>;
   collectSource(sourceId: string, configRevision: number, guard?: CollectionGuard): Promise<CollectionReceipt>;
   ingestGithubWebhook(input: GithubWebhookInput): Promise<CollectionReceipt>;
@@ -555,32 +566,61 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
   }
 
   /** Reads every approved object of a branch over the live GitHub API. */
-  async function githubLiveObjects(scope: GithubScope, excludes: Set<string>, token: string):
-  Promise<Array<{ locator: string; bytes: Uint8Array }>> {
+  async function githubLiveObjects(
+    scope: GithubScope,
+    excludes: Set<string>,
+    token: string,
+    guard?: CollectionGuard,
+  ): Promise<Array<{ locator: string; bytes: Uint8Array }> | null> {
     const api = options.githubApi;
     if (!api) throw new Error('GITHUB_API_REQUIRED');
-    const entries = await api.listTree({ repo: scope.repo, branch: scope.branch, token });
+    const track: AsyncTracker = guard?.trackAsync ?? options.trackAsync ?? ((pending) => pending);
+    if (guard && (guard.signal.aborted || !guard.isLive())) return null;
+    const entries = await track(api.listTree({ repo: scope.repo, branch: scope.branch, token }));
     const prefix = normalizeGithubPath(scope.path);
     if (!prefix) throw new Error('SOURCE_SCOPE_INVALID');
     const objects: Array<{ locator: string; bytes: Uint8Array }> = [];
     for (const entry of entries) {
+      if (guard && (guard.signal.aborted || !guard.isLive())) return null;
       if (entry.type !== 'blob') continue;
       const relative = normalizeGithubPath(entry.path);
       if (!relative || relative !== prefix && !relative.startsWith(`${prefix}/`)) continue;
       if (excludes.has(relative)) continue;
-      objects.push({ locator: relative, bytes: await api.readBlob({ repo: scope.repo, sha: entry.sha, token }) });
+      objects.push({ locator: relative, bytes: await track(api.readBlob({ repo: scope.repo, sha: entry.sha, token })) });
     }
     return objects;
   }
 
   /** Resolves the token of a GitHub source from the credential provider. */
   function githubToken(credentialRef: string | null): string {
-    if (!credentialRef) throw new Error('GITHUB_CREDENTIAL_REQUIRED');
-    const secret = options.credentials?.resolve(credentialRef);
-    if (!secret) throw new Error('GITHUB_CREDENTIAL_UNAVAILABLE');
+    const secret = credentialRef
+      ? options.credentials?.resolve(credentialRef)
+      : options.credentials?.resolve('env:GITHUB_TOKEN');
+    if (!secret) {
+      if (!credentialRef) throw new Error('GITHUB_CREDENTIAL_REQUIRED');
+      throw new Error('GITHUB_CREDENTIAL_UNAVAILABLE');
+    }
     const token = Buffer.from(secret).toString('utf8').trim();
     if (!token) throw new Error('GITHUB_CREDENTIAL_UNAVAILABLE');
     return token;
+  }
+
+  function loadTriggerMandateTypeId(sourceId: string): string | null {
+    const row = db.prepare('SELECT mandate_type_id FROM source_trigger_rules WHERE source_id = ?')
+      .get(sourceId) as { mandate_type_id: string } | undefined;
+    return row?.mandate_type_id ?? null;
+  }
+
+  function assertTriggerMandateType(principal: Principal, mandateTypeId: string | null): void {
+    if (mandateTypeId === null) return;
+    if (!mandateTypeId.trim() || mandateTypeId.length > 160) throw new Error('SOURCE_TRIGGER_MANDATE_INVALID');
+    const row = db.prepare(`SELECT 1 AS present FROM mandate_types
+      WHERE type_id = ? AND account_id = ? AND data_domain = ?`).get(
+      mandateTypeId,
+      principal.accountId,
+      principal.dataDomain,
+    );
+    if (!row) throw new Error('SOURCE_TRIGGER_MANDATE_INVALID');
   }
 
   function githubRoot(scope: GithubScope): string {
@@ -981,16 +1021,20 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
       httpEvidence: { hash, length: read.raw.bytes.byteLength, url: read.raw.url, contentType: read.contentType, baseline: fingerprints, baselineAlreadyObserved: frozenBaseline !== null } });
   }
 
-  async function collectFiles(source: SourceRecord, configRevision: number): Promise<CollectionReceipt> {
+  async function collectFiles(source: SourceRecord, configRevision: number, guard?: CollectionGuard): Promise<CollectionReceipt> {
     const scope = parseScope(source.scope_json);
     const excludes = JSON.parse(source.excludes_json) as string[];
-    if (isHttpConnector(source.connector_type)) return collectHttp(source, configRevision, source.connector_type, scope);
+    const guardLost = () => Boolean(guard && (guard.signal.aborted || !guard.isLive()));
+    const leaseRejected = () => rejected(source, source.source_id, configRevision, loadCursor(source.source_id).cursor, 'SOURCE_LEASE_CHANGED');
+    if (isHttpConnector(source.connector_type)) return collectHttp(source, configRevision, source.connector_type, scope, guard);
     if (source.connector_type === 'github') {
       const github = githubScope(scope);
+      if (guardLost()) return leaseRejected();
       if (options.githubApi) {
         // The live reader collects the approved branch over the API and confirms
         // deletions the same way the local scan does.
-        const objects = await githubLiveObjects(github, new Set(excludes), githubToken(source.credential_ref));
+        const objects = await githubLiveObjects(github, new Set(excludes), githubToken(source.credential_ref), guard);
+        if (objects === null || guardLost()) return leaseRejected();
         const staged = await stage(source.source_id, objects.map((object) => ({
           locator: object.locator,
           stable: true,
@@ -1001,11 +1045,13 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
           source,
           configRevision,
           ...staged,
+          guard,
           confirmDeletes: true,
           evidenceRef: hash ? `github-api:${hash}` : null,
         });
       }
       const scan = await scanGithubFixture(githubRoot(github), excludes);
+      if (guardLost()) return leaseRejected();
       if (scan.state === 'offline') return setStatus(source.source_id, 'offline');
       if (scan.state === 'placeholder') return setStatus(source.source_id, 'placeholder');
       const staged = await stage(source.source_id, scan.files.map((file) => ({
@@ -1018,21 +1064,25 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
         source,
         configRevision,
         ...staged,
+        guard,
         confirmDeletes: true,
         evidenceRef: hash ? `local-fixture:${hash}` : null,
       });
     }
     const root = scope.root;
     if (!root) throw new Error('SOURCE_SCOPE_INVALID');
+    if (guardLost()) return leaseRejected();
     const directory = directorySnapshot(source, configRevision);
     if (isReceipt(directory)) return directory;
     // The directory is read through the trusted reader, which never follows a
     // link out of the approved root and bounds every object it reads.
     const listing = await listDirectory(root, excludes);
+    if (guardLost()) return leaseRejected();
     if (listing.state === 'offline') return setStatus(source.source_id, 'offline', directory);
     if (listing.state === 'placeholder') return setStatus(source.source_id, 'placeholder', directory);
     const files: Array<{ locator: string; stable: boolean; bytes?: Uint8Array }> = [];
     for (const entry of listing.entries) {
+      if (guardLost()) return leaseRejected();
       if (!entry.stable) {
         files.push({ locator: entry.relativePath, stable: false });
         continue;
@@ -1040,11 +1090,13 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
       const read = await readDirectoryFile(entry);
       if (read.state === 'read') files.push({ locator: entry.relativePath, stable: true, bytes: read.bytes });
     }
+    if (guardLost()) return leaseRejected();
     const staged = await stage(source.source_id, files);
     return commitSweep({
       source,
       configRevision,
       ...staged,
+      guard,
       confirmDeletes: true,
       evidenceRef: staged.changed[0]?.hash ?? null,
       directoryGeneration: directory.generation,
@@ -1283,19 +1335,46 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
 
     describeHttpSource(principal, sourceId) {
       const row = scopedHttp(principal, sourceId);
-      return { revision: row.config_revision, status: row.status, frequency: row.frequency,
-        binding: sha256(Buffer.from(JSON.stringify([row.scope_json, row.normalized_target, row.status, row.frequency]))) };
+      const triggerMandateTypeId = loadTriggerMandateTypeId(row.source_id);
+      return {
+        revision: row.config_revision,
+        status: row.status,
+        frequency: row.frequency,
+        hasTriggerRule: row.has_trigger_rule === 1,
+        triggerMandateTypeId,
+        binding: sha256(Buffer.from(JSON.stringify([
+          row.scope_json, row.normalized_target, row.status, row.frequency, row.has_trigger_rule, triggerMandateTypeId,
+        ]))),
+      };
     },
 
-    changeHttpSource(principal, sourceId, operation, expectedRevision, frequency, beforeWrite) {
+    changeHttpSource(principal, sourceId, operation, expectedRevision, frequency, beforeWrite, trigger) {
       return withImmediateTransaction(db, () => {
         const prepared = scopedHttp(principal, sourceId);
+        const preparedMandate = loadTriggerMandateTypeId(sourceId);
         if (prepared.config_revision !== expectedRevision) throw new Error('SOURCE_REVISION_CONFLICT');
         if (prepared.status === 'disconnected') throw new Error('SOURCE_DISCONNECTED');
         if (operation === 'modify') {
-          if (!httpFrequencies.some((option) => option === frequency)) throw new Error('SOURCE_FREQUENCY_INVALID');
-        } else if (frequency !== undefined || !['pause', 'resume', 'disconnect'].includes(operation)) {
+          if (frequency !== undefined && !httpFrequencies.some((option) => option === frequency)) {
+            throw new Error('SOURCE_FREQUENCY_INVALID');
+          }
+          if (frequency === undefined && trigger === undefined) throw new Error('SOURCE_FREQUENCY_INVALID');
+        } else if (frequency !== undefined || trigger !== undefined || !['pause', 'resume', 'disconnect'].includes(operation)) {
           throw new Error('SOURCE_HTTP_SCOPE_INVALID');
+        }
+        const plannedHasTriggerRule = operation === 'modify' && trigger?.hasTriggerRule !== undefined
+          ? (trigger.hasTriggerRule ? 1 : 0)
+          : prepared.has_trigger_rule;
+        if (operation === 'modify' && plannedHasTriggerRule === 0 && trigger?.triggerMandateTypeId) {
+          throw new Error('SOURCE_TRIGGER_MANDATE_INVALID');
+        }
+        const plannedMandate = operation !== 'modify'
+          ? preparedMandate
+          : plannedHasTriggerRule === 0
+            ? null
+            : (trigger?.triggerMandateTypeId !== undefined ? trigger.triggerMandateTypeId : preparedMandate);
+        if (operation === 'modify' && plannedHasTriggerRule === 1 && plannedMandate !== null) {
+          assertTriggerMandateType(principal, plannedMandate);
         }
         if (operation === 'resume' || operation === 'modify') {
           checkHttpScope(principal, prepared.normalized_target, prepared.connector_type, parseScope(prepared.scope_json));
@@ -1305,21 +1384,60 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
           checkHttpScope(principal, prepared.normalized_target, prepared.connector_type, parseScope(prepared.scope_json));
         }
         const row = scopedHttp(principal, sourceId);
-        if (canonicalPayload(row) !== canonicalPayload(prepared)) throw new Error('SOURCE_REVISION_CONFLICT');
+        const currentMandate = loadTriggerMandateTypeId(sourceId);
+        if (canonicalPayload(row) !== canonicalPayload(prepared) || currentMandate !== preparedMandate) {
+          throw new Error('SOURCE_REVISION_CONFLICT');
+        }
         if (operation === 'resume' || operation === 'modify') assertRecoveryWriteAllowed(db, row.data_domain);
         const nextStatus = operation === 'modify' ? row.status : operation === 'pause' ? 'paused' :
           operation === 'resume' ? 'enabled' : 'disconnected';
         const nextFrequency = frequency ?? row.frequency;
-        if (row.status === nextStatus && row.frequency === nextFrequency) {
+        const nextHasTriggerRule = operation === 'modify' ? plannedHasTriggerRule : row.has_trigger_rule;
+        const nextMandate = operation === 'modify' ? plannedMandate : currentMandate;
+        if (operation === 'modify' && nextHasTriggerRule === 1 && nextMandate !== null) {
+          assertTriggerMandateType(principal, nextMandate);
+        }
+        if (row.status === nextStatus && row.frequency === nextFrequency
+          && row.has_trigger_rule === nextHasTriggerRule && currentMandate === nextMandate) {
           return { changed: false, revision: row.config_revision, status: row.status };
         }
         const next = row.config_revision + 1;
         const cursor = loadCursor(sourceId).cursor;
         const enabled = nextStatus === 'enabled' ? 1 : 0;
-        const updated = db.prepare('UPDATE source_configs SET status=?,enabled=?,frequency=?,config_revision=?,updated_at=? WHERE source_id=? AND config_revision=?')
-          .run(nextStatus, enabled, nextFrequency, next, observedAt, sourceId, row.config_revision);
+        const updated = db.prepare(`UPDATE source_configs
+          SET status=?,enabled=?,frequency=?,has_trigger_rule=?,config_revision=?,updated_at=?
+          WHERE source_id=? AND config_revision=?`)
+          .run(nextStatus, enabled, nextFrequency, nextHasTriggerRule, next, observedAt, sourceId, row.config_revision);
         if (updated.changes !== 1) throw new Error('SOURCE_REVISION_CONFLICT');
-        insertVersion(db, { ...row, config_revision: next, status: nextStatus, enabled, frequency: nextFrequency, created_at: observedAt });
+        insertVersion(db, {
+          ...row,
+          config_revision: next,
+          status: nextStatus,
+          enabled,
+          frequency: nextFrequency,
+          has_trigger_rule: nextHasTriggerRule,
+          created_at: observedAt,
+        });
+        if (nextHasTriggerRule === 1 && nextMandate !== null) {
+          db.prepare(`INSERT INTO source_trigger_rules (
+            source_id, account_id, data_domain, mandate_type_id, config_revision, schema_version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(source_id) DO UPDATE SET
+            mandate_type_id = excluded.mandate_type_id,
+            config_revision = excluded.config_revision,
+            updated_at = excluded.updated_at`).run(
+            sourceId,
+            row.account_id,
+            row.data_domain,
+            nextMandate,
+            next,
+            SCHEMA_VERSION,
+            observedAt,
+            observedAt,
+          );
+        } else {
+          db.prepare('DELETE FROM source_trigger_rules WHERE source_id = ?').run(sourceId);
+        }
         db.prepare('UPDATE source_cursors SET config_revision=? WHERE source_id=?').run(next, sourceId);
         db.prepare('INSERT INTO http_source_config_receipts(event_id,source_id,config_revision,kind,cursor,observed_at) VALUES (?,?,?,?,?,?)')
           .run(`config:${sourceId}:${next}`, sourceId, next, operation, cursor, observedAt);
@@ -1329,10 +1447,10 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
 
     /** Inspects a draft of any connector type. A directory draft resolves its root on disk. */
     async inspectSourceDraft(principal, draft) {
-      if (draft.type !== 'directory') return inspectHttpDraftOf(principal, draft);
+      if (isHttpConnector(draft.type)) return inspectHttpDraftOf(principal, draft);
       if (!principal.accountId || !principal.dataDomain) throw new Error('SOURCE_PRINCIPAL_INVALID');
-      assertDirectoryReaderAvailable();
-      const normalized = await normalize(principal, { ...draft, type: 'directory' });
+      if (draft.type === 'directory') assertDirectoryReaderAvailable();
+      const normalized = await normalize(principal, draft);
       const existing = sameRoot(principal, normalized);
       return { draftHash: hashDraft(principal, normalized), sourceId: existing?.source_id ?? null,
         revision: existing?.config_revision ?? 0 };
@@ -1340,28 +1458,57 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
 
     describeSource(principal, sourceId) {
       const row = scopedSource(principal, sourceId);
-      return { revision: row.config_revision, status: row.status, frequency: row.frequency,
-        binding: sha256(Buffer.from(JSON.stringify([row.scope_json, row.normalized_target, row.status, row.frequency]))),
-        target: row.normalized_target };
+      const triggerMandateTypeId = loadTriggerMandateTypeId(row.source_id);
+      return {
+        revision: row.config_revision,
+        status: row.status,
+        frequency: row.frequency,
+        connectorType: row.connector_type,
+        credentialRef: row.credential_ref,
+        hasTriggerRule: row.has_trigger_rule === 1,
+        triggerMandateTypeId,
+        binding: sha256(Buffer.from(JSON.stringify([
+          row.scope_json, row.normalized_target, row.status, row.frequency, row.has_trigger_rule, triggerMandateTypeId,
+        ]))),
+        target: row.normalized_target,
+      };
     },
 
     /**
      * Changes a source of any connector type.
      *
      * The location of a work directory stays where it was registered; only the
-     * frequency and the status can change. The HTTP scope check only applies to
-     * the connectors that hold an approved URL list.
+     * frequency, trigger rule, and status can change. The HTTP scope check only
+     * applies to the connectors that hold an approved URL list.
      */
-    changeSource(principal, sourceId, operation, expectedRevision, frequency, beforeWrite) {
+    changeSource(principal, sourceId, operation, expectedRevision, frequency, beforeWrite, trigger) {
       return withImmediateTransaction(db, () => {
         const prepared = scopedSource(principal, sourceId);
+        const preparedMandate = loadTriggerMandateTypeId(sourceId);
         if (prepared.config_revision !== expectedRevision) throw new Error('SOURCE_REVISION_CONFLICT');
         if (prepared.status === 'disconnected') throw new Error('SOURCE_DISCONNECTED');
         const http = isHttpConnector(prepared.connector_type) ? prepared.connector_type : null;
         if (operation === 'modify') {
-          if (!httpFrequencies.some((option) => option === frequency)) throw new Error('SOURCE_FREQUENCY_INVALID');
-        } else if (frequency !== undefined || !['pause', 'resume', 'disconnect'].includes(operation)) {
+          if (frequency !== undefined && !httpFrequencies.some((option) => option === frequency)) {
+            throw new Error('SOURCE_FREQUENCY_INVALID');
+          }
+          if (frequency === undefined && trigger === undefined) throw new Error('SOURCE_FREQUENCY_INVALID');
+        } else if (frequency !== undefined || trigger !== undefined || !['pause', 'resume', 'disconnect'].includes(operation)) {
           throw new Error('SOURCE_HTTP_SCOPE_INVALID');
+        }
+        const plannedHasTriggerRule = operation === 'modify' && trigger?.hasTriggerRule !== undefined
+          ? (trigger.hasTriggerRule ? 1 : 0)
+          : prepared.has_trigger_rule;
+        if (operation === 'modify' && plannedHasTriggerRule === 0 && trigger?.triggerMandateTypeId) {
+          throw new Error('SOURCE_TRIGGER_MANDATE_INVALID');
+        }
+        const plannedMandate = operation !== 'modify'
+          ? preparedMandate
+          : plannedHasTriggerRule === 0
+            ? null
+            : (trigger?.triggerMandateTypeId !== undefined ? trigger.triggerMandateTypeId : preparedMandate);
+        if (operation === 'modify' && plannedHasTriggerRule === 1 && plannedMandate !== null) {
+          assertTriggerMandateType(principal, plannedMandate);
         }
         if (http && (operation === 'resume' || operation === 'modify')) {
           checkHttpScope(principal, prepared.normalized_target, http, parseScope(prepared.scope_json));
@@ -1371,21 +1518,60 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
           checkHttpScope(principal, prepared.normalized_target, http, parseScope(prepared.scope_json));
         }
         const row = scopedSource(principal, sourceId);
-        if (canonicalPayload(row) !== canonicalPayload(prepared)) throw new Error('SOURCE_REVISION_CONFLICT');
+        const currentMandate = loadTriggerMandateTypeId(sourceId);
+        if (canonicalPayload(row) !== canonicalPayload(prepared) || currentMandate !== preparedMandate) {
+          throw new Error('SOURCE_REVISION_CONFLICT');
+        }
         if (operation === 'resume' || operation === 'modify') assertRecoveryWriteAllowed(db, row.data_domain);
         const nextStatus = operation === 'modify' ? row.status : operation === 'pause' ? 'paused' :
           operation === 'resume' ? 'enabled' : 'disconnected';
         const nextFrequency = frequency ?? row.frequency;
-        if (row.status === nextStatus && row.frequency === nextFrequency) {
+        const nextHasTriggerRule = operation === 'modify' ? plannedHasTriggerRule : row.has_trigger_rule;
+        const nextMandate = operation === 'modify' ? plannedMandate : currentMandate;
+        if (operation === 'modify' && nextHasTriggerRule === 1 && nextMandate !== null) {
+          assertTriggerMandateType(principal, nextMandate);
+        }
+        if (row.status === nextStatus && row.frequency === nextFrequency
+          && row.has_trigger_rule === nextHasTriggerRule && currentMandate === nextMandate) {
           return { changed: false, revision: row.config_revision, status: row.status };
         }
         const next = row.config_revision + 1;
         const cursor = loadCursor(sourceId).cursor;
         const enabled = nextStatus === 'enabled' ? 1 : 0;
-        const updated = db.prepare('UPDATE source_configs SET status=?,enabled=?,frequency=?,config_revision=?,updated_at=? WHERE source_id=? AND config_revision=?')
-          .run(nextStatus, enabled, nextFrequency, next, observedAt, sourceId, row.config_revision);
+        const updated = db.prepare(`UPDATE source_configs
+          SET status=?,enabled=?,frequency=?,has_trigger_rule=?,config_revision=?,updated_at=?
+          WHERE source_id=? AND config_revision=?`)
+          .run(nextStatus, enabled, nextFrequency, nextHasTriggerRule, next, observedAt, sourceId, row.config_revision);
         if (updated.changes !== 1) throw new Error('SOURCE_REVISION_CONFLICT');
-        insertVersion(db, { ...row, config_revision: next, status: nextStatus, enabled, frequency: nextFrequency, created_at: observedAt });
+        insertVersion(db, {
+          ...row,
+          config_revision: next,
+          status: nextStatus,
+          enabled,
+          frequency: nextFrequency,
+          has_trigger_rule: nextHasTriggerRule,
+          created_at: observedAt,
+        });
+        if (nextHasTriggerRule === 1 && nextMandate !== null) {
+          db.prepare(`INSERT INTO source_trigger_rules (
+            source_id, account_id, data_domain, mandate_type_id, config_revision, schema_version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(source_id) DO UPDATE SET
+            mandate_type_id = excluded.mandate_type_id,
+            config_revision = excluded.config_revision,
+            updated_at = excluded.updated_at`).run(
+            sourceId,
+            row.account_id,
+            row.data_domain,
+            nextMandate,
+            next,
+            SCHEMA_VERSION,
+            observedAt,
+            observedAt,
+          );
+        } else {
+          db.prepare('DELETE FROM source_trigger_rules WHERE source_id = ?').run(sourceId);
+        }
         db.prepare('UPDATE source_cursors SET config_revision=? WHERE source_id=?').run(next, sourceId);
         db.prepare('INSERT INTO http_source_config_receipts(event_id,source_id,config_revision,kind,cursor,observed_at) VALUES (?,?,?,?,?,?)')
           .run(`config:${sourceId}:${next}`, sourceId, next, operation, cursor, observedAt);
@@ -1401,6 +1587,9 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
         assertDirectoryReaderAvailable();
       }
       const prepared = await normalize(principal, frozen);
+      if (!prepared.hasTriggerRule && prepared.triggerMandateTypeId) {
+        throw new Error('SOURCE_TRIGGER_MANDATE_INVALID');
+      }
       if (prepared.connectorType === 'github' && !sameRoot(principal, prepared)) {
         const github = githubScope(prepared.scope);
         if (options.githubApi) {
@@ -1412,12 +1601,18 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
       }
       return withImmediateTransaction(db, () => {
         const normalized = isHttpConnector(frozen.type) ? normalizeHttp(principal, { ...frozen, type: frozen.type }) : prepared;
+        if (!normalized.hasTriggerRule && normalized.triggerMandateTypeId) {
+          throw new Error('SOURCE_TRIGGER_MANDATE_INVALID');
+        }
         const draftHash = hashDraft(principal, normalized);
         if (guard && guard.draftHash !== draftHash) throw new Error('SOURCE_REVISION_CONFLICT');
         const observedAt = guard?.beforeWrite() ?? clock();
         const existing = sameRoot(principal, normalized);
         if (existing) return receiptForExisting(existing);
         assertRecoveryWriteAllowed(db, principal.dataDomain);
+        if (normalized.hasTriggerRule && normalized.triggerMandateTypeId) {
+          assertTriggerMandateType(principal, normalized.triggerMandateTypeId);
+        }
         if (overlaps(normalized.physicalRoot)) throw new Error('SOURCE_ROOT_TAKEN');
         const sourceId = `src_${sha256(Buffer.from(`${principal.accountId}\0${principal.dataDomain}\0${normalized.physicalRoot}`)).slice(0, 24)}`;
         const baseline = `baseline:${draftHash}`;
@@ -1521,12 +1716,10 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
       if (source.connector_type === 'directory') assertDirectoryReaderAvailable();
       const opened = gate(sourceId, configRevision);
       if (isReceipt(opened)) return opened;
-      if (guard) {
-        const source = opened.source;
-        if (!isHttpConnector(source.connector_type)) throw new Error('SOURCE_TYPE_INVALID');
-        return collectHttp(source, configRevision, source.connector_type, parseScope(source.scope_json), guard);
+      if (guard && (guard.signal.aborted || !guard.isLive())) {
+        return rejected(opened.source, sourceId, configRevision, opened.cursor.cursor, 'SOURCE_LEASE_CHANGED');
       }
-      return collectFiles(opened.source, configRevision);
+      return collectFiles(opened.source, configRevision, guard);
     },
 
     async ingestGithubWebhook(input) {

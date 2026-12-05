@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { sourceEntrySchema, sourcePreviewSchema, sourceReaderCapabilitiesSchema, sourceReceiptSchema } from '@patrick/contracts/resources';
+import {
+  sourceCollectResultSchema,
+  sourceEntrySchema,
+  sourcePreviewSchema,
+  sourceReaderCapabilitiesSchema,
+  sourceReceiptSchema,
+} from '@patrick/contracts/resources';
 import type { Snapshot } from '@patrick/contracts/envelope';
 import { z } from 'zod';
 import { ClientError, scopedQueryKey } from '../../api/client.js';
@@ -133,9 +139,14 @@ function ScopedCollection() {
   const [token, setToken] = useState('');
   const [credentialRef, setCredentialRef] = useState<string>();
   const [frequency, chooseFrequency] = useState<string>('poll');
+  const [autoTrigger, setAutoTrigger] = useState(false);
+  const [editAutoTrigger, setEditAutoTrigger] = useState(false);
   const [preview, showPreview] = useState<Preview>();
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<string>();
+  const [collecting, setCollecting] = useState(false);
+  const [collectNotice, setCollectNotice] = useState<string>();
+  const [collectFailure, setCollectFailure] = useState<string>();
   const [cursor, setCursor] = useState<string>();
   const [selectedId, select] = useState<string>();
   const [operation, edit] = useState<Edit>();
@@ -151,7 +162,19 @@ function ScopedCollection() {
   const log = useScopedSnapshot('getSourceReceipts', { id: source?.source_id }, receipts.parse,
     { enabled: !!source, refetchInterval: 10_000 });
 
-  function changeType(next: 'rss' | 'webpage' | 'github' | 'directory') { setType(next); clearPreview(); }
+  const githubRepo = github.repo.trim();
+  const githubBranch = github.branch.trim();
+  const githubPath = github.path.trim();
+  const githubReady = Boolean(githubRepo && githubBranch && githubPath);
+  const effectiveTarget = type === 'github'
+    ? (githubReady ? `github://${githubRepo}@${githubBranch}/${githubPath}` : '')
+    : target.trim();
+
+  function changeType(next: 'rss' | 'webpage' | 'github' | 'directory') {
+    setType(next);
+    setAutoTrigger(next === 'directory');
+    clearPreview();
+  }
 
   /** Stages the GitHub token so the secret never travels with the change. */
   async function stageToken() {
@@ -173,19 +196,20 @@ function ScopedCollection() {
 
   async function detect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!scope || !callerId || !target.trim() || active.current) return;
+    if (!scope || !callerId || !effectiveTarget || active.current) return;
+    if (type === 'github' && (!githubReady || !credentialRef)) return;
     showPreview(undefined);
     setFailure(undefined);
     setLoading(true);
     const pending = new AbortController();
     active.current = pending;
-    const url = target.trim();
+    const url = effectiveTarget;
     if (!attempt.current || attempt.current.type !== type || attempt.current.url !== url) {
       attempt.current = { type, url, id: crypto.randomUUID() };
     }
     try {
       const draft: Json = type === 'github'
-        ? { type, target: url, repo: github.repo, branch: github.branch, path: github.path, credential_ref: credentialRef ?? '' }
+        ? { type, target: url, repo: githubRepo, branch: githubBranch, path: githubPath, credential_ref: credentialRef ?? '' }
         : { type, target: url };
       const intent = await safeEnvelope({ ...draft, request_scope: { ...scope, caller_id: callerId } }, null, attempt.current.id);
       pending.signal.throwIfAborted();
@@ -202,14 +226,72 @@ function ScopedCollection() {
     }
   }
 
+  async function collectNow() {
+    if (!source || !scope || collecting) return;
+    setCollecting(true);
+    setCollectNotice(undefined);
+    setCollectFailure(undefined);
+    try {
+      const result = await api.write(
+        'collectSourceNow',
+        { id: source.source_id },
+        { domain: scope.data_domain },
+      ) as Snapshot<unknown>;
+      if (!sameScope(result.scope, scope)) throw new ClientError('INVALID_RESPONSE');
+      const parsed = sourceCollectResultSchema.parse(result.data);
+      setCollectNotice(
+        parsed.collected
+          ? (locale === 'zh'
+            ? `立即采集完成：更新 ${parsed.object_count} 个对象`
+            : `Collection completed: ${parsed.object_count} item(s) updated`)
+          : (locale === 'zh'
+            ? `未能完成采集：${parsed.reason ?? parsed.status}`
+            : `Collection not accepted: ${parsed.reason ?? parsed.status}`),
+      );
+      refresh();
+    } catch (error) {
+      setCollectFailure(asClientError(error).code);
+    } finally {
+      setCollecting(false);
+    }
+  }
+
   function refresh() { void sources.refetch(); if (selectedId) void detail.refetch(); if (source) void log.refetch(); if (hasDirectory) void reader.refetch(); }
-  function page(next: string | undefined) { setCursor(next); select(undefined); edit(undefined); }
+  function selectSource(nextId: string | undefined) {
+    select(nextId);
+    edit(undefined);
+    setCollectNotice(undefined);
+    setCollectFailure(undefined);
+  }
+  function page(next: string | undefined) { setCursor(next); selectSource(undefined); }
   function sourceLabel(row: Source) { return t(labels[row.status] ?? 'status.unknown'); }
   function directoryReaderLabel() {
     if (!reader.fresh) return t('collection.directoryReaderUnknown');
     return reader.data?.data.directory.state === 'blocked'
       ? t('collection.directoryReaderBlocked') : t('collection.directoryReaderReady');
   }
+  const triggerToggleLabel = locale === 'zh'
+    ? '新文件或变更自动启动工作'
+    : 'Automatically start work on new or updated files';
+  const triggerBadgeLabel = locale === 'zh' ? '自动触发工作' : 'Auto-trigger';
+
+  function editOperationFor(current: Source, action: Edit): string {
+    if (current.connector_type === 'directory') return 'change_work_directory';
+    if (current.connector_type === 'github') return 'change_github_source';
+    return action + '_http_source';
+  }
+
+  function editInputFor(current: Source, action: Edit): Json {
+    if (current.connector_type === 'directory' || current.connector_type === 'github') {
+      return action === 'modify'
+        ? { action, frequency, has_trigger_rule: editAutoTrigger }
+        : { action };
+    }
+    return action === 'modify'
+      ? { frequency, has_trigger_rule: editAutoTrigger }
+      : null;
+  }
+
   return <>
     {canPreview && <section className="card">
       <h2>{t('collection.add')}</h2>
@@ -248,8 +330,8 @@ function ScopedCollection() {
           <input type={type === 'directory' ? 'text' : 'url'} required maxLength={2048} value={target} disabled={loading}
             onChange={(event) => { setTarget(event.target.value); clearPreview(); }} />
         </label>}
-        <button className="primary" type="submit" disabled={loading || !target.trim()
-          || type === 'github' && (!github.repo.trim() || !github.branch.trim() || !github.path.trim() || !credentialRef)}>
+        <button className="primary" type="submit" disabled={loading || !effectiveTarget
+          || (type === 'github' && (!githubReady || !credentialRef))}>
           {t('collection.preview')}
         </button>
       </form>
@@ -258,32 +340,65 @@ function ScopedCollection() {
         <h3>{t('collection.preview')}</h3>
         <p><code>{preview.target}</code></p>
         <p>{t('settings.validationExpiry')}: {formatDate(locale, preview.expires_at)}</p>
-        {preview.type === 'directory' ? <p>{t('collection.directoryScope')}</p> : <>
-          <p>{t('collection.allowedScope')}</p>
-          <ul>{preview.allowed_urls.map((url) => <li key={url}><code>{url}</code></li>)}</ul>
-        </>}
+        {preview.type === 'directory' ? <p>{t('collection.directoryScope')}</p>
+          : preview.type === 'github' ? <p>{locale === 'zh'
+            ? '仅读取已批准仓库分支及路径范围内的对象；访问令牌不会写入数据库或回执。'
+            : 'Reads only objects inside the approved repository branch and path; the token is sealed outside SQLite.'}</p>
+          : <>
+            <p>{t('collection.allowedScope')}</p>
+            <ul>{preview.allowed_urls.map((url) => <li key={url}><code>{url}</code></li>)}</ul>
+          </>}
         <p>{t('collection.samples')}: {preview.samples.length}</p>
         {preview.samples.length > 0 && <ul>{preview.samples.map(({ locator, byteLength }) =>
           <li key={locator}><code>{locator}</code> · {byteLength} bytes</li>)}</ul>}
         {preview.duplicate_source_id
-          ? <p>{t('collection.duplicate')} <button type="button" onClick={() => { select(preview.duplicate_source_id!); edit(undefined); }}>
+          ? <p>{t('collection.duplicate')} <button type="button" onClick={() => selectSource(preview.duplicate_source_id!)}>
             {t('collection.showExisting')}
           </button></p>
           : owner && <>
             <label>{t('collection.frequency')}
               <Frequency value={frequency} onChange={chooseFrequency} />
             </label>
-            {preview.type === 'directory' ? <SettingsChangeWizard key={preview.preview_id}
+            <label>
+              <input type="checkbox" checked={autoTrigger} onChange={(event) => setAutoTrigger(event.target.checked)} />
+              {' '}{triggerToggleLabel}
+            </label>
+            {preview.type === 'directory' ? <SettingsChangeWizard key={[preview.preview_id, frequency, String(autoTrigger)].join(':')}
               operation="enable_work_directory"
-              targets={[{ target: preview.preview_id, label: preview.target, device: null, revision: 0 }]}
+              targets={[{
+                target: preview.preview_id,
+                label: preview.target,
+                device: null,
+                revision: 0,
+                input: { frequency, has_trigger_rule: autoTrigger },
+              }]}
               entryLabel="collection.enable" onChanged={() => { clearPreview(); page(undefined); refresh(); }} />
-              : type === 'github' && credentialRef ? <SettingsChangeWizard key={[preview.preview_id, credentialRef].join(':')}
-              operation="enable_github_source"
-              targets={[{ target: preview.target, label: preview.target, device: null, revision: 0,
-                input: { credential_ref: credentialRef, repo: github.repo, branch: github.branch, path: github.path } }]}
-              entryLabel="collection.enable" onChanged={() => { clearPreview(); page(undefined); refresh(); }} />
-              : <SettingsChangeWizard key={[preview.preview_id, frequency].join(':')} operation="enable_http_source"
-                targets={[{ target: preview.preview_id, label: preview.target, device: null, revision: 0, input: { frequency } }]}
+              : preview.type === 'github' && credentialRef ? <SettingsChangeWizard
+                key={[preview.preview_id, credentialRef, frequency, String(autoTrigger)].join(':')}
+                operation="enable_github_source"
+                targets={[{
+                  target: preview.target,
+                  label: preview.target,
+                  device: null,
+                  revision: 0,
+                  input: {
+                    credential_ref: credentialRef,
+                    repo: githubRepo,
+                    branch: githubBranch,
+                    path: githubPath,
+                    frequency,
+                    has_trigger_rule: autoTrigger,
+                  },
+                }]}
+                entryLabel="collection.enable" onChanged={() => { clearPreview(); page(undefined); refresh(); }} />
+              : <SettingsChangeWizard key={[preview.preview_id, frequency, String(autoTrigger)].join(':')} operation="enable_http_source"
+                targets={[{
+                  target: preview.preview_id,
+                  label: preview.target,
+                  device: null,
+                  revision: 0,
+                  input: { frequency, has_trigger_rule: autoTrigger },
+                }]}
                 entryLabel="collection.enable" onChanged={() => { clearPreview(); page(undefined); refresh(); }} />}
           </>}
       </section>}
@@ -296,9 +411,10 @@ function ScopedCollection() {
       {sources.data?.data.items.length === 0 && <p>{t('collection.empty')}</p>}
       {sources.data?.data.items.length ? <ul>{sources.data.data.items.map((row) =>
         <li key={row.source_id}>
-          <button type="button" onClick={() => { select(row.source_id); edit(undefined); }} aria-pressed={selectedId === row.source_id}>
+          <button type="button" onClick={() => selectSource(row.source_id)} aria-pressed={selectedId === row.source_id}>
             {row.normalized_target}
           </button>{' · '}{t(labels[row.connector_type] ?? 'status.unknown')}{' · '}{sourceLabel(row)}
+          {row.has_trigger_rule && <> · <span className="badge">{triggerBadgeLabel}</span></>}
           {row.connector_type === 'directory' && <> · <span role="status">{directoryReaderLabel()}</span></>}
         </li>)}</ul> : null}
       {!!cursor && <button type="button" onClick={() => page(undefined)}>{t('collection.firstPage')}</button>}
@@ -309,23 +425,51 @@ function ScopedCollection() {
     {source && <section className="card" aria-label={t('collection.details')}>
       <h2>{t('collection.details')}</h2>
       <p><code>{source.normalized_target}</code></p>
-      <p>{sourceLabel(source)} · {t('collection.frequency')}: {source.frequency}</p>
+      <p>
+        {sourceLabel(source)} · {t('collection.frequency')}: {source.frequency}
+        {' · '}
+        {source.has_trigger_rule
+          ? <span className="badge">{triggerBadgeLabel}</span>
+          : <span>{locale === 'zh' ? '仅采集（不自动触发工作）' : 'Collect only (auto-trigger off)'}</span>}
+      </p>
       {source.connector_type === 'directory' && <p role="status">{directoryReaderLabel()}
         {reader.fresh && reader.data?.data.directory.state === 'blocked' && <> {t('collection.directoryReaderNext')}</>}
       </p>}
-      {owner && ['rss', 'webpage', 'directory'].includes(source.connector_type) && source.status !== 'disconnected' &&
+      {owner && source.status === 'enabled' && <div>
+        <button type="button" className="secondary" disabled={collecting} onClick={() => { void collectNow(); }}>
+          {collecting
+            ? (locale === 'zh' ? '正在采集…' : 'Collecting…')
+            : (locale === 'zh' ? '立即采集' : 'Collect Now')}
+        </button>
+      </div>}
+      {collectNotice && <p role="status">{collectNotice}</p>}
+      {collectFailure && <LocalizedError code={collectFailure} />}
+      {owner && ['rss', 'webpage', 'directory', 'github'].includes(source.connector_type) && source.status !== 'disconnected' &&
         <div>{(['modify', source.status === 'enabled' ? 'pause' : 'resume', 'disconnect'] as const).map((action) =>
-          <button key={action} type="button" onClick={() => { chooseFrequency(source.frequency); edit(action); }}
+          <button key={action} type="button" onClick={() => {
+            chooseFrequency(source.frequency);
+            setEditAutoTrigger(Boolean(source.has_trigger_rule));
+            edit(action);
+          }}
             aria-pressed={operation === action}>{t(labels[action])}</button>)}</div>}
       {operation && source.status !== 'disconnected' && <>
-        {operation === 'modify' && <label>{t('collection.frequency')}<Frequency value={frequency} onChange={chooseFrequency} /></label>}
-        <SettingsChangeWizard key={[source.source_id, source.config_revision, operation, frequency].join(':')}
-          operation={source.connector_type === 'directory' ? 'change_work_directory' : operation + '_http_source'}
-          targets={[{ target: source.source_id,
-            device: null, label: source.normalized_target, revision: source.config_revision,
-            input: source.connector_type === 'directory'
-              ? operation === 'modify' ? { action: operation, frequency } : { action: operation }
-              : operation === 'modify' ? { frequency } : null }]} entryLabel={labels[operation]}
+        {operation === 'modify' && <>
+          <label>{t('collection.frequency')}<Frequency value={frequency} onChange={chooseFrequency} /></label>
+          <label>
+            <input type="checkbox" checked={editAutoTrigger} onChange={(event) => setEditAutoTrigger(event.target.checked)} />
+            {' '}{triggerToggleLabel}
+          </label>
+        </>}
+        <SettingsChangeWizard key={[source.source_id, source.config_revision, operation, frequency, String(editAutoTrigger)].join(':')}
+          operation={editOperationFor(source, operation)}
+          targets={[{
+            target: source.source_id,
+            device: null,
+            label: source.normalized_target,
+            revision: source.config_revision,
+            input: editInputFor(source, operation),
+          }]}
+          entryLabel={labels[operation]}
           onChanged={() => { edit(undefined); refresh(); }} />
       </>}
       {owner && source.connector_type === 'rss' && source.status === 'enabled' &&

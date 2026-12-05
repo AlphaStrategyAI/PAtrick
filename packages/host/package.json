@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/credentials.ts",
+    ".": "./src/index.ts",
+    "./connector-credentials": "./src/connector-credentials.ts",
     "./recovery": "./src/recovery/index.ts"
   }
 }

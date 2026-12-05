@@ -13,8 +13,23 @@ export class ClientError extends Error {
     readonly retryable = false,
     readonly correlationId?: string,
     readonly currentRevision?: number,
+    readonly reason?: string,
   ) { super(code); }
 }
+
+export function isRecentAuthError(error: ClientError): boolean {
+  return (error.status === 428 && error.code === 'RECENT_AUTHENTICATION_REQUIRED')
+    || (error.status === 403 && error.code === 'FORBIDDEN'
+      && (error.reason === 'recent_authentication' || error.reason === 'control_receipt'));
+}
+
+const NON_REVOKING_FORBIDDEN_REASONS = new Set([
+  'recent_authentication',
+  'control_receipt',
+  'challenge',
+  'local_confirm_unavailable',
+  'local_entry_unavailable',
+]);
 
 type QueryValues = Record<string, string | number | boolean | undefined>;
 type RequestOptions = { signal?: AbortSignal };
@@ -109,20 +124,52 @@ export class ApiClient {
     }
     init.signal?.throwIfAborted();
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
-        const error = new ClientError(response.status === 401 ? 'UNAUTHENTICATED' : 'FORBIDDEN', response.status);
+      const isSessionCheck = target === '/api/v1/session' && init.method === 'GET';
+      const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+      if (response.status === 401) {
+        const error = new ClientError('UNAUTHENTICATED', 401);
         // Response headers are sufficient. A slow or hostile error body cannot hold the scope open.
-        const isSessionCheck = target === '/api/v1/session' && init.method === 'GET';
         if (this.scope || (this.resetScope && isSessionCheck)) this.revoke({ kind: 'revoked', error });
         discardBody(response);
         throw error;
       }
+      if (response.status === 403) {
+        // Reads and non-JSON 403 responses still fence the scope immediately on headers.
+        if (isSessionCheck || init.method === 'GET' || mediaType !== 'application/json') {
+          const error = new ClientError('FORBIDDEN', 403);
+          if (this.scope || (this.resetScope && isSessionCheck)) this.revoke({ kind: 'revoked', error });
+          discardBody(response);
+          throw error;
+        }
+        const err = errorBodySchema.safeParse(await response.json().catch(() => undefined));
+        init.signal?.throwIfAborted();
+        const reason = err.success && typeof err.data.params.reason === 'string' ? err.data.params.reason : undefined;
+        const error = new ClientError(
+          err.success ? err.data.code : 'FORBIDDEN',
+          403,
+          err.success && err.data.retryable,
+          err.success ? err.data.correlation_id : undefined,
+          err.success ? err.data.current_revision : undefined,
+          reason,
+        );
+        // Do not kick the whole workbench session when a control write needs fresh owner confirmation.
+        if (!reason || !NON_REVOKING_FORBIDDEN_REASONS.has(reason)) {
+          if (this.scope) this.revoke({ kind: 'revoked', error });
+        }
+        throw error;
+      }
       const err = errorBodySchema.safeParse(await response.json().catch(() => undefined));
       init.signal?.throwIfAborted();
+      const reason = err.success && typeof err.data.params.reason === 'string' ? err.data.params.reason : undefined;
       const fallback = response.status === 404 ? 'NOT_FOUND' : 'UNAVAILABLE';
-      throw new ClientError(err.success ? err.data.code : fallback, response.status,
-        err.success && err.data.retryable, err.success ? err.data.correlation_id : undefined,
-        err.success ? err.data.current_revision : undefined);
+      throw new ClientError(
+        err.success ? err.data.code : fallback,
+        response.status,
+        err.success && err.data.retryable,
+        err.success ? err.data.correlation_id : undefined,
+        err.success ? err.data.current_revision : undefined,
+        reason,
+      );
     }
     return response;
   }
@@ -177,6 +224,12 @@ export class ApiClient {
     await this.call(route, path(route, {}), { signal: this.accessSignal(options) }, {});
   }
 
+  /** Explicitly re-confirms local loopback owner presence, refreshing sessions.authenticated_at. */
+  async confirmLocalSession(options?: RequestOptions): Promise<{ authenticated_at: string; expires_at: string }> {
+    const route = operation('confirmLocalSession', 'write');
+    return await this.call(route, path(route, {}), options, {}) as { authenticated_at: string; expires_at: string };
+  }
+
   async reauthenticateWithPasskey(callerId: string, options?: RequestOptions): Promise<void> {
     if (!this.scope) throw new ClientError('UNAUTHENTICATED', 401);
     const signal = this.accessSignal(options);
@@ -187,6 +240,33 @@ export class ApiClient {
       this.revoke({ kind: 'revoked', error });
       throw error;
     }
+  }
+
+  async readWorkDelivery(workId: string, generation: number, options?: RequestOptions): Promise<Snapshot<unknown>> {
+    const expected = this.scope;
+    if (!expected) throw new ClientError('UNAUTHENTICATED', 401);
+    if (!workId || workId === '.' || workId === '..' || !Number.isSafeInteger(generation) || generation < 0) {
+      throw new ClientError('INVALID_REQUEST');
+    }
+    const signal = this.accessSignal(options);
+    signal.throwIfAborted();
+    const query = new URLSearchParams({ domain: expected.data_domain, generation: String(generation) });
+    const response = await this.send(`/api/v1/work/${encodeURIComponent(workId)}/delivery?${query.toString()}`, {
+      method: 'GET',
+      signal,
+      headers: { accept: 'application/json' },
+    });
+    const payload = await response.json().catch(() => undefined);
+    signal.throwIfAborted();
+    const envelope = operation('getSession', 'read').response.safeParse(payload);
+    if (!envelope.success) throw new ClientError('INVALID_RESPONSE', response.status);
+    const parsed = envelope.data as Snapshot<unknown>;
+    if (!this.scope || !sameScope(expected, this.scope)) throw new ClientError('FORBIDDEN', 403);
+    if (!sameScope(expected, parsed.scope)) {
+      this.revoke();
+      throw new ClientError('FORBIDDEN', 403);
+    }
+    return parsed;
   }
 
   async read(name: string, parameters: QueryValues = {}, options?: RequestOptions): Promise<Snapshot<unknown>> {

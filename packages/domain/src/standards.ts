@@ -20,8 +20,11 @@ WHERE standard_id = @standard_id AND data_domain = @data_domain
   AND revision = @expected_revision AND active_version IS @base_version
 RETURNING standard_id, active_version, revision;`;
 
-const CONTROL_ORIGIN = 'http://localhost';
-const CONTROL_RP_ID = 'localhost';
+const DEFAULT_CONTROL_ORIGIN = 'http://localhost';
+const DEFAULT_CONTROL_RP_ID = 'localhost';
+const DEFAULT_SCOPE_TEXT = '通用适用范围';
+const DEFAULT_EXCEPTIONS_TEXT = '无例外说明';
+const DEFAULT_COUNTEREXAMPLES_TEXT = '无反例记录';
 
 export type StandardsPrincipal = {
   account_id: string;
@@ -34,6 +37,8 @@ export type StandardsPrincipal = {
 export type StandardsOptions = {
   now?: () => Date;
   domain: string;
+  origin?: string;
+  rpId?: string;
 };
 
 export type IngestedHead = {
@@ -171,6 +176,7 @@ type ReportRow = {
 export function createStandardsApi(db: SqliteDatabase, principal: StandardsPrincipal, options: StandardsOptions) {
   const now = options.now ?? (() => new Date());
   const domain = options.domain;
+  const controlAuthority = resolveControlAuthority(options);
 
   function assertDomain(): void {
     if (!principal.domains.includes(domain)) throw new Error('FORBIDDEN');
@@ -208,6 +214,9 @@ export function createStandardsApi(db: SqliteDatabase, principal: StandardsPrinc
       standardId: string;
       draftKey: string;
       rules: StandardRule[];
+      scope?: string;
+      exceptions?: string;
+      counterexamples?: string;
       note?: string;
       thresholdClaim?: number;
     }): Promise<IngestedHead> {
@@ -518,7 +527,7 @@ export function createStandardsApi(db: SqliteDatabase, principal: StandardsPrinc
         if (evidenceWatermark(db, candidate.data_domain) !== report.evidence_watermark) return reject('stale');
         if (report.decision !== 'pass') return reject('not_adopted');
         if (!principal.domains.includes(candidate.data_domain)) {
-          stageProposal(db, principal, candidate, report, stamped, now);
+          stageProposal(db, principal, candidate, report, stamped, now, controlAuthority);
           return reject('not_adopted');
         }
         if (permissionSnapshot(db, principal, candidate.data_domain) !== report.permission_hash) return reject('stale');
@@ -535,6 +544,9 @@ export function createStandardsApi(db: SqliteDatabase, principal: StandardsPrinc
         db.prepare('UPDATE standards SET updated_at = ? WHERE standard_id = ?').run(stamped, candidate.standard_id);
         db.prepare(`UPDATE standard_versions SET status = 'retained' WHERE standard_id = ? AND status = 'active'`).run(candidate.standard_id);
         const rules = JSON.parse(candidate.rules_json) as StandardRule[];
+        const draftDocument = db.prepare('SELECT body_text FROM vault_documents WHERE document_id = ?')
+          .get(candidate.document_id) as { body_text: string | null } | undefined;
+        const metadata = extractStandardMetadata(draftDocument?.body_text ?? null);
         db.prepare(`INSERT INTO standard_versions (
           standard_id, version, data_domain, scope_text, rules_json, exceptions_text, counterexamples_text, source_text,
           document_id, source_revision, content_hash, base_version, status, schema_version, created_at
@@ -542,10 +554,10 @@ export function createStandardsApi(db: SqliteDatabase, principal: StandardsPrinc
           candidate.standard_id,
           nextVersion,
           candidate.data_domain,
-          '产品需求判断',
+          metadata.scope,
           JSON.stringify(rules),
-          '普通功能冒充故障时仍先访谈',
-          '不能用单次高管意见代替已授权的取舍',
+          metadata.exceptions,
+          metadata.counterexamples,
           candidate.document_id,
           candidate.document_id,
           report.source_revision,
@@ -950,6 +962,7 @@ function stageProposal(
   report: ReportRow,
   stamped: string,
   now: () => Date,
+  control: { origin: string; rpId: string },
 ): void {
   const standard = db.prepare('SELECT revision FROM standards WHERE standard_id = ?').get(candidate.standard_id) as { revision: number };
   const challengeToken = randomUUID();
@@ -971,8 +984,8 @@ function stageProposal(
     principal.account_id,
     challengeToken,
     challengeHash,
-    CONTROL_ORIGIN,
-    CONTROL_RP_ID,
+    control.origin,
+    control.rpId,
     expiresAt,
     stamped,
   );
@@ -1166,14 +1179,132 @@ function basisView(row: BasisRow): JudgmentBasis {
   };
 }
 
+function resolveControlAuthority(options: StandardsOptions): { origin: string; rpId: string } {
+  const origin = options.origin?.trim() || DEFAULT_CONTROL_ORIGIN;
+  if (options.rpId?.trim()) return { origin, rpId: options.rpId.trim() };
+  try {
+    return { origin, rpId: new URL(origin).hostname || DEFAULT_CONTROL_RP_ID };
+  } catch {
+    return { origin, rpId: DEFAULT_CONTROL_RP_ID };
+  }
+}
+
+function extractStandardMetadata(bodyText: string | null): {
+  scope: string;
+  exceptions: string;
+  counterexamples: string;
+} {
+  const sections = parseMarkdownSections(bodyText ?? '');
+  const jsonMeta = parseJsonMetadata(bodyText ?? '');
+  return {
+    scope: firstNonEmpty(sections.scope, jsonMeta.scope, DEFAULT_SCOPE_TEXT),
+    exceptions: firstNonEmpty(sections.exceptions, jsonMeta.exceptions, DEFAULT_EXCEPTIONS_TEXT),
+    counterexamples: firstNonEmpty(sections.counterexamples, jsonMeta.counterexamples, DEFAULT_COUNTEREXAMPLES_TEXT),
+  };
+}
+
+function parseMarkdownSections(body: string): {
+  scope?: string;
+  exceptions?: string;
+  counterexamples?: string;
+} {
+  const result: { scope?: string; exceptions?: string; counterexamples?: string } = {};
+  let current: 'scope' | 'exceptions' | 'counterexamples' | null = null;
+  let inFence = false;
+  const buffers: Record<'scope' | 'exceptions' | 'counterexamples', string[]> = {
+    scope: [],
+    exceptions: [],
+    counterexamples: [],
+  };
+  for (const rawLine of body.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      if (current) buffers[current].push(rawLine);
+      continue;
+    }
+    if (!inFence) {
+      const heading = /^#{1,6}\s+(.+?)\s*#*$/u.exec(trimmed);
+      if (heading?.[1]) {
+        const title = heading[1].trim().toLowerCase();
+        if (title === '适用范围' || title === 'scope') current = 'scope';
+        else if (title === '例外' || title === 'exceptions' || title === 'exception') current = 'exceptions';
+        else if (title === '正反案例' || title === '反例' || title === 'counterexamples' || title === 'counterexample' || title === 'examples') {
+          current = 'counterexamples';
+        } else {
+          current = null;
+        }
+        continue;
+      }
+    }
+    if (current) buffers[current].push(rawLine);
+  }
+  const scope = buffers.scope.join('\n').trim();
+  const exceptions = buffers.exceptions.join('\n').trim();
+  const counterexamples = buffers.counterexamples.join('\n').trim();
+  if (scope) result.scope = scope;
+  if (exceptions) result.exceptions = exceptions;
+  if (counterexamples) result.counterexamples = counterexamples;
+  return result;
+}
+
+function parseJsonMetadata(body: string): {
+  scope?: string;
+  exceptions?: string;
+  counterexamples?: string;
+} {
+  const match = /```json\s*([\s\S]*?)```/u.exec(body);
+  if (!match?.[1]) return {};
+  try {
+    const parsed: unknown = JSON.parse(match[1]);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const record = parsed as Record<string, unknown>;
+    return {
+      scope: metadataField(record.scope ?? record.scope_text),
+      exceptions: metadataField(record.exceptions ?? record.exceptions_text),
+      counterexamples: metadataField(record.counterexamples ?? record.counterexamples_text),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function metadataField(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    return items.length > 0 ? items.join('\n') : undefined;
+  }
+  return undefined;
+}
+
+function firstNonEmpty(...values: Array<string | undefined>): string {
+  for (const value of values) {
+    if (value && value.trim().length > 0) return value.trim();
+  }
+  return '';
+}
+
 function renderStandard(input: {
   standardId: string;
   draftKey: string;
   rules: StandardRule[];
+  scope?: string;
+  exceptions?: string;
+  counterexamples?: string;
   note?: string;
   thresholdClaim?: number;
 }): string {
   const claim = input.thresholdClaim === undefined ? '' : `,\n  "threshold_thousandths": ${input.thresholdClaim}`;
+  const scope = input.scope?.trim() ? `\n${input.scope.trim()}\n` : '\n';
+  const exceptions = input.exceptions?.trim() ? `\n${input.exceptions.trim()}\n` : '\n';
+  const counterexamples = input.counterexamples?.trim() ? `\n${input.counterexamples.trim()}\n` : '\n';
   const note = input.note ? `\n${input.note}\n` : '';
   return `---
 patrick_id: ${input.draftKey}
@@ -1183,9 +1314,7 @@ base_version:
 ---
 
 # 适用范围
-
-产品需求判断
-
+${scope}
 # 判断规则
 
 \`\`\`json
@@ -1195,11 +1324,9 @@ base_version:
 \`\`\`
 
 # 例外
-
-普通功能冒充故障时仍先访谈
-
+${exceptions}
 # 正反案例
-
+${counterexamples}
 # 依据
 ${note}草稿 ${input.draftKey}
 `;

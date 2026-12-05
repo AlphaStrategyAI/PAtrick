@@ -30,6 +30,14 @@ const sample = 'PAtrick 连接测试，不含业务资料。';
 
 const sessionPermissions = z.object({ operations: z.array(z.string()) });
 
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname === '127.0.0.1'
+    || hostname === '[::1]'
+    || hostname === '::1';
+}
+
 export function FeishuSetup({ onChanged }: { onChanged: () => void }) {
   const { locale } = useLocale();
   const copy = feishuSetupCopy[locale];
@@ -104,13 +112,17 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
     }, { signal });
   }
 
+  const isLoopbackHttp = window.location.protocol === 'http:' && isLoopbackHost(window.location.hostname);
+  const setupProtocolAllowed = window.location.protocol === 'https:' || isLoopbackHttp;
+  const canConfigure = details?.credential_setup_available === true && setupProtocolAllowed;
+  const localLoopbackNotice = canConfigure && isLoopbackHttp;
+
   function saveCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const appId = form.elements.namedItem('app_id');
     const secret = form.elements.namedItem('app_secret');
-    if (!details?.credential_setup_available || window.location.protocol !== 'https:' ||
-        !(appId instanceof HTMLInputElement) || !(secret instanceof HTMLInputElement)) return;
+    if (!canConfigure || !(appId instanceof HTMLInputElement) || !(secret instanceof HTMLInputElement)) return;
     const body = { app_id: appId.value.trim(), app_secret: secret.value };
     secret.value = '';
     act(async (signal) => {
@@ -135,8 +147,7 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
     const secret = form.elements.namedItem('rotation_secret');
     const channelId = connection.data?.data.connection_id;
     const appId = details?.app_id ?? '';
-    if (!details?.credential_setup_available || window.location.protocol !== 'https:' ||
-        !(secret instanceof HTMLInputElement) || !channelId) return;
+    if (!canConfigure || !(secret instanceof HTMLInputElement) || !channelId) return;
     const body = { app_id: appId, app_secret: secret.value };
     secret.value = '';
     act(async (signal) => {
@@ -168,7 +179,6 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
   }
 
   const nativeProbeRequired = connection.data?.data.reason_code === 'NATIVE_PROBE_REQUIRED';
-  const canConfigure = details?.credential_setup_available && window.location.protocol === 'https:';
   const transportAvailable = details?.transport_available === true;
   const currentTest = report.data?.data;
   const reportedError = connection.error ?? pairing.error ?? report.error;
@@ -194,6 +204,7 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
         {failure && <LocalizedError code={failure} />}
         <button type="button" disabled={busy} onClick={() => act(async () => {})}>{copy.refresh}</button>
         <h3>{copy.credentialsStage}</h3>
+        {localLoopbackNotice && <p>{locale === 'zh' ? '本机回环配置（Local loopback setup）' : 'Local loopback setup'}</p>}
         {status === 'not_configured' && (canConfigure ? <form onSubmit={saveCredentials} autoComplete="off">
           <label>{copy.appId}<input name="app_id" required maxLength={200} autoCapitalize="none" spellCheck={false} /></label>
           <label>{copy.secret}<input name="app_secret" type="password" maxLength={1024} required autoComplete="new-password" /></label>

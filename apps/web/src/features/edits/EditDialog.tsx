@@ -1,6 +1,6 @@
 import type { Json } from '@patrick/contracts/envelope';
-import { editIntentRequestSchema, editReceiptSchema } from '@patrick/contracts/resources';
-import { useRef, useState } from 'react';
+import { editDraftSchema, editIntentRequestSchema, editReceiptSchema } from '@patrick/contracts/resources';
+import { useEffect, useRef, useState } from 'react';
 import { ClientError } from '../../api/client.js';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { Dialog, LocalizedError } from '../../components/shared.js';
@@ -32,23 +32,48 @@ export function parseEditTarget(value: unknown): EditTarget {
   return { vault_id: string(row.vault_id), document_id: string(row.document_id), observed_seq: integer(row.observed_seq), relative_path: path, obsidian_uri: uri };
 }
 
-export function EditDialog({ operation, payload, target, onClose }: {
-  operation: EditRequest['operation']; payload: EditRequest | null; target?: EditTarget; onClose: () => void;
+export function EditDialog({ operation, payload, target, onClose, onCandidateCreated }: {
+  operation: EditRequest['operation'];
+  payload: EditRequest | null;
+  target?: EditTarget;
+  onClose: () => void;
+  onCandidateCreated?: (standardId: string) => void;
 }) {
-  const { t } = useLocale();
-  const { api } = useService();
+  const { locale, t } = useLocale();
+  const { api, scope } = useService();
   const [editId, setEditId] = useState('');
   const [error, setError] = useState<ClientError>();
   const [busy, setBusy] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [draftContent, setDraftContent] = useState('');
+  const [draftHash, setDraftHash] = useState<string | null>(null);
+  const [draftDirty, setDraftDirty] = useState(false);
+  const [draftSavedNotice, setDraftSavedNotice] = useState(false);
+  const [candidateStandardId, setCandidateStandardId] = useState<string>();
   const locked = useRef(false);
   const request = useRef<{ id: string; payload: EditRequest } | null>(null);
   const receipt = useScopedSnapshot('getEdit', { id: editId }, editReceiptSchema.parse, { enabled: !!editId });
   const destination = useScopedSnapshot('getEditDestination', { id: editId }, parseEditTarget, { enabled: !!editId });
+  const draft = useScopedSnapshot('getEditDraft', { id: editId }, editDraftSchema.parse, { enabled: !!editId && editorOpen });
   const location = destination.data?.data ?? target;
   const read = receipt.data?.data;
   const retryRequest = useRef<{ id: string; revision: number; intentId: string; projectionRevision: number } | undefined>(undefined);
+  const candidateRequest = useRef<{ id: string; draftKey: string } | undefined>(undefined);
   const canRetry = read?.edit_id === editId && read?.business.state === 'adopted' && read.projection.state === 'failed' &&
     read.projection.intent_id !== null && read.projection.projection_revision !== null;
+  const canEditInBrowser = Boolean(editId && location && read && read.edit_id === editId &&
+    (read.file.state === 'awaiting_save' || read.file.state === 'invalid' || read.file.state === 'collected'));
+  const isStandardOperation = operation === 'create_standard' || operation === 'revise_standard';
+  const draftKey = payload && 'draft_key' in payload ? payload.draft_key : undefined;
+  const canOpenCandidate = Boolean(isStandardOperation && draftKey && read && read.edit_id === editId &&
+    read.file.state === 'collected' && read.business.state !== 'adopted' && !candidateStandardId);
+
+  useEffect(() => {
+    const loaded = draft.data?.data;
+    if (!loaded || draftDirty) return;
+    setDraftContent(loaded.content);
+    setDraftHash(loaded.content_hash ?? null);
+  }, [draft.data, draftDirty]);
 
   async function retry() {
     if (!canRetry || locked.current || !read || read.projection.intent_id === null || read.projection.projection_revision === null) return;
@@ -94,6 +119,60 @@ export function EditDialog({ operation, payload, target, onClose }: {
     finally { locked.current = false; setBusy(false); }
   }
 
+  async function saveDraft(andCheck: boolean) {
+    if (!editId || !read || read.edit_id !== editId || locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setError(undefined);
+    setDraftSavedNotice(false);
+    try {
+      const response = await api.write('saveEditDraft', { id: editId }, {
+        content: draftContent,
+        ...(draftHash ? { expected_content_hash: draftHash } : {}),
+        ...(scope ? { domain: scope.data_domain } : {}),
+      }) as { data: unknown };
+      const saved = editDraftSchema.parse(response.data);
+      setDraftHash(saved.content_hash ?? null);
+      setDraftDirty(false);
+      setDraftSavedNotice(true);
+      if (andCheck) {
+        const result = await api.command('checkEdit', { id: editId }, {
+          client_request_id: crypto.randomUUID(), expected_revision: read.receipt_revision, payload: {},
+        });
+        if (result.receipt_url !== `/api/v1/edits/${editId}`) throw new ClientError('INVALID_RESPONSE');
+        await receipt.refetch();
+      }
+    } catch (cause) { setError(asClientError(cause)); }
+    finally { locked.current = false; setBusy(false); }
+  }
+
+  async function openCandidate() {
+    if (!canOpenCandidate || !draftKey || locked.current) return;
+    if (!candidateRequest.current || candidateRequest.current.draftKey !== draftKey) {
+      candidateRequest.current = { id: crypto.randomUUID(), draftKey };
+    }
+    locked.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const standardId = operation === 'revise_standard' && payload && 'standard_id' in payload
+        ? payload.standard_id
+        : null;
+      const result = await api.command('createStandardCandidate', {}, {
+        client_request_id: candidateRequest.current.id,
+        expected_revision: null,
+        payload: { standard_id: standardId, draft_key: draftKey },
+      });
+      const match = /^\/api\/v1\/standards\/([^/]+)\/versions$/.exec(result.receipt_url);
+      if (!match?.[1]) throw new ClientError('INVALID_RESPONSE');
+      const createdStandardId = decodeURIComponent(match[1]);
+      setCandidateStandardId(createdStandardId);
+      candidateRequest.current = undefined;
+      onCandidateCreated?.(createdStandardId);
+    } catch (cause) { setError(asClientError(cause)); }
+    finally { locked.current = false; setBusy(false); }
+  }
+
   async function register() {
     if (!payload || editId || locked.current) return;
     locked.current = true;
@@ -125,6 +204,65 @@ export function EditDialog({ operation, payload, target, onClose }: {
         <EvaluationEvidence id={read.business.result_ref} candidate={read.business.candidate_id} />}
       {location?.obsidian_uri && !location.relative_path.includes('#') && read.file.state === 'awaiting_save' &&
         <a className="primary" href={location.obsidian_uri}>{t('edits.openObsidian')}</a>}
+      {canEditInBrowser && <div className="actions">
+        <button type="button" disabled={busy} data-testid="toggle-browser-draft-editor" onClick={() => {
+          setEditorOpen((open) => !open);
+          setDraftSavedNotice(false);
+        }}>
+          {editorOpen
+            ? (locale === 'zh' ? '收起浏览器草稿编辑' : 'Hide in-browser draft editor')
+            : (locale === 'zh' ? '浏览器内编辑草稿' : 'Edit draft in browser')}
+        </button>
+      </div>}
+      {editorOpen && canEditInBrowser && <section data-testid="in-browser-draft-editor">
+        <p className="muted">
+          {locale === 'zh'
+            ? '仅读写此编辑意图登记的 Markdown 文件，无需安装 Obsidian 即可直接编辑并核验收录。'
+            : 'Edits only the registered Markdown file for this edit intent, allowing authoring without Obsidian.'}
+        </p>
+        {draft.error && <LocalizedError code={asClientError(draft.error).code} onRetry={() => { void draft.refetch(); }} />}
+        {draft.isFetching && !draft.data && <p role="status">{t('status.loading')}</p>}
+        <label>
+          {locale === 'zh' ? 'Markdown 草稿正文' : 'Markdown draft content'}
+          <textarea
+            rows={14}
+            value={draftContent}
+            disabled={busy || (draft.isFetching && !draft.data)}
+            spellCheck={false}
+            data-testid="draft-editor-textarea"
+            style={{ width: '100%', fontFamily: 'monospace' }}
+            onChange={(event) => {
+              setDraftContent(event.target.value);
+              setDraftDirty(true);
+              setDraftSavedNotice(false);
+            }}
+          />
+        </label>
+        {draftSavedNotice && <p role="status">
+          {locale === 'zh' ? '草稿已写入 Vault 文件。' : 'Draft saved to Vault file.'}
+        </p>}
+        <div className="actions">
+          <button type="button" className="primary" disabled={busy} data-testid="save-and-check-draft"
+            onClick={() => { void saveDraft(true); }}>
+            {locale === 'zh' ? '保存草稿并检查收录' : 'Save draft & check'}
+          </button>
+          <button type="button" disabled={busy} data-testid="save-draft-only"
+            onClick={() => { void saveDraft(false); }}>
+            {locale === 'zh' ? '仅保存草稿' : 'Save draft'}
+          </button>
+        </div>
+      </section>}
+      {canOpenCandidate && <div className="actions">
+        <button type="button" className="primary" disabled={busy} data-testid="open-standard-candidate"
+          onClick={() => { void openCandidate(); }}>
+          {locale === 'zh' ? '生成标准候选' : 'Open Standard Candidate'}
+        </button>
+      </div>}
+      {candidateStandardId && <p role="status" data-testid="candidate-created-notice">
+        {locale === 'zh'
+          ? `已为标准 ${candidateStandardId} 生成候选版本，请在标准页选择数据集运行评测并采纳。`
+          : `Opened candidate for standard ${candidateStandardId}. Select a dataset on the Standards page to evaluate and adopt.`}
+      </p>}
       {canRetry
         ? <button type="button" disabled={busy} onClick={() => { void retry(); }}>{t('edits.retryProjection')}</button>
         : read.business.state === 'adopted' && read.projection.state === 'failed' && <p>{t('edits.retryUnavailable')}</p>}

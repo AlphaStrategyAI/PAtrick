@@ -14,6 +14,7 @@ type Service = {
   scope: Scope | null;
   callerId: string | null;
   scopeOperations: readonly string[];
+  localConfirmAvailable: boolean;
   accessGeneration: number;
   rejectedCursor?: string;
   verifying: boolean;
@@ -31,6 +32,7 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
   const [scope, setScope] = useState<Scope | null>(null);
   const [callerId, setCallerId] = useState<string | null>(null);
   const [scopeOperations, setScopeOperations] = useState<string[]>([]);
+  const [localConfirmAvailable, setLocalConfirmAvailable] = useState(false);
   const [accessError, setAccessError] = useState<ClientError | null>(null);
   const [verifying, setVerifying] = useState(!demo);
   const [attempt, setAttempt] = useState(0);
@@ -43,6 +45,7 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
     setScope(null);
     setCallerId(null);
     setScopeOperations([]);
+    setLocalConfirmAvailable(false);
     setAccessGeneration((prior) => prior + 1);
     if (cause.kind === 'reset') {
       // The cursor binds permissions beyond the public epoch. Block everything until session
@@ -87,6 +90,7 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
         setScope(null);
         setCallerId(null);
         setScopeOperations([]);
+        setLocalConfirmAvailable(false);
         throw new ClientError('INVALID_RESPONSE');
       }
       if (commandJournal.changedCaller(identity)) api.revoke();
@@ -94,8 +98,10 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
       commandJournal.verify(identity);
       setScope(session.scope);
       setCallerId(identity.caller_id);
-      const operations = (session.data as { scope_operations?: unknown }).scope_operations;
+      const data = session.data as { scope_operations?: unknown; local_confirm_available?: unknown };
+      const operations = data.scope_operations;
       setScopeOperations(Array.isArray(operations) ? operations.filter((operation): operation is string => typeof operation === 'string') : []);
+      setLocalConfirmAvailable(data.local_confirm_available === true);
       setAccessError(null);
     }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
@@ -120,7 +126,7 @@ export function ServiceProvider({ children, demo, onAccountExit }: {
   }
 
   return <ServiceContext.Provider value={{
-    api, scope, callerId, scopeOperations, commandJournal, accessGeneration, rejectedCursor, verifying, accessError, signOut,
+    api, scope, callerId, scopeOperations, localConfirmAvailable, commandJournal, accessGeneration, rejectedCursor, verifying, accessError, signOut,
     recheck: () => { setVerifying(true); setAttempt((previous) => previous + 1); },
   }}>{children}</ServiceContext.Provider>;
 }
@@ -149,7 +155,9 @@ export function useScopedSnapshot<T>(
     meta: options.projection ? t13ProjectionMeta : undefined,
     refetchInterval: options.refetchInterval,
     queryFn: async ({ signal }): Promise<Snapshot<T>> => {
-      const result = await api.read(operation, params, { signal });
+      const result = operation === 'getWorkDelivery'
+        ? await api.readWorkDelivery(String(params.id ?? ''), Number(params.generation ?? 0), { signal })
+        : await api.read(operation, params, { signal });
       return { ...result, data: parse(result.data) };
     },
     retry: false,

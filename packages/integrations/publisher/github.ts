@@ -16,6 +16,7 @@ class GitHubWriterDenied extends Error {}
 class GitHubSendNotClaimed extends Error {}
 
 export type BranchWriteAuthority = { repoId: string; rulesetId: number; appId: number };
+export type GitHubWritePolicy = 'ruleset' | 'pat-single-branch';
 
 type PullIdentity = {
   number: number; repoId: string; headRepoId: string; branch: string; headSha: string; baseRef: string; baseSha: string;
@@ -34,15 +35,32 @@ function validTreeMode(type: unknown, mode: unknown) {
     || (type === 'tree' && mode === '040000') || (type === 'commit' && mode === '160000');
 }
 
-export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, authorization, writeAuthorization, assertWriteAllowed, branchAuthority: configuredAuthority }: {
+function assertRepoSlug(owner: string, repo: string): void {
+  if (!/^[A-Za-z0-9-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) || repo === '.' || repo === '..') {
+    throw new Error('GITHUB_REPO_INVALID');
+  }
+}
+
+export function createGitHubClient({
+  fetch: fetchPort = globalThis.fetch,
+  authorization,
+  writeAuthorization,
+  assertWriteAllowed,
+  branchAuthority: configuredAuthority,
+  writePolicy = 'ruleset',
+}: {
   fetch?: typeof globalThis.fetch;
   authorization?: () => string | Promise<string>;
   writeAuthorization?: () => string | Promise<string>;
   assertWriteAllowed?: () => void;
   branchAuthority?: BranchWriteAuthority;
+  writePolicy?: GitHubWritePolicy;
 } = {}) {
+  if (writePolicy !== 'ruleset' && writePolicy !== 'pat-single-branch') {
+    throw new Error('GITHUB_WRITE_POLICY_INVALID');
+  }
   const authority = configuredAuthority ? { ...configuredAuthority } : null;
-  function repoPath(target: ApprovedPrTarget): string {
+  function repoPath(target: Pick<ApprovedPrTarget, 'owner' | 'repo'>): string {
     return `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}`;
   }
 
@@ -79,16 +97,37 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
 
   const readRequest = (path: string, allowMissing = false) => request(path, 'GET', undefined, allowMissing);
 
-  async function assertRepo(target: ApprovedPrTarget) {
-    const result = await request(repoPath(target));
+  async function assertRepo(target: ApprovedPrTarget, read = readRequest) {
+    const result = await read(repoPath(target));
     const repo = record(result?.json);
     if (repoId(repo) !== target.repoId || typeof repo.full_name !== 'string'
       || repo.full_name.toLowerCase() !== `${target.owner}/${target.repo}`.toLowerCase()) throw new GitHubConflict('repository_identity');
   }
 
+  async function resolveRepoId(owner: string, repo: string): Promise<string> {
+    assertRepoSlug(owner, repo);
+    const result = await readRequest(repoPath({ owner, repo }));
+    const data = record(result?.json);
+    const id = repoId(data);
+    if (typeof data.full_name !== 'string' || data.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase()) {
+      throw new GitHubConflict('repository_identity');
+    }
+    return id;
+  }
+
   async function assertWriter(intent: PrIntent, read = readRequest) {
     const { target, frozen } = intent;
-    if (!authority || authority.repoId !== target.repoId || !/^patrick\/[a-f0-9]{64}$/.test(frozen.branch)
+    if (!/^patrick\/[a-f0-9]{64}$/.test(frozen.branch)) {
+      throw new GitHubWriterDenied('single_writer_not_configured');
+    }
+    if (writePolicy === 'pat-single-branch') {
+      // Personal-desk opt-in policy: bypass only GitHub App + repository ruleset verification,
+      // while preserving repository identity, fixed patrick/<64-hex> branch naming, force: false,
+      // WorkScopeApproval control receipts, single-dispatch permits, and readback verification.
+      await assertRepo(target, read);
+      return;
+    }
+    if (!authority || authority.repoId !== target.repoId
       || !Number.isSafeInteger(authority.rulesetId) || authority.rulesetId < 1
       || !Number.isSafeInteger(authority.appId) || authority.appId < 1) throw new GitHubWriterDenied('single_writer_not_configured');
     const result = await read(`${repoPath(target)}/rulesets/${authority.rulesetId}`, true);
@@ -205,7 +244,7 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
   }
 
   return {
-    assertRepo, assertWriter, createTree, createCommit, readRef, readCommit, readCommitTree, readTree, readBlob, getPullRequest, listPullRequests,
+    assertRepo, resolveRepoId, assertWriter, createTree, createCommit, readRef, readCommit, readCommitTree, readTree, readBlob, getPullRequest, listPullRequests,
     async createRef(intent: PrIntent, claimSend: ClaimSend) {
       await request(`${repoPath(intent.target)}/git/refs`, 'POST',
         { ref: `refs/heads/${intent.frozen.branch}`, sha: intent.frozen.headSha }, false, claimSend);
@@ -249,6 +288,27 @@ export function createGitHubClient({ fetch: fetchPort = globalThis.fetch, author
 }
 
 export type GitHubClient = ReturnType<typeof createGitHubClient>;
+
+export type GitHubRepoResolver =
+  | Pick<GitHubClient, 'resolveRepoId'>
+  | {
+    fetch?: typeof globalThis.fetch;
+    authorization?: () => string | Promise<string>;
+    token?: string;
+  };
+
+/** Resolves GitHub's numeric repository ID from an owner/repo slug so local users only configure owner/repo + baseRef. */
+export async function resolveGithubRepoId(
+  api: GitHubRepoResolver,
+  owner: string,
+  repo: string,
+): Promise<string> {
+  if ('resolveRepoId' in api) return api.resolveRepoId(owner, repo);
+  const { token } = api;
+  const authorization = api.authorization ?? (token !== undefined ? () => token : undefined);
+  const client = createGitHubClient({ fetch: api.fetch, authorization });
+  return client.resolveRepoId(owner, repo);
+}
 
 // The service is the sole dispatcher. This keeps concurrent local calls from treating the live POST
 // window as a restart. Durable per-stage permits also prevent duplicate sends on reopening SQLite.
