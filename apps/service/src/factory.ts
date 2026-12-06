@@ -56,11 +56,47 @@ import { mountWorkProjectionRoutes } from './routes/work.js';
 import { mountProjectionEventRoutes } from './routes/events.js';
 import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './source-work.js';
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
+import { createLocalHttpSourcePolicy } from './settings/sources.js';
+import type { InspectionLiveCheck } from './settings/inspections.js';
+import type { FeishuLiveProbe } from './settings/builtin.js';
+import type { BlobStore } from '@patrick/storage';
+import type { ConsultationBackend } from '@patrick/executor/consultation';
 import type { VaultReconciliationScope } from '../../../packages/integrations/vault/reconciliation.js';
 import type { ExecutorReadinessProbe } from '@patrick/executor/readiness';
 import type { NativeWorkDispatch, NativeWorkRunner } from '../../../packages/executor/src/native-admission.js';
 
 export { createAuthenticatedConsultationMcp } from './consultation-mcp.js';
+
+/** Handles the local composition receives from the runtime before any worker starts. */
+export type LocalRuntimeResources = {
+  db: SqliteDatabase;
+  now: () => Date;
+  blobs: BlobStore;
+  answerHub: LocalHubPort;
+  registry: ReturnType<typeof createSourceRegistry>;
+  credentials: CredentialStore;
+  signal: AbortSignal;
+};
+
+export type LocalRuntimeWorker = {
+  start?: () => void;
+  stop(): void;
+  join(): Promise<void>;
+  readonly errors: readonly { code: string }[];
+  readonly active: number;
+};
+
+/** What the trusted local composition adds. Hardened composition never passes a localRuntime. */
+export type LocalRuntimeContribution = {
+  workers?: readonly LocalRuntimeWorker[];
+  settingsHandlers?: Readonly<Record<string, SettingsHandler>>;
+  workStopSupervisor?: WorkStopSupervisor;
+  consultationBackend?: ConsultationBackend;
+  liveChecks?: readonly InspectionLiveCheck[];
+  executorProbes?: ExecutorReadinessProbe;
+  feishuProbe?: FeishuLiveProbe;
+  feishuTestOutbound?: FeishuTestOutbound;
+};
 
 export type CreateAppOptions = {
   /** Installed-generation guard runs before opening either database. */
@@ -109,6 +145,9 @@ export type CreateAppOptions = {
   sourceCredentialStore?: CredentialStore;
   sourceWorkDispatch?: SourceWorkDispatchOptions;
   vaultReconciliation?: VaultReconciliationScope;
+  /** Trusted local composition: collection, orchestration, consultation, delivery, stop and checks. */
+  localRuntime?: (resources: LocalRuntimeResources) => LocalRuntimeContribution;
+  feishuProbe?: FeishuLiveProbe;
 };
 
 export type ServiceDrainResult = {
@@ -141,7 +180,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
   const browserAuthority = options.browserAuthority
     ? validateBrowserAuthority(options.browserAuthority, true, localControlTrust) : LOCAL_BROWSER_AUTHORITY;
   const lifetime = createTaskLifetime(options.signal);
-  const workers: WorkerLifetime[] = [];
+  const workers: Array<Pick<WorkerLifetime, 'stop' | 'join' | 'active'> & { readonly errors: readonly { code: string }[] }> = [];
   const starters: Array<() => void> = [];
   let manualConsultation: ReturnType<typeof createManualConsultationWorker> | undefined;
   let completion: Promise<void> | undefined;
@@ -288,6 +327,20 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
   function vaultBlobs() {
     return sharedVaultBlobs ??= createBlobStore(join(dirname(state.databasePath ?? options.databasePath ?? ''), 'blobs'));
   }
+  function sourceResources() {
+    const current = context();
+    state.sourceRegistry ??= createSourceRegistry(current.db, {
+      trackAsync: lifetime.track,
+      blobs: createBlobStore(join(dirname(state.databasePath ?? ''), 'blobs')),
+      now: () => current.now().toISOString(),
+      http: options.httpSources ?? (localControlTrust ? createLocalHttpSourcePolicy(current.db) : undefined),
+      githubApi: options.githubApi,
+      credentials: options.sourceCredentialStore
+        ? { resolve: (reference) => options.sourceCredentialStore!.resolve(reference) }
+        : undefined,
+    });
+    return { ...current, registry: state.sourceRegistry, sourceCredentials: options.sourceCredentialStore };
+  }
   function closeResources() {
     // All joined finalizers still had both handles available. Close the Hub first.
     try {
@@ -368,9 +421,18 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       if (!state.hubDatabase) throw new Error('HUB_DATABASE_MISSING');
       recoveryOperations = options.bindRecoveryOperations({ database: context().db, hub, hubDatabase: state.hubDatabase });
     }
+    let local: LocalRuntimeContribution | undefined;
+    if (options.localRuntime) {
+      const current = context();
+      local = options.localRuntime({
+        db: current.db, now, blobs: vaultBlobs(), answerHub: durableHub(),
+        registry: sourceResources().registry, credentials: current.credentials, signal: lifetime.signal,
+      });
+    }
     if (options.consultationWorker) {
       const { db, credentials } = context();
-      const config = options.consultationWorker;
+      const config = { ...options.consultationWorker,
+        backend: options.consultationWorker.backend ?? local?.consultationBackend };
       starters.push(() => {
         if (config.mode === 'manual') {
           manualConsultation = createManualConsultationWorker(db, now, config, credentials);
@@ -403,21 +465,6 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       });
     }
 
-    function sourceResources() {
-      const current = context();
-      state.sourceRegistry ??= createSourceRegistry(current.db, {
-        trackAsync: lifetime.track,
-        blobs: createBlobStore(join(dirname(state.databasePath ?? ''), 'blobs')),
-        now: () => current.now().toISOString(),
-        http: options.httpSources,
-        githubApi: options.githubApi,
-        credentials: options.sourceCredentialStore
-          ? { resolve: (reference) => options.sourceCredentialStore!.resolve(reference) }
-          : undefined,
-      });
-      return { ...current, registry: state.sourceRegistry, sourceCredentials: options.sourceCredentialStore };
-    }
-
     if (options.httpSourceWorker) {
       const { db, registry } = sourceResources();
       const worker = createHttpCollectionWorker(db, registry, now, options.httpSourceWorker);
@@ -444,6 +491,10 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       workers.push(worker);
       starters.push(worker.start);
     }
+    for (const worker of local?.workers ?? []) {
+      workers.push(worker);
+      if (worker.start) starters.push(() => worker.start!());
+    }
     if (options.vaultReconciliation) {
       const worker = createVaultReconciliationWorker(context().db, vaultBlobs(), options.vaultReconciliation, now, lifetime.signal);
       workers.push(worker);
@@ -462,15 +513,16 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountSettingsRoutes(app, () => {
       const current = context();
       state.settings ??= createSettingsChanges({ ...current,
-        handlers: { ...builtinSettingsHandlers({ ...current, hub: durableHub, feishuCredentials: options.feishuCredentials }),
+        handlers: { ...builtinSettingsHandlers({ ...current, hub: durableHub, feishuCredentials: options.feishuCredentials,
+          feishuProbe: options.feishuProbe ?? local?.feishuProbe }),
           ...networkSettingsHandlers({ ...current, networkRepair }),
           ...recoverySettingsHandlers({ ...current, recoveryOperations }),
-          ...sourceSettingsHandlers(sourceResources()), ...options.settingsHandlers },
+          ...sourceSettingsHandlers(sourceResources()), ...local?.settingsHandlers, ...options.settingsHandlers },
       });
       return { ...current, engine: state.settings,
         recoveryTargets: (principal, domain, operation) => registeredRecoveryTargets(recoveryOperations, principal, domain, operation),
         networkTargets: (principal, domain) => registeredNetworkTargets(current.db, networkRepair, principal, domain),
-        executorProbes: options.executorProbes };
+        executorProbes: options.executorProbes ?? local?.executorProbes, liveChecks: local?.liveChecks };
     });
     mountSourceRoutes(app, sourceResources);
     mountDiagnosticsRoutes(app, context);
@@ -488,7 +540,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountFeishuRoutes(app, () => {
       const current = context();
       return { db: current.db, now, hub: durableHub(), feishuCredentials: options.feishuCredentials,
-        feishuTestOutbound: options.feishuTestOutbound, feishuOutboundLifetime: lifetime };
+        feishuTestOutbound: options.feishuTestOutbound ?? local?.feishuTestOutbound, feishuOutboundLifetime: lifetime };
     });
     const resources = () => ({ db: context().db, api: vaultApi(), now });
     mountVaultRoutes(app, resources);
@@ -497,12 +549,13 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountStandardRoutes(app, resources);
     mountDelegationRoutes(app, resources);
     mountWorkScopeApprovalRoutes(app, (accountId, domain) => prDelivery?.scopeRepository(accountId, domain) ?? null);
-    if (options.workStopSupervisor) {
+    const stopSupervisor = options.workStopSupervisor ?? (local?.workStopSupervisor
+      && { ...local.workStopSupervisor, signal: combined(local.workStopSupervisor.signal) });
+    if (stopSupervisor) {
       const db = context().db;
-      const config = options.workStopSupervisor;
-      starters.unshift(() => { workers.push(startWorkStopObserver(db, config, now)); });
+      starters.unshift(() => { workers.push(startWorkStopObserver(db, stopSupervisor, now)); });
     }
-    mountWorkControlRoutes(app, resources, () => !!options.workStopSupervisor && !options.workStopSupervisor.signal?.aborted);
+    mountWorkControlRoutes(app, resources, () => !!stopSupervisor && !stopSupervisor.signal?.aborted);
     mountConversationRoutes(app, () => ({ db: context().db, now }));
     mountConsultationRoutes(app, () => ({ db: context().db, now }));
     const viewResources = () => {

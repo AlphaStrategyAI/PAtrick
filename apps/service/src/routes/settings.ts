@@ -9,7 +9,7 @@ import type { SqliteDatabase } from '@patrick/storage';
 import { assertPayloadHash, assertWriteOrigin, handle, readJson, routeId } from './http.js';
 import { oneValue } from './work.js';
 import type { createSettingsChanges } from '../settings/changes.js';
-import { runSettingsInspections } from '../settings/inspections.js';
+import { runSettingsInspections, type InspectionLiveCheck } from '../settings/inspections.js';
 import type { ExecutorReadinessProbe } from '@patrick/executor/readiness';
 
 /** Operations that only report what the service observed; they never change a setting. */
@@ -31,7 +31,8 @@ const controlRequest = commandEnvelope(settingsControlPayload);
 type Ready = () => { db: SqliteDatabase; now: () => Date; engine: ReturnType<typeof createSettingsChanges>;
   recoveryTargets?: (principal: Principal, domain: string, operation: string) => readonly unknown[];
   networkTargets?: (principal: Principal, domain: string) => readonly unknown[];
-  executorProbes?: ExecutorReadinessProbe };
+  executorProbes?: ExecutorReadinessProbe;
+  liveChecks?: readonly InspectionLiveCheck[] };
 
 export function mountSettingsRoutes(app: Hono, ready: Ready): void {
   app.get('/api/v1/settings', (c) => handle(c, async () => {
@@ -54,9 +55,9 @@ export function mountSettingsRoutes(app: Hono, ready: Ready): void {
     const { payload, payload_hash } = parsed.data;
     assertPayloadHash(payload, payload_hash);
     const principal = await requireSession(c.req.raw);
-    const { db, now, networkTargets, recoveryTargets, executorProbes } = ready();
+    const { db, now, networkTargets, recoveryTargets, executorProbes, liveChecks } = ready();
     const domain = getDomain(db, principal, 'settings.inspect', oneValue(new URL(c.req.url).searchParams, 'domain'));
-    const result = await runSettingsInspections({ db, principal, domain, networkTargets, recoveryTargets, executorProbes });
+    const result = await runSettingsInspections({ db, principal, domain, networkTargets, recoveryTargets, executorProbes, liveChecks });
     return c.json(snapshot({ ...principal, domains: [domain] }, result, now(), db));
   }));
 

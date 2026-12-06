@@ -272,6 +272,7 @@ describe('Live local consultation backend and multi-turn conversation responder'
     }, fx.credentials);
 
     // Run worker tick asynchronously so we can observe partial_text mid-stream!
+    fx.advance();
     const tickPromise = worker.tick();
     await sawFirstChunk;
 

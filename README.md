@@ -119,6 +119,19 @@ Work within a valid grant and verified capability proceeds automatically. If a s
 
 Signed `arm64` and `x64` candidates have passed signature verification. The records also cover partial system-domain installation and startup, and an upgrade preflight on a registered Mac. The source candidate remains `installable: false`. Full host acceptance is pending. The first live check starts on a clean Mac and reaches the workbench with zero CLIs, authorizes only Codex and one sample to draft a proposal, denies an out-of-scope action, and resumes after reboot. [Release evidence](docs/operations/release-report.md) · [First live acceptance](docs/operations/维护手册.md#首项真实验收)
 
+### Run locally
+
+The local profile runs the service, the pinned Autoloop Hub and the built workbench on one machine, bound to loopback with the owner trusted. It needs no Alpaca account and no Passkey ceremony. The hardened profile is unchanged. Run these commands at the repository root.
+
+```text
+npm ci
+npm run build -w @patrick/web
+npm run doctor
+npm start
+```
+
+Open `http://127.0.0.1:7777`. `npm run doctor` is a read-only preflight that checks Node, the native SQLite module, the web build, the data directory, the pinned Hub and the `codex`, `grok` and `dsh` CLIs; it never prints secrets. For the AI backend set `PATRICK_MODEL_BASE_URL`, `PATRICK_MODEL_ID` and `PATRICK_MODEL_TOKEN` for a direct HTTP model, or leave them unset to use a logged-in `codex`, `grok` or `dsh` CLI (`PATRICK_BACKEND` picks one). Deliver pull requests with a GitHub personal access token entered in Settings (`GITHUB_TOKEN` is the fallback). Feishu is optional via `FEISHU_APP_ID` and `FEISHU_APP_SECRET`. `npm run backup:local` snapshots the local databases and `npm run install:launchagent` prints a user-level macOS LaunchAgent. See the [local quick start](docs/operations/local-quickstart.md) for every variable.
+
 ### Run the source demo
 
 The development demo uses sample data and requires Node.js 26.13.0 and npm 11 or later. Run these commands at the root of a local checkout.

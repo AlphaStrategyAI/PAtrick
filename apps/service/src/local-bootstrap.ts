@@ -3,7 +3,15 @@ import { canonicalPayload } from '@patrick/contracts';
 import { createRecoveryRuntimeGate, recoveryWriteAllowed, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
 import { createDelegationApi } from '../../../packages/domain/src/delegation.js';
 import { createStandardsApi } from '../../../packages/domain/src/standards.js';
+import { GITHUB_ENV_CREDENTIAL_REF } from '@patrick/host';
+import { resolveGithubRepoId } from '../../../packages/integrations/publisher/github.js';
 import type { RecoveryRuntimeConfiguration } from './recovery-runtime.js';
+import {
+  parseGithubRepoSlug,
+  readDeliveryTarget,
+  saveDeliveryTarget,
+  syncDefaultMandateTypeDeliveryResource,
+} from './settings/delivery.js';
 
 export const DEFAULT_LOCAL_ACCOUNT = 'owner';
 export const DEFAULT_LOCAL_DOMAIN = 'personal';
@@ -345,4 +353,59 @@ export function syncLocalStatsCoverage(db: SqliteDatabase, options: LocalStatsCo
     }
   });
   return true;
+}
+
+export type EnvDeliveryTargetOptions = {
+  accountId: string;
+  domain: string;
+  env: NodeJS.ProcessEnv;
+  now?: () => Date;
+  fetch?: typeof fetch;
+};
+
+export type EnvDeliveryTargetResult =
+  | { status: 'not_configured' | 'exists' }
+  | { status: 'created'; owner: string; repo: string; repoId: string }
+  | { status: 'failed'; reason: string };
+
+/** Seeds the single GitHub delivery repository from PATRICK_GITHUB_DELIVERY_REPO (owner/repo) and
+ * PATRICK_GITHUB_DELIVERY_BASE (default main) when the Settings database has none yet.
+ *
+ * The token stays in `GITHUB_TOKEN`; only the opaque `env:GITHUB_TOKEN` reference is stored. The
+ * personal-desk `pat-single-branch` policy is used because a PAT cannot satisfy a GitHub App ruleset.
+ * A repository the owner already configured in Settings is never overwritten. */
+export async function ensureEnvDeliveryTarget(
+  db: SqliteDatabase,
+  options: EnvDeliveryTargetOptions,
+): Promise<EnvDeliveryTargetResult> {
+  const slug = options.env.PATRICK_GITHUB_DELIVERY_REPO?.trim();
+  if (!slug) return { status: 'not_configured' };
+  const existing = readDeliveryTarget(db, options.accountId, options.domain, 'github');
+  if (existing) {
+    if (existing.status === 'enabled') {
+      syncDefaultMandateTypeDeliveryResource(db, options.accountId, options.domain, existing.repo_id);
+    }
+    return { status: 'exists' };
+  }
+  const token = options.env.GITHUB_TOKEN?.trim();
+  if (!token) return { status: 'failed', reason: 'GITHUB_TOKEN_REQUIRED' };
+  try {
+    const { owner, repo } = parseGithubRepoSlug(slug);
+    const repoId = await resolveGithubRepoId({ fetch: options.fetch, token }, owner, repo);
+    saveDeliveryTarget(db, {
+      accountId: options.accountId,
+      domain: options.domain,
+      owner,
+      repo,
+      repoId,
+      baseRef: options.env.PATRICK_GITHUB_DELIVERY_BASE?.trim() || 'main',
+      writePolicy: 'pat-single-branch',
+      credentialRef: GITHUB_ENV_CREDENTIAL_REF,
+      status: 'enabled',
+      now: options.now,
+    });
+    return { status: 'created', owner, repo, repoId };
+  } catch (error) {
+    return { status: 'failed', reason: error instanceof Error ? error.message : 'DELIVERY_TARGET_FAILED' };
+  }
 }

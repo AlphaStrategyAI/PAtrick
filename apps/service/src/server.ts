@@ -6,11 +6,15 @@ import { extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createCredentialStore } from '@patrick/host';
+import { hostname } from 'node:os';
+import { createConnectorCredentialStore, createCredentialStore, type ConnectorCredentialStore } from '@patrick/host';
+import { createGithubApi } from '@patrick/integrations/sources/github';
 import { openDatabase } from '@patrick/storage';
 import { validateBrowserAuthority, type BrowserAuthority } from './auth.js';
 import { createServiceRuntime, type CreateAppOptions } from './factory.js';
-import { DEFAULT_LOCAL_ACCOUNT, DEFAULT_LOCAL_DOMAIN, ensureLocalBootstrap } from './local-bootstrap.js';
+import { DEFAULT_LOCAL_ACCOUNT, DEFAULT_LOCAL_DOMAIN, ensureEnvDeliveryTarget, ensureLocalBootstrap } from './local-bootstrap.js';
+import { createLocalRuntime } from './local-runtime.js';
+import type { LocalWorkBackendConfig } from './work-orchestrator.js';
 import { startLocalHub, type LocalHubHandle, type LocalHubLauncherOptions } from './local-hub-launcher.js';
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -39,7 +43,9 @@ export type LocalServerContext = {
   localAnswersPath: string;
   credentialDirectory: string;
   sourceCredentialDirectory: string;
+  feishuCredentialDirectory: string;
   artifactsRoot: string;
+  receiptsRoot: string;
   nativeLedgerRoot: string;
   hub: LocalHubHandle | null;
   browserAuthority: BrowserAuthority;
@@ -66,6 +72,15 @@ export type LocalServerOptions = {
   manageSignals?: boolean;
   now?: () => Date;
   env?: NodeJS.ProcessEnv;
+  /** AI backend for work, consultations and replies. Defaults to environment detection (PATRICK_BACKEND, PATRICK_MODEL_*). */
+  backend?: LocalWorkBackendConfig;
+  /** Transport for GitHub delivery and live GitHub sources (defaults to the global fetch). */
+  githubFetch?: typeof fetch;
+  /** Set false (or PATRICK_FEISHU=off) to leave the optional Feishu channel unwired. */
+  feishu?: boolean;
+  /** Cadence overrides for the local workers; the defaults suit day-to-day use. */
+  pollMs?: Partial<{ sources: number; work: number; responder: number; consultation: number; dispatch: number; delivery: number }>;
+  onError?: (error: unknown) => void;
 };
 
 export type LocalServerHandle = {
@@ -221,6 +236,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const accountId = options.localOwnerAccountId ?? DEFAULT_LOCAL_ACCOUNT;
   const domain = options.domain ?? DEFAULT_LOCAL_DOMAIN;
   const now = options.now ?? (() => new Date());
+  const feishuEnabled = localControlTrust && (options.feishu ?? !['off', '0', 'false'].includes((env.PATRICK_FEISHU ?? '').trim().toLowerCase()));
 
   // Security guardrail: localControlTrust is strictly loopback-only and must refuse remote binds.
   if (localControlTrust && !isLoopbackBindHost(host)) {
@@ -232,10 +248,12 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const localAnswersPath = join(dataDir, 'answers.sqlite');
   const credentialDirectory = join(dataDir, 'credentials');
   const sourceCredentialDirectory = join(credentialDirectory, 'sources');
+  const feishuCredentialDirectory = join(credentialDirectory, 'feishu');
   const artifactsRoot = join(dataDir, 'artifacts');
+  const receiptsRoot = join(dataDir, 'receipts');
   const nativeLedgerRoot = join(dataDir, 'ledger');
 
-  for (const dir of [dataDir, credentialDirectory, sourceCredentialDirectory, artifactsRoot, nativeLedgerRoot]) {
+  for (const dir of [dataDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
@@ -338,6 +356,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
       hub = await startLocalHub({
         dataDir,
         env,
+        notifications: feishuEnabled,
         ...(options.hub ?? {}),
       });
       ownsHub = true;
@@ -347,6 +366,12 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
       const bootstrapDb = openDatabase(databasePath);
       try {
         await ensureLocalBootstrap(bootstrapDb, { accountId, domain, now });
+        if (localControlTrust) {
+          const seeded = await ensureEnvDeliveryTarget(bootstrapDb, { accountId, domain, env, now, fetch: options.githubFetch });
+          if (seeded.status === 'failed') {
+            process.stderr.write(`PAtrick: GitHub delivery repository was not configured (${seeded.reason}).\n`);
+          }
+        }
       } finally {
         bootstrapDb.close();
       }
@@ -358,7 +383,9 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
       localAnswersPath,
       credentialDirectory,
       sourceCredentialDirectory,
+      feishuCredentialDirectory,
       artifactsRoot,
+      receiptsRoot,
       nativeLedgerRoot,
       hub,
       browserAuthority,
@@ -370,6 +397,62 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
       ? await options.appOptions(serverContext)
       : (options.appOptions ?? {});
 
+    const pollMs = options.pollMs ?? {};
+    const onError = options.onError ?? ((error: unknown) => {
+      process.stderr.write(`PAtrick worker error: ${error instanceof Error ? error.message : String(error)}\n`);
+    });
+    const connectorCredentials: ConnectorCredentialStore | undefined = localControlTrust
+      ? createConnectorCredentialStore(sourceCredentialDirectory, { now, env })
+      : undefined;
+    const feishuCredentials = feishuEnabled ? createCredentialStore(feishuCredentialDirectory, now) : undefined;
+    const localOptions: Partial<CreateAppOptions> = localControlTrust && connectorCredentials ? {
+      githubApi: createGithubApi({ fetchImpl: options.githubFetch }),
+      feishuCredentials,
+      vaultReconciliation: { accountId, domains: [domain], captureHost: hostname() },
+      prDeliveryWorker: {
+        accountId,
+        callerId: 'patrick-native-work',
+        domain,
+        artifactsRoot,
+        receiptsRoot,
+        nativeLedgerRoot,
+        // The Settings row decides the repository, write policy and credential reference.
+        resolveCredential: (reference) => {
+          const secret = connectorCredentials.resolveWithFallback(reference, 'GITHUB_TOKEN');
+          if (!secret) throw new Error('DELIVERY_CREDENTIAL_UNAVAILABLE');
+          return Buffer.from(secret).toString('utf8').trim();
+        },
+        liveWrites: true,
+        ...(options.githubFetch ? { fetch: options.githubFetch } : {}),
+        pollMs: pollMs.delivery ?? 2_000,
+        reportError: onError,
+      },
+      ...(hub ? {
+        consultationWorker: {
+          hub: hub.consultationClient,
+          mode: 'periodic' as const,
+          ...(pollMs.consultation ? { intervalMs: pollMs.consultation } : {}),
+          onError,
+        },
+      } : {}),
+      localRuntime: createLocalRuntime({
+        accountId,
+        domain,
+        hub,
+        env,
+        artifactsRoot,
+        nativeLedgerRoot,
+        connectorCredentials,
+        backend: options.backend,
+        githubFetch: options.githubFetch,
+        feishu: feishuCredentials ? { credentials: feishuCredentials, workbenchBaseUrl: origin } : null,
+        sourcePollMs: pollMs.sources,
+        workPollMs: pollMs.work,
+        responderPollMs: pollMs.responder,
+        onError,
+      }),
+    } : {};
+
     const baseAppOptions: CreateAppOptions = {
       databasePath,
       localAnswersPath,
@@ -378,12 +461,15 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
       localOwnerAccountId: accountId,
       localControlTrust,
       now,
-      sourceCredentialStore: createCredentialStore(sourceCredentialDirectory, now),
+      sourceCredentialStore: connectorCredentials ?? createCredentialStore(sourceCredentialDirectory, now),
+      ...localOptions,
       ...(hub ? {
         productViewHub: { hub: hub.client },
         sourceWorkDispatch: {
           hub: hub.client,
           continuationScope: { accountId, domains: [domain] },
+          ...(pollMs.dispatch ? { intervalMs: pollMs.dispatch } : {}),
+          onError,
         },
       } : {}),
     };

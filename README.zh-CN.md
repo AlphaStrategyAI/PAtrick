@@ -119,6 +119,19 @@ PAtrick 旨在围绕手头的工作展开研究，只在确实需要你权衡时
 
 `arm64` 和 `x64` 签名候选均已通过验签，已有部分系统域安装和启动读回，以及登记 Mac 的升级预检。源码候选仍为 `installable: false`。完整宿主验收仍待完成。首项真实验收从干净 Mac 零 CLI 打开工作台，仅授权 Codex 和一份样例资料产出方案，拒绝一次越界动作，并在重启后续用。[发布证据](docs/operations/release-report.md) · [首项真实验收](docs/operations/维护手册.md#首项真实验收)
 
+### 本机运行
+
+本机模式在同一台机器上运行服务、固定版本的 Autoloop Hub 和已构建的工作台，仅监听回环地址并信任本机所有者，无需 Alpaca 账户，也无需 Passkey。加固模式不受影响。在仓库根目录运行以下命令。
+
+```text
+npm ci
+npm run build -w @patrick/web
+npm run doctor
+npm start
+```
+
+打开 `http://127.0.0.1:7777`。`npm run doctor` 是只读预检，会检查 Node、原生 SQLite 模块、前端构建、数据目录、固定版本的 Hub 以及 `codex`、`grok`、`dsh` 命令行，且不会打印密钥。AI 后端可设置 `PATRICK_MODEL_BASE_URL`、`PATRICK_MODEL_ID` 和 `PATRICK_MODEL_TOKEN` 直连 HTTP 模型，也可不设置而使用已登录的 `codex`、`grok` 或 `dsh`（用 `PATRICK_BACKEND` 指定）。在设置中填入 GitHub 个人访问令牌即可交付拉取请求（`GITHUB_TOKEN` 为后备）。飞书可选，使用 `FEISHU_APP_ID` 与 `FEISHU_APP_SECRET`。`npm run backup:local` 备份本机数据库，`npm run install:launchagent` 生成用户级 macOS LaunchAgent。完整变量见[本机快速开始](docs/operations/local-quickstart.md)。
+
 ### 运行源码演示
 
 开发演示使用示例数据，需 Node.js 26.13.0 和 npm 11 或更新版本。在本地检出的仓库根目录运行以下命令。

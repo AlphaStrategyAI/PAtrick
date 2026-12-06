@@ -179,6 +179,27 @@ export function toBranchWriteAuthority(
   };
 }
 
+/** Ensures the starter `default-work` mandate type includes `github:<repoId>` so L1 owner
+ * approvals (`WorkScopeApproval`) and PR builds can resolve the configured GitHub target. */
+export function syncDefaultMandateTypeDeliveryResource(
+  db: SqliteDatabase,
+  accountId: string,
+  domain: string,
+  repoId: string,
+): void {
+  const row = db.prepare(`SELECT resources_json FROM mandate_types
+    WHERE type_id = 'default-work' AND account_id = ? AND data_domain = ?`)
+    .get(accountId, domain) as { resources_json: string } | undefined;
+  if (!row) return;
+  const resource = `github:${repoId}`;
+  const current = JSON.parse(row.resources_json) as unknown;
+  if (!Array.isArray(current) || current.includes(resource)) return;
+  const next = [...current.filter((item): item is string => typeof item === 'string'), resource];
+  db.prepare(`UPDATE mandate_types SET resources_json = ?
+    WHERE type_id = 'default-work' AND account_id = ? AND data_domain = ?`)
+    .run(JSON.stringify(next), accountId, domain);
+}
+
 export function saveDeliveryTarget(db: SqliteDatabase, input: SaveDeliveryTargetInput): DeliveryTargetRecord {
   const owner = input.owner.trim();
   const repo = input.repo.trim();
@@ -241,6 +262,9 @@ export function saveDeliveryTarget(db: SqliteDatabase, input: SaveDeliveryTarget
         stamp,
         stamp,
       );
+      if (status === 'enabled') {
+        syncDefaultMandateTypeDeliveryResource(db, input.accountId, input.domain, repoId);
+      }
       return readDeliveryTarget(db, input.accountId, input.domain, 'github')!;
     }
     const nextRevision = existing.config_revision + 1;
@@ -264,6 +288,9 @@ export function saveDeliveryTarget(db: SqliteDatabase, input: SaveDeliveryTarget
       existing.config_revision,
     );
     if (updated.changes !== 1) throw new Error('DELIVERY_TARGET_REVISION_CONFLICT');
+    if (status === 'enabled') {
+      syncDefaultMandateTypeDeliveryResource(db, input.accountId, input.domain, repoId);
+    }
     return readDeliveryTarget(db, input.accountId, input.domain, 'github')!;
   });
 }

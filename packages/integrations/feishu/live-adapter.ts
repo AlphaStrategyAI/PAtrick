@@ -318,23 +318,9 @@ export function createLoopbackFeishuTransport(baseUrl: string): FeishuProviderTr
     const requestFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
     return await new Promise<FeishuWireReply>((resolve, reject) => {
       let settled = false;
-      let req: ClientRequest | undefined;
       let res: IncomingMessage | undefined;
       const chunks: Buffer[] = [];
       let bytes = 0;
-      const finishError = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        res?.destroy();
-        req?.destroy();
-        for (const chunk of chunks) chunk.fill(0);
-        reject(transportFailure());
-      };
-      const onAbort = () => finishError();
-      signal.addEventListener('abort', onAbort, { once: true });
-      const timer = setTimeout(finishError, REQUEST_TIMEOUT_MS);
       const headers: Record<string, string | number> = {
         ...wire.headers,
         connection: 'close',
@@ -342,12 +328,25 @@ export function createLoopbackFeishuTransport(baseUrl: string): FeishuProviderTr
       if (wire.method === 'POST' || wire.body.byteLength > 0) {
         headers['content-length'] = wire.body.byteLength;
       }
-      req = requestFn(target, {
+      const req: ClientRequest = requestFn(target, {
         method: wire.method,
         headers,
         maxHeaderSize: HEADER_LIMIT,
         insecureHTTPParser: false,
       });
+      const finishError = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        res?.destroy();
+        req.destroy();
+        for (const chunk of chunks) chunk.fill(0);
+        reject(transportFailure());
+      };
+      const onAbort = () => finishError();
+      signal.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(finishError, REQUEST_TIMEOUT_MS);
       req.on('error', finishError);
       req.once('upgrade', (incoming) => {
         res = incoming;
@@ -844,9 +843,8 @@ export function createLiveFeishuNotificationPort(options: LiveFeishuNotification
     if (!MESSAGE_ID_PATTERN.test(messageId)) return 'unknown';
     const secretBytes = credentials.resolve(connection.credential_ref);
     if (!secretBytes) return 'unknown';
-    let appSecret = '';
     try {
-      appSecret = decodeUtf8(secretBytes);
+      const appSecret = decodeUtf8(secretBytes);
       const token = await fetchTenantAccessToken(transport, apiOrigin, connection.app_id, appSecret, signal);
       const reply = await sendJsonRequest(
         transport,
@@ -873,7 +871,6 @@ export function createLiveFeishuNotificationPort(options: LiveFeishuNotification
     } catch {
       return 'unknown';
     } finally {
-      appSecret = '';
       secretBytes.fill(0);
     }
   }
@@ -952,9 +949,8 @@ export function createLiveFeishuNotificationPort(options: LiveFeishuNotification
 
       const secretBytes = credentials.resolve(connection.credential_ref);
       if (!secretBytes) return { outcome: 'unknown' } as const;
-      let appSecret = '';
       try {
-        appSecret = decodeUtf8(secretBytes);
+        const appSecret = decodeUtf8(secretBytes);
         const token = await fetchTenantAccessToken(transport, apiOrigin, connection.app_id, appSecret, signal);
         const uuid = `ntf_${createHash('sha256').update(delivery.deliveryKey).digest('hex').slice(0, 36)}`;
         const reply = await sendJsonRequest(
@@ -993,7 +989,6 @@ export function createLiveFeishuNotificationPort(options: LiveFeishuNotification
           evidence: `feishu:${messageId}`,
         } as const;
       } finally {
-        appSecret = '';
         secretBytes.fill(0);
       }
     },

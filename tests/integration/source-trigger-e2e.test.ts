@@ -402,7 +402,7 @@ test('GitHub preview contract (allowed_urls: []), persistent 0600 credentials ac
     bootDb.close();
   }
 
-  let blobContent = '# Guide v1\nInitial GitHub documentation.\n';
+  const blobContent = '# Guide v1\nInitial GitHub documentation.\n';
   const seenTokens: string[] = [];
   const githubApi = {
     async listTree(input: { repo: string; branch: string; token: string }) {
@@ -510,8 +510,8 @@ test('GitHub preview contract (allowed_urls: []), persistent 0600 credentials ac
   expect(enableReceipt).toMatchObject({ verified: true, applied_revision: 1 });
 
   const inspectDb = openDatabase(databasePath);
-  let sourceId = '';
-  let sealedRef = '';
+  let sourceId: string;
+  let sealedRef: string;
   try {
     const row = inspectDb.prepare('SELECT source_id, credential_ref, frequency, has_trigger_rule FROM source_configs')
       .get() as { source_id: string; credential_ref: string; frequency: string; has_trigger_rule: number };
