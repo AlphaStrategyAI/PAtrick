@@ -3,6 +3,7 @@ import { evaluationDatasetListSchema } from '@patrick/contracts/resources';
 import { ClientError } from '../../api/client.js';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError } from '../../components/shared.js';
+import { MarkdownWorkspacePanel } from '../../components/MarkdownWorkspacePanel.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { EditDialog, parseEditTarget, type EditRequest } from '../edits/EditDialog.js';
 import { integer, may, parseList, record, string, T16Access } from '../edits/support.js';
@@ -69,6 +70,7 @@ function StandardView({ operations }: { operations: readonly string[] }) {
         void list.refetch();
       }}
     />}
+    <MarkdownWorkspacePanel defaultKind="standard" enableThreeWayDiff />
   </>;
 }
 

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError, SafeMarkdown } from '../../components/shared.js';
+import { MarkdownWorkspacePanel } from '../../components/MarkdownWorkspacePanel.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { EditDialog, parseEditTarget, type EditRequest } from '../edits/EditDialog.js';
 import { integer, may, parseList, record, string, T16Access } from '../edits/support.js';
@@ -82,6 +83,7 @@ function KnowledgeView({ operations }: { operations: readonly string[] }) {
         void list.refetch();
       }}
     />}
+    <MarkdownWorkspacePanel defaultKind="knowledge" />
   </>;
 }
 
