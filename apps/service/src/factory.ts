@@ -55,6 +55,7 @@ import { mountStatsRoutes } from './routes/stats.js';
 import { mountWorkProjectionRoutes } from './routes/work.js';
 import { mountProjectionEventRoutes } from './routes/events.js';
 import { mountWorkspaceDocRoutes } from './routes/workspace-docs.js';
+import { mountSpendRoutes } from './routes/spend.js';
 import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './source-work.js';
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
 import { createLocalHttpSourcePolicy } from './settings/sources.js';
@@ -597,6 +598,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountStatsRoutes(app, viewResources);
     mountProjectionEventRoutes(app, viewResources);
     mountWorkspaceDocRoutes(app, () => ({ workspace: workspaceStore() }));
+    mountSpendRoutes(app, () => ({ db: context().db }));
     const fetch = app.fetch.bind(app);
     app.fetch = (request, env, executionCtx) => {
       if (status !== 'running' || lifetime.signal.aborted) return Promise.resolve(new Response('Service stopping', { status: 503 }));

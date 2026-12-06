@@ -20,9 +20,10 @@ const serviceArgs = [
 ];
 
 if (startMode) {
+  const hubManaged = process.env.PATRICK_HUB_MODE?.trim() === 'managed' && !process.env.PATRICK_HUB_URL?.trim();
   const setup = await runDependencyInstall({
     skipNpm: true,
-    skipHub: Boolean(process.env.PATRICK_HUB_URL?.trim()),
+    skipHub: !hubManaged,
     quietOnOk: true,
   });
   if (!setup.ok) {
@@ -41,7 +42,7 @@ if (startMode) {
       childEnv.PATH = currentPath ? `${currentPath}:${setup.toolsBin}` : setup.toolsBin;
     }
   }
-  if (setup.hubSource && !childEnv.PATRICK_AUTOLOOP_SRC?.trim()) {
+  if (hubManaged && setup.hubSource && !childEnv.PATRICK_AUTOLOOP_SRC?.trim()) {
     childEnv.PATRICK_AUTOLOOP_SRC = setup.hubSource;
   }
   const child = spawn(process.execPath, serviceArgs, {

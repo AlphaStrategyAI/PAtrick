@@ -183,6 +183,10 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       liveChecks.push({
         target: 'hub',
         async run(checkSignal) {
+          if (hub.mode === 'embedded') {
+            const probe = await hub.client.health();
+            return `embedded single-db engine healthy (${probe.commit.slice(0, 12)})`;
+          }
           await assertHubIdentity(hub.baseUrl, PINNED_HUB_COMMIT, checkSignal);
           return `pinned hub ${PINNED_HUB_COMMIT.slice(0, 12)} reachable (${hub.mode})`;
         },

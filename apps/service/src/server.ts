@@ -14,6 +14,7 @@ import { validateBrowserAuthority, type BrowserAuthority } from './auth.js';
 import { createServiceRuntime, type CreateAppOptions } from './factory.js';
 import { DEFAULT_LOCAL_ACCOUNT, DEFAULT_LOCAL_DOMAIN, ensureEnvDeliveryTarget, ensureLocalBootstrap } from './local-bootstrap.js';
 import { createLocalRuntime } from './local-runtime.js';
+import { createEmbeddedHub } from './local-engine.js';
 import type { LocalWorkBackendConfig } from './work-orchestrator.js';
 import { startLocalHub, type LocalHubHandle, type LocalHubLauncherOptions } from './local-hub-launcher.js';
 
@@ -67,7 +68,7 @@ export type LocalServerOptions = {
   domain?: string;
   localControlTrust?: boolean;
   bootstrap?: boolean;
-  hub?: LocalHubLauncherOptions | LocalHubHandle | 'disabled';
+  hub?: LocalHubLauncherOptions | LocalHubHandle | 'disabled' | 'embedded';
   appOptions?:
     | Partial<CreateAppOptions>
     | ((context: LocalServerContext) => Partial<CreateAppOptions> | Promise<Partial<CreateAppOptions>>);
@@ -350,17 +351,29 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     const rpId = options.rpId ?? new URL(origin).hostname;
     const browserAuthority = validateBrowserAuthority({ origin, rpId }, true, localControlTrust);
 
+    const hubModeEnv = env.PATRICK_HUB_MODE?.trim();
+    const externalHubUrl = env.PATRICK_HUB_URL?.trim();
     if (options.hub === 'disabled') {
       hub = null;
     } else if (isHubHandle(options.hub)) {
       hub = options.hub;
       ownsHub = false;
-    } else {
+    } else if (
+      options.hub !== 'embedded'
+      && ((options.hub && typeof options.hub === 'object') || Boolean(externalHubUrl) || hubModeEnv === 'managed')
+    ) {
       hub = await startLocalHub({
         dataDir,
         env,
         notifications: feishuEnabled,
-        ...(options.hub ?? {}),
+        ...(options.hub && typeof options.hub === 'object' ? options.hub : {}),
+      });
+      ownsHub = true;
+    } else {
+      hub = createEmbeddedHub({
+        databasePath,
+        now,
+        onError: options.onError,
       });
       ownsHub = true;
     }
