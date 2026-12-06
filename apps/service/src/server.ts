@@ -14,6 +14,7 @@ import { validateBrowserAuthority, type BrowserAuthority } from './auth.js';
 import { createServiceRuntime, type CreateAppOptions } from './factory.js';
 import { DEFAULT_LOCAL_ACCOUNT, DEFAULT_LOCAL_DOMAIN, ensureEnvDeliveryTarget, ensureLocalBootstrap } from './local-bootstrap.js';
 import { createLocalRuntime } from './local-runtime.js';
+import { createEmbeddedHub } from './local-engine.js';
 import type { LocalWorkBackendConfig } from './work-orchestrator.js';
 import { startLocalHub, type LocalHubHandle, type LocalHubLauncherOptions } from './local-hub-launcher.js';
 
@@ -39,6 +40,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 
 export type LocalServerContext = {
   dataDir: string;
+  workspaceDir: string;
   databasePath: string;
   localAnswersPath: string;
   credentialDirectory: string;
@@ -60,12 +62,13 @@ export type LocalServerOptions = {
   origin?: string;
   rpId?: string;
   dataDir?: string;
+  workspaceDir?: string;
   webDistDir?: string | null;
   localOwnerAccountId?: string;
   domain?: string;
   localControlTrust?: boolean;
   bootstrap?: boolean;
-  hub?: LocalHubLauncherOptions | LocalHubHandle | 'disabled';
+  hub?: LocalHubLauncherOptions | LocalHubHandle | 'disabled' | 'embedded';
   appOptions?:
     | Partial<CreateAppOptions>
     | ((context: LocalServerContext) => Partial<CreateAppOptions> | Promise<Partial<CreateAppOptions>>);
@@ -244,6 +247,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   }
 
   const dataDir = resolve(options.dataDir ?? env.PATRICK_DATA_DIR ?? join(homedir(), '.patrick', 'local'));
+  const workspaceDir = resolve(options.workspaceDir ?? env.PATRICK_WORKSPACE_DIR ?? join(dataDir, 'workspace'));
   const databasePath = join(dataDir, 'patrick.db');
   const localAnswersPath = join(dataDir, 'answers.sqlite');
   const credentialDirectory = join(dataDir, 'credentials');
@@ -253,7 +257,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const receiptsRoot = join(dataDir, 'receipts');
   const nativeLedgerRoot = join(dataDir, 'ledger');
 
-  for (const dir of [dataDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
+  for (const dir of [dataDir, workspaceDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
@@ -347,17 +351,29 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     const rpId = options.rpId ?? new URL(origin).hostname;
     const browserAuthority = validateBrowserAuthority({ origin, rpId }, true, localControlTrust);
 
+    const hubModeEnv = env.PATRICK_HUB_MODE?.trim();
+    const externalHubUrl = env.PATRICK_HUB_URL?.trim();
     if (options.hub === 'disabled') {
       hub = null;
     } else if (isHubHandle(options.hub)) {
       hub = options.hub;
       ownsHub = false;
-    } else {
+    } else if (
+      options.hub !== 'embedded'
+      && ((options.hub && typeof options.hub === 'object') || Boolean(externalHubUrl) || hubModeEnv === 'managed')
+    ) {
       hub = await startLocalHub({
         dataDir,
         env,
         notifications: feishuEnabled,
-        ...(options.hub ?? {}),
+        ...(options.hub && typeof options.hub === 'object' ? options.hub : {}),
+      });
+      ownsHub = true;
+    } else {
+      hub = createEmbeddedHub({
+        databasePath,
+        now,
+        onError: options.onError,
       });
       ownsHub = true;
     }
@@ -379,6 +395,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
 
     const serverContext: LocalServerContext = {
       dataDir,
+      workspaceDir,
       databasePath,
       localAnswersPath,
       credentialDirectory,
@@ -455,6 +472,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
 
     const baseAppOptions: CreateAppOptions = {
       databasePath,
+      workspaceDir,
       localAnswersPath,
       credentialDirectory,
       browserAuthority,

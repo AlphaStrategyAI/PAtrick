@@ -106,5 +106,9 @@
   {
     "file": "0032_question_context.sql",
     "sha256": "d02cb62f905efe8ee6b1a15f238d34cf4c29fcf8ff82974c7a80e801b981faaf"
+  },
+  {
+    "file": "0033_v2_lite_core.sql",
+    "sha256": "62ac31d268cd33a8b82431f758bfb639f28789abe5aa7561101f358063457d5e"
   }
 ]

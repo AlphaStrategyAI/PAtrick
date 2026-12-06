@@ -6,6 +6,7 @@ import type { ProjectionScope } from '../../../../packages/storage/src/views/cur
 import type { createWorkProjection, WorkFilters } from '../../../../packages/storage/src/views/work.js';
 import { readPresentedToken, requireSession, runWithAuth, type AuthContext } from '../auth.js';
 import { ApiError } from '../errors.js';
+import { listWorkCausality, summarizeSpendLogs } from '../local-engine.js';
 import { handle, routeId } from './http.js';
 
 export type ProjectionResources = AuthContext & { projection: ReturnType<typeof createWorkProjection> };
@@ -66,6 +67,41 @@ export function mountWorkProjectionRoutes(app: Hono, ready: ProjectionReady): vo
       throw new ApiError(403, 'FORBIDDEN', { reason: 'scope' });
     });
     return c.json(snapshot);
+  }));
+  app.get('/api/v1/work/:id/why', (c) => handle(c, async () => {
+    const resources = ready();
+    const scope = await projectionScope(resources, c.req.raw, ['work.read'], oneValue(new URL(c.req.url).searchParams, 'domain'));
+    const id = routeId(c.req.param('id'));
+    const payload = withDeferredTransaction(resources.db, () => {
+      const visible = resources.db.prepare('SELECT 1 FROM work_generations WHERE work_id=? AND account_id=? AND data_domain=? LIMIT 1')
+        .get(id, scope.accountId, scope.dataDomain);
+      if (!visible) throw new ApiError(403, 'FORBIDDEN', { reason: 'scope' });
+      const entries = listWorkCausality(resources.db, id, { limit: 200 });
+      const hubEvents = resources.db.prepare(`SELECT event_id, root, cause, generation, hops, kind, request_id, stage_key, hub_event, created_at
+        FROM hub_events
+        WHERE root = ? OR stage_key LIKE ? ESCAPE '\\'
+        ORDER BY created_at ASC, event_id ASC
+        LIMIT 100`).all(id, `${id.replace(/[\\%_]/g, '\\$&')}%`) as Array<{
+        event_id: string;
+        root: string;
+        cause: string;
+        generation: number;
+        hops: number;
+        kind: string;
+        request_id: string | null;
+        stage_key: string | null;
+        hub_event: number;
+        created_at: string;
+      }>;
+      const spend = summarizeSpendLogs(resources.db, { workId: id, limit: 50 });
+      return {
+        work_id: id,
+        entries,
+        hub_events: hubEvents,
+        spend,
+      };
+    });
+    return c.json(payload);
   }));
 }
 

@@ -31,6 +31,124 @@ const NON_REVOKING_FORBIDDEN_REASONS = new Set([
   'local_entry_unavailable',
 ]);
 
+export type WorkspaceDocKindDto = 'knowledge' | 'standard' | 'candidate' | 'case' | 'other';
+
+export interface WorkspaceDocMetaDto {
+  path: string;
+  kind: WorkspaceDocKindDto;
+  title: string;
+  summary: string;
+  tags: string[];
+  frontmatter: Record<string, string | number | boolean | string[]>;
+  sha256: string;
+  mtime_ms: number;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export type WorkspaceDocDto = WorkspaceDocMetaDto & {
+  content: string;
+  body: string;
+};
+
+export interface WorkspaceSearchHitDto {
+  path: string;
+  kind: WorkspaceDocKindDto;
+  title: string;
+  summary: string;
+  tags: string[];
+  snippet: string;
+  score: number;
+}
+
+export interface ThreeWayDiffHunkDto {
+  kind: 'unchanged' | 'incoming_only' | 'local_only' | 'conflict';
+  base: string[];
+  current: string[];
+  incoming: string[];
+}
+
+export interface ThreeWayDiffResultDto {
+  path: string | null;
+  has_conflicts: boolean;
+  merged: string | null;
+  hunks: ThreeWayDiffHunkDto[];
+  stats: {
+    unchanged: number;
+    incoming_only: number;
+    local_only: number;
+    conflicts: number;
+  };
+}
+
+export interface SpendLogRowDto {
+  spend_id: number;
+  work_id: string | null;
+  consultation_id: string | null;
+  run_id: number | null;
+  backend: string;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_micros: number;
+  status: 'ok' | 'quota_exceeded' | 'error';
+  error_code: string | null;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface SpendSummaryDto {
+  totals: {
+    calls: number;
+    ok_calls: number;
+    quota_exceeded_calls: number;
+    error_calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    cache_write_tokens: number;
+    total_tokens: number;
+    cost_micros: number;
+  };
+  recent: SpendLogRowDto[];
+}
+
+export interface WorkCausalityEntryDto {
+  trace_id: number;
+  work_id: string;
+  generation: number;
+  run_id: number | null;
+  parent_trace_id: number | null;
+  kind: string;
+  actor: string;
+  summary: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface WorkHubEventDto {
+  event_id: string;
+  root: string;
+  cause: string;
+  generation: number;
+  hops: number;
+  kind: string;
+  request_id: string | null;
+  stage_key: string | null;
+  hub_event: number;
+  created_at: string;
+}
+
+export interface WorkWhyDto {
+  work_id: string;
+  entries: WorkCausalityEntryDto[];
+  hub_events: WorkHubEventDto[];
+  spend: SpendSummaryDto;
+}
+
 type QueryValues = Record<string, string | number | boolean | undefined>;
 type RequestOptions = { signal?: AbortSignal };
 type Intent = { client_request_id: string; expected_revision: number | null; payload: Json };
@@ -407,6 +525,119 @@ export class ApiClient {
       }
       first = false;
     }
+  }
+
+  private async requestJson<T>(method: string, target: string, options?: RequestOptions, body?: unknown): Promise<T> {
+    const signal = this.accessSignal(options);
+    signal.throwIfAborted();
+    const response = await this.send(target, {
+      method,
+      signal,
+      headers: {
+        accept: 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const payload = await response.json().catch(() => undefined);
+    signal.throwIfAborted();
+    return payload as T;
+  }
+
+  private buildQueryUrl(pathname: string, params: Record<string, string | number | undefined>): string {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== '') search.set(key, String(value));
+    }
+    const qs = search.toString();
+    return qs ? `${pathname}?${qs}` : pathname;
+  }
+
+  async listWorkspaceDocs(
+    query: { kind?: WorkspaceDocKindDto; prefix?: string } = {},
+    options?: RequestOptions,
+  ): Promise<{ workspace_dir: string; docs: WorkspaceDocMetaDto[] }> {
+    return this.requestJson(
+      'GET',
+      this.buildQueryUrl('/api/v1/workspace/docs', { kind: query.kind, prefix: query.prefix }),
+      options,
+    );
+  }
+
+  async readWorkspaceDoc(docPath: string, options?: RequestOptions): Promise<WorkspaceDocDto> {
+    return this.requestJson(
+      'GET',
+      this.buildQueryUrl('/api/v1/workspace/doc', { path: docPath }),
+      options,
+    );
+  }
+
+  async saveWorkspaceDoc(
+    input: { path: string; content: string; expected_sha256?: string | null },
+    options?: RequestOptions,
+  ): Promise<WorkspaceDocDto> {
+    return this.requestJson('PUT', '/api/v1/workspace/doc', options, input);
+  }
+
+  async deleteWorkspaceDoc(
+    docPath: string,
+    expectedSha256?: string | null,
+    options?: RequestOptions,
+  ): Promise<{ deleted: boolean; path: string }> {
+    return this.requestJson(
+      'DELETE',
+      this.buildQueryUrl('/api/v1/workspace/doc', {
+        path: docPath,
+        expected_sha256: expectedSha256 ?? undefined,
+      }),
+      options,
+    );
+  }
+
+  async searchWorkspaceDocs(
+    q: string,
+    query: { kind?: WorkspaceDocKindDto; limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<{ query: string; results: WorkspaceSearchHitDto[] }> {
+    return this.requestJson(
+      'GET',
+      this.buildQueryUrl('/api/v1/workspace/search', { q, kind: query.kind, limit: query.limit }),
+      options,
+    );
+  }
+
+  async diffWorkspaceDoc(
+    input: { path?: string; base: string; current?: string; incoming: string },
+    options?: RequestOptions,
+  ): Promise<ThreeWayDiffResultDto> {
+    return this.requestJson('POST', '/api/v1/workspace/diff', options, input);
+  }
+
+  async syncWorkspaceDocs(options?: RequestOptions): Promise<{ synced: number; removed: number; total: number }> {
+    return this.requestJson('POST', '/api/v1/workspace/sync', options, {});
+  }
+
+  async readWorkWhy(
+    workId: string,
+    query: { domain?: string } = {},
+    options?: RequestOptions,
+  ): Promise<WorkWhyDto> {
+    return this.requestJson(
+      'GET',
+      this.buildQueryUrl(`/api/v1/work/${encodeURIComponent(workId)}/why`, { domain: query.domain }),
+      options,
+    );
+  }
+
+  async readSpendSummary(
+    query: { limit?: number } = {},
+    options?: RequestOptions,
+  ): Promise<SpendSummaryDto> {
+    return this.requestJson(
+      'GET',
+      this.buildQueryUrl('/api/v1/spend', { limit: query.limit }),
+      options,
+    );
   }
 }
 

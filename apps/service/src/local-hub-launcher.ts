@@ -45,7 +45,7 @@ export type LocalHubLauncherOptions = {
 };
 
 export type LocalHubHandle = {
-  mode: 'managed' | 'external';
+  mode: 'embedded' | 'managed' | 'external';
   baseUrl: string;
   commit: string;
   home: string | null;

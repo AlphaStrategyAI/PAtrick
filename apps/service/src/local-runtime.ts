@@ -1,5 +1,6 @@
 import type { ConnectorCredentialStore, CredentialStore } from '@patrick/host';
 import { httpLlmConfigFromEnv } from '@patrick/executor/http-llm';
+import { piAgentConfigFromEnv } from '@patrick/executor/pi-agent';
 import { createLocalExecutorReadinessProbe } from '@patrick/executor/readiness';
 import { startNativeWorkWorker } from '@patrick/integrations/autoloop/native-work-runtime';
 import { PINNED_HUB_COMMIT, assertHubIdentity } from '@patrick/integrations/autoloop/client';
@@ -55,6 +56,18 @@ export type LocalRuntimeConfig = {
   onError?: (error: unknown) => void;
 };
 
+function parseAcpArgs(raw: string | undefined): string[] {
+  const trimmed = raw?.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch { /* fall back to whitespace split */ }
+  }
+  return trimmed.split(/\s+/).filter(Boolean);
+}
+
 /** Resolves the consultation and conversation backend from the work backend choice or the environment. */
 export function resolveConsultationMode(
   backend: LocalWorkBackendConfig | undefined,
@@ -64,19 +77,49 @@ export function resolveConsultationMode(
     const { kind, config, fetch, maxTokens, timeoutMs, maxToolTurns, pricing } = backend;
     return { kind, config, fetch, maxTokens, timeoutMs, maxToolTurns, pricing };
   }
+  if (backend?.kind === 'pi-agent') {
+    const { kind, config, streamFn, timeoutMs, sessionDir } = backend;
+    return { kind, config, streamFn, timeoutMs, sessionDir };
+  }
+  if (backend?.kind === 'acp-rpc') {
+    const { kind, mode, command, args, timeoutMs, provider } = backend;
+    return { kind, mode, command, args, timeoutMs, provider };
+  }
   if (backend?.kind === 'local-cli') {
     const { kind, backend: cli, executor, executorOptions, authMode, route, routeToken, timeoutMs } = backend;
     return { kind, backend: cli, executor, executorOptions, authMode, route, routeToken, timeoutMs };
   }
   const effectiveEnv = backend?.kind === 'auto' && backend.env ? backend.env : env;
-  const preferred = (backend?.kind === 'auto' && backend.preferredBackend) || effectiveEnv.PATRICK_BACKEND?.trim();
-  if (preferred === 'codex' || preferred === 'grok' || preferred === 'dsh') {
-    return { kind: 'local-cli', backend: preferred };
+  const rawPreferred = (backend?.kind === 'auto' && backend.preferredBackend) || effectiveEnv.PATRICK_BACKEND?.trim().toLowerCase();
+  if (rawPreferred === 'pi' || rawPreferred === 'pi-agent') {
+    const piConfig = piAgentConfigFromEnv(effectiveEnv);
+    return piConfig ? { kind: 'pi-agent', config: piConfig } : null;
+  }
+  if (rawPreferred === 'pi-rpc') {
+    return {
+      kind: 'acp-rpc',
+      mode: 'pi-rpc',
+      command: effectiveEnv.PATRICK_PI_RPC_CMD?.trim() || 'pi',
+      provider: 'pi-rpc',
+    };
+  }
+  if (rawPreferred === 'acp') {
+    const command = effectiveEnv.PATRICK_ACP_CMD?.trim();
+    return command
+      ? { kind: 'acp-rpc', mode: 'acp', command, args: parseAcpArgs(effectiveEnv.PATRICK_ACP_ARGS), provider: 'acp' }
+      : null;
+  }
+  if (rawPreferred === 'codex' || rawPreferred === 'grok' || rawPreferred === 'dsh') {
+    return { kind: 'local-cli', backend: rawPreferred };
   }
   const config = httpLlmConfigFromEnv(effectiveEnv);
   if (config) {
     const options = backend?.kind === 'auto' ? backend.httpOptions : undefined;
     return { kind: 'http-llm', config, ...(options ?? {}) };
+  }
+  const fallbackPi = piAgentConfigFromEnv(effectiveEnv);
+  if (fallbackPi) {
+    return { kind: 'pi-agent', config: fallbackPi };
   }
   return null;
 }
@@ -136,7 +179,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
   };
 
   return (resources) => {
-    const { db, now, blobs, answerHub, registry, credentials, signal } = resources;
+    const { db, now, blobs, answerHub, registry, credentials, workspace, signal } = resources;
     const scope = { accountId, domains: [domain] as const };
     const workers: LocalRuntimeWorker[] = [];
     const liveChecks: InspectionLiveCheck[] = [];
@@ -160,6 +203,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
         hub: hub.nativeWorkClient,
         answerHub,
         blobs,
+        workspace,
         scope,
         artifactsRoot: config.artifactsRoot,
         ledgerRoot: config.nativeLedgerRoot,
@@ -183,6 +227,10 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       liveChecks.push({
         target: 'hub',
         async run(checkSignal) {
+          if (hub.mode === 'embedded') {
+            const probe = await hub.client.health();
+            return `embedded single-db engine healthy (${probe.commit.slice(0, 12)})`;
+          }
           await assertHubIdentity(hub.baseUrl, PINNED_HUB_COMMIT, checkSignal);
           return `pinned hub ${PINNED_HUB_COMMIT.slice(0, 12)} reachable (${hub.mode})`;
         },
@@ -191,10 +239,10 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
 
     if (mode) {
       contribution.consultationBackend = createLocalConsultationBackend({
-        db, now, blobs, scope: { accountId, dataDomain: domain }, backend: mode,
+        db, now, blobs, workspace, scope: { accountId, dataDomain: domain }, backend: mode,
       });
       workers.push(createConversationResponder({
-        db, now, blobs, scope, backend: mode, signal, intervalMs: config.responderPollMs, onError: reportError,
+        db, now, blobs, workspace, scope, backend: mode, signal, intervalMs: config.responderPollMs, onError: reportError,
         onReply: ({ dataDomain }) => {
           notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain: dataDomain });
         },

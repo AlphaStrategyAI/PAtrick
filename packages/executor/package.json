@@ -7,7 +7,11 @@
     ".": "./src/index.ts",
     "./wrapper": "./src/wrapper.ts",
     "./readiness": "./src/readiness.ts",
+    "./quota": "./src/quota.ts",
     "./http-llm": "./src/backends/http-llm.ts",
+    "./pi-agent": "./src/backends/pi-agent.ts",
+    "./acp-rpc": "./src/backends/acp-rpc.ts",
+    "./worktree": "./src/worktree.ts",
     "./local-cli": "./src/backends/local-cli.ts",
     "./harness-rpc": "./src/harness-rpc.ts",
     "./consultation": "./src/consultation.ts",
@@ -15,5 +19,9 @@
     "./process-tree": "./src/process-tree.ts",
     "./command": "./src/command.ts",
     "./types": "./src/types.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0"
   }
 }

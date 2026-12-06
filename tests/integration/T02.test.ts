@@ -109,6 +109,12 @@ test('openDatabase sets foreign keys, WAL, and the tested busy timeout', () => {
       'dependency_checks',
       'diagnostic_previews',
       'directory_commit_generations',
+      'docs_fts',
+      'docs_fts_config',
+      'docs_fts_content',
+      'docs_fts_data',
+      'docs_fts_docsize',
+      'docs_fts_idx',
       'domain_events',
       'draft_intents',
       'edit_intents',
@@ -143,6 +149,11 @@ test('openDatabase sets foreign keys, WAL, and the tested busy timeout', () => {
       'knowledge_fts_idx',
       'knowledge_members',
       'knowledge_records',
+      'local_cards',
+      'local_events',
+      'local_run_events',
+      'local_runs',
+      'local_timers',
       'maintenance_jobs',
       'mandate_types',
       'mandates',
@@ -196,6 +207,7 @@ test('openDatabase sets foreign keys, WAL, and the tested busy timeout', () => {
       'source_schedule',
       'source_trigger_rules',
       'source_versions',
+      'spend_logs',
       'stage_events',
       'standard_candidates',
       'standard_versions',
@@ -211,6 +223,7 @@ test('openDatabase sets foreign keys, WAL, and the tested busy timeout', () => {
       'vaults',
       'webhook_deliveries',
       'withdrawal_events',
+      'work_causality',
       'work_control_receipts',
       'work_generations',
       'work_pr_builds',
@@ -218,6 +231,7 @@ test('openDatabase sets foreign keys, WAL, and the tested busy timeout', () => {
       'work_refs',
       'work_scope_proposals',
       'work_stages',
+      'workspace_docs',
     ]);
     const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as MigrationEntry[];
     expect(manifest).toEqual(expectedMigrationManifest(fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url))));
@@ -755,18 +769,34 @@ function writeLockWorker(dir: string): string {
   const fingerprintA = 'a'.repeat(64);
   const fingerprintB = 'b'.repeat(64);
   writeFileSync(path, `import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 
 const insert = 'INSERT INTO command_inbox (account_id, caller_id, client_request_id, command_id, command_fingerprint) VALUES (?, ?, ?, ?, ?)';
+
+function errorCode(error) {
+  if (!error) return undefined;
+  if (typeof error.errcode === 'number') {
+    const primary = error.errcode & 0xff;
+    if (primary === 5) return 'SQLITE_BUSY';
+    if (primary === 6) return 'SQLITE_LOCKED';
+  }
+  return error.code;
+}
 
 parentPort.once('message', () => {
   let db;
   const startedAt = Date.now();
   try {
-    const Database = createRequire(workerData.packageJson)('better-sqlite3');
-    db = new Database(workerData.dbPath, { timeout: workerData.busyTimeout });
-    db.pragma('busy_timeout = ' + workerData.busyTimeout);
-    db.pragma('foreign_keys = ON');
+    if (process.env.PATRICK_SQLITE_DRIVER?.trim() === 'better-sqlite3') {
+      const Database = createRequire(workerData.packageJson)('better-sqlite3');
+      db = new Database(workerData.dbPath, { timeout: workerData.busyTimeout });
+      db.pragma('busy_timeout = ' + workerData.busyTimeout);
+      db.pragma('foreign_keys = ON');
+    } else {
+      db = new DatabaseSync(workerData.dbPath, { timeout: workerData.busyTimeout });
+      db.exec('PRAGMA busy_timeout = ' + Number(workerData.busyTimeout) + '; PRAGMA foreign_keys = ON;');
+    }
     if (workerData.mode === 'immediate') {
       parentPort.postMessage({ phase: 'started' });
       const lockStarted = Date.now();
@@ -788,7 +818,7 @@ parentPort.once('message', () => {
           phase: 'done',
           ok: false,
           elapsed: Date.now() - writeStarted,
-          code: error && error.code,
+          code: errorCode(error),
           message: String(error && error.message || error),
         });
       }
@@ -799,7 +829,7 @@ parentPort.once('message', () => {
       phase: 'done',
       ok: false,
       elapsed: Date.now() - startedAt,
-      code: error && error.code,
+      code: errorCode(error),
       message: String(error && error.message || error),
     });
   } finally {

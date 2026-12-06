@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { activeSqliteDriver, openSqliteConnection, type SqliteDriverName } from './node-sqlite.js';
 
 export const BUSY_TIMEOUT_MS = 2000;
 
@@ -13,6 +14,7 @@ export type SqliteDatabase = InstanceType<typeof Database>;
 export type OpenDatabaseOptions = {
   migrationsDir?: string;
   manifest?: readonly MigrationEntry[];
+  driver?: SqliteDriverName;
 };
 
 const packagedMigrationsDir = fileURLToPath(new URL('../migrations/', import.meta.url));
@@ -28,7 +30,10 @@ export function pendingMigrations(applied: readonly MigrationEntry[], manifest: 
 }
 
 export function openDatabase(path: string, options?: OpenDatabaseOptions): SqliteDatabase {
-  const db = new Database(path, { timeout: BUSY_TIMEOUT_MS });
+  const envOverride: NodeJS.ProcessEnv = options?.driver
+    ? { ...process.env, PATRICK_SQLITE_DRIVER: options.driver }
+    : process.env;
+  const db = openSqliteConnection(path, { timeout: BUSY_TIMEOUT_MS }, envOverride);
   try {
     configure(db);
     migrate(db, options);
@@ -38,6 +43,8 @@ export function openDatabase(path: string, options?: OpenDatabaseOptions): Sqlit
     throw error;
   }
 }
+
+export { activeSqliteDriver };
 
 export function withImmediateTransaction<T>(db: SqliteDatabase, run: () => T): T {
   if (db.inTransaction) return run();
@@ -61,6 +68,7 @@ function configure(db: SqliteDatabase): void {
   db.pragma('foreign_keys = ON');
   const journalMode = db.pragma('journal_mode = WAL', { simple: true });
   if (String(journalMode).toLowerCase() !== 'wal') throw new Error('WAL_REQUIRED');
+  db.pragma('synchronous = NORMAL');
   db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
 }
 

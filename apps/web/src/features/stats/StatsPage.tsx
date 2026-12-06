@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { statsSnapshotSchema } from '../../../../../packages/contracts/src/stats.js';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError } from '../../components/shared.js';
+import { SpendSummaryCard } from '../../components/SpendSummaryCard.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import './stats.css';
 
@@ -104,6 +105,7 @@ function AuthorizedStatsPage() {
           : text.unavailable}</li>
       ))}</ul>}
     </details>
+    <SpendSummaryCard />
   </div>;
 }
 

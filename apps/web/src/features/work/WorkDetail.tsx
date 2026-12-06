@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 import { asClientError, useScopedSnapshot } from '../../api/query.js';
 import { LocalizedError } from '../../components/shared.js';
+import { WorkWhySection } from '../../components/WorkWhySection.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { formatDate } from '../../i18n/locale.js';
 import { decisionPath } from '../decisions/paths.js';
@@ -117,5 +118,6 @@ export function WorkDetail({ workId }: { workId: string }) {
         </li>)}
       </ol> : <p>{t.emptyTimeline}</p>)}
     </section>
+    <WorkWhySection workId={workId} />
   </>;
 }
