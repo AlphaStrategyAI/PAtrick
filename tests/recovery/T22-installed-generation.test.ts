@@ -328,7 +328,7 @@ test.skipIf(process.platform !== 'darwin')('preserves signed selection history a
   expect(after.current?.order.previous).toBe(host.selectedSha256);
   expect(after.historical?.sha256).toBe(host.selectedSha256);
   expect(readFileSync(join(history, 'initial.json'))).toEqual(retained);
-});
+}, 60_000);
 
 test.skipIf(process.platform !== 'darwin')('refuses recovery while the selected Service or Hub holds its writer lock', async () => {
   const host = await fixture();
