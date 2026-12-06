@@ -39,6 +39,7 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 
 export type LocalServerContext = {
   dataDir: string;
+  workspaceDir: string;
   databasePath: string;
   localAnswersPath: string;
   credentialDirectory: string;
@@ -60,6 +61,7 @@ export type LocalServerOptions = {
   origin?: string;
   rpId?: string;
   dataDir?: string;
+  workspaceDir?: string;
   webDistDir?: string | null;
   localOwnerAccountId?: string;
   domain?: string;
@@ -244,6 +246,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   }
 
   const dataDir = resolve(options.dataDir ?? env.PATRICK_DATA_DIR ?? join(homedir(), '.patrick', 'local'));
+  const workspaceDir = resolve(options.workspaceDir ?? env.PATRICK_WORKSPACE_DIR ?? join(dataDir, 'workspace'));
   const databasePath = join(dataDir, 'patrick.db');
   const localAnswersPath = join(dataDir, 'answers.sqlite');
   const credentialDirectory = join(dataDir, 'credentials');
@@ -253,7 +256,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const receiptsRoot = join(dataDir, 'receipts');
   const nativeLedgerRoot = join(dataDir, 'ledger');
 
-  for (const dir of [dataDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
+  for (const dir of [dataDir, workspaceDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
@@ -379,6 +382,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
 
     const serverContext: LocalServerContext = {
       dataDir,
+      workspaceDir,
       databasePath,
       localAnswersPath,
       credentialDirectory,
@@ -455,6 +459,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
 
     const baseAppOptions: CreateAppOptions = {
       databasePath,
+      workspaceDir,
       localAnswersPath,
       credentialDirectory,
       browserAuthority,

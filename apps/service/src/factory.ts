@@ -14,7 +14,7 @@ import type { FeishuTestOutbound } from '../../../packages/integrations/feishu/o
 import { createSourceRegistry, type RegistryOptions } from '@patrick/integrations/sources/registry';
 import type { GithubApiPort } from '@patrick/integrations/sources/github';
 import { createVaultApi } from '@patrick/integrations/vault/drafts';
-import { createBlobStore, openDatabase, type SqliteDatabase } from '@patrick/storage';
+import { createBlobStore, createMarkdownWorkspaceStore, openDatabase, type MarkdownWorkspaceStore, type SqliteDatabase } from '@patrick/storage';
 import { createAnswerGate } from '../../../packages/domain/src/answer-gate.js';
 import type { AdmissionPrincipal } from '../../../packages/domain/src/delegation.js';
 import {
@@ -54,6 +54,7 @@ import { createProductViewService, startProductViewHubObserver, type ProductView
 import { mountStatsRoutes } from './routes/stats.js';
 import { mountWorkProjectionRoutes } from './routes/work.js';
 import { mountProjectionEventRoutes } from './routes/events.js';
+import { mountWorkspaceDocRoutes } from './routes/workspace-docs.js';
 import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './source-work.js';
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
 import { createLocalHttpSourcePolicy } from './settings/sources.js';
@@ -75,6 +76,7 @@ export type LocalRuntimeResources = {
   answerHub: LocalHubPort;
   registry: ReturnType<typeof createSourceRegistry>;
   credentials: CredentialStore;
+  workspace?: MarkdownWorkspaceStore;
   signal: AbortSignal;
 };
 
@@ -118,6 +120,7 @@ export type CreateAppOptions = {
   /** Trusted installed composition receives the exact gated handles before worker admission. */
   bindRecoveryOperations?: (resources: { database: SqliteDatabase; hub: LocalHubPort; hubDatabase: SqliteDatabase }) => RecoverySettingsConfiguration | undefined;
   databasePath?: string;
+  workspaceDir?: string;
   localAnswersPath?: string;
   recoveryRuntime?: RecoveryRuntimeConfiguration;
   recoveryOperations?: RecoverySettingsConfiguration;
@@ -258,7 +261,18 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     productViews?: ReturnType<typeof createProductViewService>;
     sourceRegistry?: ReturnType<typeof createSourceRegistry>;
     settings?: ReturnType<typeof createSettingsChanges>;
+    workspace?: MarkdownWorkspaceStore;
+    workspaceWatcher?: { close(): void };
   } = {};
+  function workspaceStore(): MarkdownWorkspaceStore {
+    const current = context();
+    state.workspace ??= createMarkdownWorkspaceStore({
+      db: current.db,
+      workspaceDir: options.workspaceDir ?? join(dirname(state.databasePath ?? join(tmpdir(), 'patrick-ws')), 'workspace'),
+      now: current.now,
+    });
+    return state.workspace;
+  }
   function context(): AuthContext {
     if (state.recoveryAttachmentFailed) throw new Error('RECOVERY_RUNTIME_ATTACHMENT_FAILED');
     if (status === 'closed' || status === 'close_failed') throw new Error('SERVICE_CLOSED');
@@ -371,6 +385,8 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
   function stop() {
     if (status !== 'running') return;
     status = 'draining';
+    state.workspaceWatcher?.close();
+    state.workspaceWatcher = undefined;
     callerSignal?.removeEventListener('abort', stop);
     lifetime.stop();
     for (const worker of workers) worker.stop();
@@ -421,12 +437,26 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       if (!state.hubDatabase) throw new Error('HUB_DATABASE_MISSING');
       recoveryOperations = options.bindRecoveryOperations({ database: context().db, hub, hubDatabase: state.hubDatabase });
     }
+    const workspace = options.workspaceDir ? workspaceStore() : undefined;
+    if (workspace) {
+      starters.push(() => {
+        state.workspaceWatcher = workspace.startWatcher({
+          onSync: () => {
+            if (options.localOwnerAccountId) {
+              notifySessionEvent({ type: 'projection.updated', account_id: options.localOwnerAccountId, domain: 'personal' });
+            }
+          },
+          onError: () => { recordError('WORKSPACE_WATCH_ERROR'); },
+        });
+      });
+    }
     let local: LocalRuntimeContribution | undefined;
     if (options.localRuntime) {
       const current = context();
       local = options.localRuntime({
         db: current.db, now, blobs: vaultBlobs(), answerHub: durableHub(),
-        registry: sourceResources().registry, credentials: current.credentials, signal: lifetime.signal,
+        registry: sourceResources().registry, credentials: current.credentials,
+        workspace, signal: lifetime.signal,
       });
     }
     if (options.consultationWorker) {
@@ -566,6 +596,7 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountWorkProjectionRoutes(app, viewResources);
     mountStatsRoutes(app, viewResources);
     mountProjectionEventRoutes(app, viewResources);
+    mountWorkspaceDocRoutes(app, () => ({ workspace: workspaceStore() }));
     const fetch = app.fetch.bind(app);
     app.fetch = (request, env, executionCtx) => {
       if (status !== 'running' || lifetime.signal.aborted) return Promise.resolve(new Response('Service stopping', { status: 503 }));
