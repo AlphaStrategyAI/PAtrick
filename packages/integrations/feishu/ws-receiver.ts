@@ -295,7 +295,23 @@ export function createSdkFeishuWsClientFactory(options: { domain?: string } = {}
       const moduleName = '@larksuiteoapi/node-sdk';
       sdk = (await import(moduleName)) as LarkSdkModule;
     } catch {
-      throw new Error('FEISHU_WS_SDK_UNAVAILABLE');
+      try {
+        const [{ existsSync }, { createRequire }, { homedir }, { join, resolve }] = await Promise.all([
+          import('node:fs'),
+          import('node:module'),
+          import('node:os'),
+          import('node:path'),
+        ]);
+        const dataDir = resolve(process.env.PATRICK_DATA_DIR?.trim() || join(homedir(), '.patrick', 'local'));
+        const managedPkg = join(dataDir, 'tools', 'node_modules', '@larksuiteoapi', 'node-sdk', 'package.json');
+        if (!existsSync(managedPkg)) {
+          throw new Error('FEISHU_WS_SDK_UNAVAILABLE');
+        }
+        const req = createRequire(managedPkg);
+        sdk = req('@larksuiteoapi/node-sdk') as LarkSdkModule;
+      } catch {
+        throw new Error('FEISHU_WS_SDK_UNAVAILABLE');
+      }
     }
     const WSClientCtor = sdk.WSClient ?? sdk.default?.WSClient;
     const EventDispatcherCtor = sdk.EventDispatcher ?? sdk.default?.EventDispatcher;

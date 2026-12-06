@@ -3,7 +3,7 @@ export type EmittedReleaseProfile = 'runtime-only' | 'deployment-complete' | 'de
 export type DeploymentJob = 'service' | 'hub' | 'worker';
 export type DeploymentKey = 'caddy' | DeploymentJob;
 export type DeploymentRole = 'caddy-template' | 'service-launchd-template' | 'hub-launchd-template' | 'worker-launchd-template' |
-  'lima-executor-template' | 'service-bootstrap' | 'autoloop-hub-source' | 'vault-kit-manifest' | 'vault-kit-asset';
+  'service-bootstrap' | 'autoloop-hub-source' | 'vault-kit-manifest' | 'vault-kit-asset';
 export const nativeProfile: 'deployment-complete-native-v3';
 export const directoryPath: 'native/patrick-directory.node';
 export const directoryRole: 'directory-diagnostic-addon';
@@ -14,8 +14,8 @@ export const directoryExports: readonly string[];
 export const directoryHandshake: Readonly<{ format: 'patrick-directory-module'; interfaceVersion: 1; napiVersion: 8 }>;
 export function completeProfile(profile: EmittedReleaseProfile): boolean;
 export function supportedInventoryVersions(profile: EmittedReleaseProfile): readonly number[];
-export function inventoryVersion(profile: EmittedReleaseProfile, legacy?: boolean): 1 | 2 | 3 | 4 | 5 | 6 | 7;
-export const legacyGuestTemplate: Readonly<{ path: string; role: 'lima-executor-template'; sha256: string }>;
+export function inventoryVersion(profile: EmittedReleaseProfile): 1 | 6 | 7;
+export function isForbiddenVmArtifactPath(path: string): boolean;
 export function directoryCommands(arch: DarwinTarget['arch']): readonly Readonly<{ tool: 'compiler' | 'linker' | 'nm'; argv: readonly string[] }>[];
 export type DirectoryBuildHost = Readonly<{ os: string; processArch: string; machine: string }>;
 export function checkDirectoryTarget(target: DarwinTarget): void;

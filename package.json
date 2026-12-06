@@ -17,6 +17,8 @@
     "dev:web": "PATRICK_LOCAL_SERVICE=http://127.0.0.1:7777 PATRICK_WEB_PORT=5173 npm run dev -w @patrick/web",
     "dev": "node scripts/dev-local.mjs",
     "start": "node scripts/dev-local.mjs --start",
+    "setup": "node scripts/install-deps.mjs",
+    "install:local": "node scripts/install-deps.mjs",
     "doctor": "node scripts/doctor.mjs",
     "backup:local": "node scripts/local-backup.mjs",
     "install:launchagent": "node scripts/install-launchagent.mjs",

@@ -15,7 +15,7 @@ const ids = ['relocated-node-import', 'service-cli-drain', 'sqlite-migrate-reope
 // here represent execution. Only the native suite above measures target behavior.
 export async function offlineEmittedMaterial(dir: string, arch: 'arm64' | 'x64', profile?: 'deployment-complete',
   kit: 'complete' | 'partial' | 'changed' | 'unknown-path' | 'missing' | undefined = profile && 'complete',
-  layout?: { version: 2 | 4 | 6; guest: boolean }) {
+  overrides?: { schemaVersion?: number; extraFiles?: Array<{ path: string; role: string; data: Buffer }> }) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const port: ExclusiveRuntimeStaging = {withExclusiveReadRoot: work => work(dir)};
   const tree = join(dir,'tree');
@@ -46,14 +46,14 @@ export async function offlineEmittedMaterial(dir: string, arch: 'arm64' | 'x64',
   await put('web/index.html','web-entry',Buffer.from('<script src="/assets/test.js"></script><link href="/assets/test.css">'));
   await put('web/assets/test.js','web-asset',fixtureCode);
   await put('web/assets/test.css','web-asset',Buffer.from('body{}'));
-  const schemaVersion = profile ? layout?.version ?? 6 : 1;
+  const schemaVersion = overrides?.schemaVersion ?? (profile ? 6 : 1);
   if (profile) {
     for (const path of [deploymentPaths.caddy, deploymentPaths.service, deploymentPaths.hub, deploymentPaths.worker]) {
       await put(path, deploymentRole(path)!, await readFile(join(root, path)));
     }
-    if (layout?.guest ?? schemaVersion < 6) {
-      await put('deploy/lima/executor.yaml', 'lima-executor-template', await readFile(join(root, 'tests/support/fixtures/legacy-executor.yaml')));
-    }
+  }
+  for (const extra of overrides?.extraFiles ?? []) {
+    await put(extra.path, extra.role, extra.data);
   }
   if (kit && kit !== 'missing') {
     const prefix = 'assets/vault-kit/';

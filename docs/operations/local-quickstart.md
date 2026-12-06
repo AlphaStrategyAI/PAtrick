@@ -4,13 +4,14 @@ PAtrick's local profile runs the service, the pinned Autoloop Hub and the workbe
 
 ## English
 
-### 1. Install and build
+### 1. Install, check, and download dependencies
 
 ```sh
-npm ci
-npm run build -w @patrick/web
+npm run setup
 npm run doctor
 ```
+
+`npm run setup` runs directly on your host (no Docker or Lima needed). It checks Node and system tools (`npm`, `tar`, `git`), installs/rebuilds workspace packages and `better-sqlite3`, builds the web workbench, and downloads and SHA-256-verifies the pinned Autoloop Hub into `<data-dir>/autoloop-hub-src`. Pass `--with-cli codex,dsh` or `--with-feishu` to install optional CLI/Feishu packages into non-root `<data-dir>/tools` without modifying `package-lock.json`, or `--check` for a read-only audit.
 
 `npm run doctor` is read-only. It checks Node (>= 22 works, 26.13+ is the declared line), the native `better-sqlite3` module, the web build, a writable data directory, the pinned Hub files, the `codex`, `grok` and `dsh` CLIs, and summarizes `PATRICK_*` settings. Secrets are reported as `set` or `unset` only. It exits non-zero only on hard failures (old Node, broken native module, unwritable data dir, mismatched Hub pin).
 
@@ -83,13 +84,14 @@ It is a user-level LaunchAgent (no root). The plist carries no secrets; keep the
 
 ## 中文
 
-### 1. 安装与构建
+### 1. 安装、检查与依赖下载
 
 ```sh
-npm ci
-npm run build -w @patrick/web
+npm run setup
 npm run doctor
 ```
+
+`npm run setup` 直接在宿主机运行（无需 Docker 或 Lima）：会检查 Node 与系统工具（`npm`、`tar`、`git`）、安装或重建工作区依赖与原生 `better-sqlite3`、构建 Web 工作台，并下载及 SHA-256 校验固定版本的 Autoloop Hub 到 `<数据目录>/autoloop-hub-src`。传入 `--with-cli codex,dsh` 或 `--with-feishu` 可将可选 CLI / 飞书 SDK 安装到无 root 权限的 `<数据目录>/tools`（不改写 `package-lock.json`），传入 `--check` 只读检查而不下载或写盘。
 
 `npm run doctor` 只读检查：Node（22 及以上可用，声明版本为 26.13+）、原生 `better-sqlite3`、前端构建、数据目录可写、固定版本的 Hub 文件、`codex`/`grok`/`dsh` 命令行，以及 `PATRICK_*` 设置摘要。密钥只显示“已设置/未设置”。只有硬性故障（Node 过旧、原生模块无法加载、数据目录不可写、Hub 固定版本不一致）才返回非零退出码。
 

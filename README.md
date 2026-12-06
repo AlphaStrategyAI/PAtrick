@@ -111,7 +111,7 @@ Use Obsidian when you want to edit originals, supplements, or standards drafts. 
 
 ### Signed Mac installation
 
-The first-release target runs natively on one registered Mac. It removes Lima and all other VM paths from installation, startup, on-demand execution, and fallback. One signed installer automatically selects `arm64` or `x64` and supplies a pinned Node runtime, the matching native SQLite module, the Web workbench, and Autoloop. It configures `launchd`, a local HTTPS origin shared by the Web app and API, and owner passkey enrollment. Signed `local_only` RecoverySets stay on that Mac for isolated same-host recovery. [Runtime build](docs/operations/runtime-build-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
+The first-release target runs natively on one registered Mac. Docker, Lima, and all other VM or container paths are completely removed from installation, startup, on-demand execution, and fallback. One signed installer automatically selects `arm64` or `x64` and supplies a pinned Node runtime, the matching native SQLite module, the Web workbench, and Autoloop. It configures `launchd`, a local HTTPS origin shared by the Web app and API, and owner passkey enrollment. Signed `local_only` RecoverySets stay on that Mac for isolated same-host recovery. [Runtime build](docs/operations/runtime-build-report.md) · [Recovery and upgrades](docs/operations/恢复与升级.md)
 
 The target workbench opens with zero execution CLIs and shows status and configuration sources. When you first need a model, choose one CLI. Reuse a compatible installation or install just the selected backend, then connect its dedicated execution account and authorize a verified capability. Codex CLI is first in line for acceptance and uses PAtrick's bundled knowledge MCP. Connect Feishu, an editor or Vault, corporate VPN, and GitHub PR delivery as needed for each feature. Private source reads and PR writes use separate grants.
 
@@ -121,16 +121,15 @@ Signed `arm64` and `x64` candidates have passed signature verification. The reco
 
 ### Run locally
 
-The local profile runs the service, the pinned Autoloop Hub and the built workbench on one machine, bound to loopback with the owner trusted. It needs no Alpaca account and no Passkey ceremony. The hardened profile is unchanged. Run these commands at the repository root.
+The local profile runs directly on the host (no Docker, Lima, or VM required): the service, the pinned Autoloop Hub, and the built workbench run on one machine, bound to loopback with the owner trusted. It needs no Alpaca account and no Passkey ceremony. The hardened profile is unchanged. Run these commands at the repository root.
 
 ```text
-npm ci
-npm run build -w @patrick/web
+npm run setup
 npm run doctor
 npm start
 ```
 
-Open `http://127.0.0.1:7777`. `npm run doctor` is a read-only preflight that checks Node, the native SQLite module, the web build, the data directory, the pinned Hub and the `codex`, `grok` and `dsh` CLIs; it never prints secrets. For the AI backend set `PATRICK_MODEL_BASE_URL`, `PATRICK_MODEL_ID` and `PATRICK_MODEL_TOKEN` for a direct HTTP model, or leave them unset to use a logged-in `codex`, `grok` or `dsh` CLI (`PATRICK_BACKEND` picks one). Deliver pull requests with a GitHub personal access token entered in Settings (`GITHUB_TOKEN` is the fallback). Feishu is optional via `FEISHU_APP_ID` and `FEISHU_APP_SECRET`. `npm run backup:local` snapshots the local databases and `npm run install:launchagent` prints a user-level macOS LaunchAgent. See the [local quick start](docs/operations/local-quickstart.md) for every variable.
+Open `http://127.0.0.1:7777`. `npm run setup` checks Node and system prerequisites, installs or rebuilds workspace and native SQLite dependencies, builds the web workbench, downloads and SHA-256-verifies the pinned Autoloop Hub into the data directory, and optionally installs CLIs (`--with-cli codex,dsh`) or the Feishu SDK (`--with-feishu`). `npm run doctor` is a read-only preflight that checks Node, the native SQLite module, the web build, the data directory, the pinned Hub and the `codex`, `grok` and `dsh` CLIs; it never prints secrets. For the AI backend set `PATRICK_MODEL_BASE_URL`, `PATRICK_MODEL_ID` and `PATRICK_MODEL_TOKEN` for a direct HTTP model, or leave them unset to use a logged-in `codex`, `grok` or `dsh` CLI (`PATRICK_BACKEND` picks one). Deliver pull requests with a GitHub personal access token entered in Settings (`GITHUB_TOKEN` is the fallback). Feishu is optional via `FEISHU_APP_ID` and `FEISHU_APP_SECRET`. `npm run backup:local` snapshots the local databases and `npm run install:launchagent` prints a user-level macOS LaunchAgent. See the [local quick start](docs/operations/local-quickstart.md) for every variable.
 
 ### Run the source demo
 
@@ -171,7 +170,7 @@ npm run test:unit
 - Re-pairing and rotating the credential of an existing Feishu connection both go through an authorized change: the new secret is staged by the secure credential endpoint, and the change drains the active connection and clears the old binding before it applies.
 - T10 verified the native Feishu round trip on a live connection, including a race between Web and Feishu answers and draining on disable. Feishu acceptance on the signed Mac installation and the full T25 work routes, including real GitHub PR delivery, are pending. [Feishu evidence](docs/operations/feishu-setup-report.md) · [Implementation plan §9.1](docs/plans/PAtrick技术实现计划.md#91-实施状态与发布证据)
 - T21 passed a VPN check on the registered Mac for its recorded targets and observation time. [Network evidence](docs/operations/network-report.md)
-- Codex CLI, Grok Build, and DSH historically passed admission inside a Lima executor guest. Each completed a live turn and used the Harness bundle to read approved evidence through restricted RPC. Native acceptance under the intended Mac execution identities is pending. [Historical guest evidence](docs/operations/evidence/executor-admission-guest.json)
+- Native host acceptance for Codex CLI, Grok Build, and DSH under the intended Mac execution identities is pending. PAtrick runs directly on the host without Docker, Lima, or any VM runtime.
 - Synthetic Vault rehearsals covered desktop and separate service accounts. The installed service still needs acceptance for the desktop round trip, background collection after the editor exits and the Mac reboots, and preservation during upgrade and uninstall. [Vault evidence](docs/operations/obsidian-install-report.md)
 - Pilot quality and maintenance timing require observed, authorized work. Local tests and design examples cover implementation cases. [Pilot maintenance and release criteria](docs/operations/维护手册.md)
 

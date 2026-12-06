@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, sign, verify as verifySignature } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { watch } from 'node:fs';
@@ -26,14 +26,11 @@ import { createFirstInstallCli, createInstalledCli } from '../../deploy/runtime/
 import { createRuntimeProvisioning, ownerBootstrapControlEndpoint, prepareFirstInstallGeneration, requestInstalledOwnerBootstrap, runInstalledRuntimeRole, startSelectedHubRole, startSelectedRuntimeRole, type RuntimeProvisioningInput } from '../../deploy/runtime/composition.js';
 import { installReleaseApproval, previewFirstInstall, runFirstInstallRelease, type InstallPreviewEnrollment, type InstallReleaseEnrollment } from '../../deploy/runtime/install-preview.js';
 import { createGenerationStore, reserveServiceWriter, type GenerationEnrollment, type GenerationNode, type InstalledGeneration } from '../../deploy/runtime/lifecycle-generation.js';
-import { autoloopKernelSha256 } from '../../deploy/runtime/autoloop-kernel.js';
-import { createLifecycleJournal } from '../../deploy/runtime/lifecycle-journal.js';
 import { startHubProcess, type HubProcess } from '../../deploy/runtime/hub-process.js';
 import { createConsultationApi } from '../../packages/domain/src/consultations.js';
 import { hubRules, PINNED_HUB_COMMIT } from '../../packages/integrations/autoloop/client.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
 import { offlineEmittedMaterial, offlineSignedFixture } from '../support/emitted-runtime-fixture.js';
-import { readLegacyRuntimeFixture } from '../support/legacy-runtime-fixture.js';
 import { installedHostEvidenceFixture } from '../support/installed-host-evidence.js';
 import { nativeExecutorEvidenceFixture } from '../support/native-executor-evidence.js';
 import { providerPilotEvidenceFixture } from '../support/pilot-trace-fixture.js';
@@ -170,16 +167,22 @@ describe('offline deployment renderer', () => {
     try {
       const path = join(directory, 'supervisor.plist');
       await writeFile(path, rendered.plists.hubSupervisor!);
-      child(['-lint', path], directory, '/usr/bin/plutil');
-      expect(JSON.parse(child(['-convert', 'json', '-o', '-', path], directory, '/usr/bin/plutil'))).toEqual({
-        Label: 'com.patrick.autoloop-hub-supervisor',
-        ProgramArguments: [registration.controllerPath, 'run-supervisor', 'hub'],
-        UserName: 'root', Umask: 63, ProcessType: 'Background', ExitTimeOut: 60,
-        Sockets: { HubControl: {
-          SockPathName: '/Library/Application Support/PAtrick/controller-v1/hub/supervisor.sock',
-          SockPathOwner: 0, SockPathGroup: 502, SockPathMode: 432,
-        } },
-      });
+      if (process.platform === 'darwin') {
+        child(['-lint', path], directory, '/usr/bin/plutil');
+        expect(JSON.parse(child(['-convert', 'json', '-o', '-', path], directory, '/usr/bin/plutil'))).toEqual({
+          Label: 'com.patrick.autoloop-hub-supervisor',
+          ProgramArguments: [registration.controllerPath, 'run-supervisor', 'hub'],
+          UserName: 'root', Umask: 63, ProcessType: 'Background', ExitTimeOut: 60,
+          Sockets: { HubControl: {
+            SockPathName: '/Library/Application Support/PAtrick/controller-v1/hub/supervisor.sock',
+            SockPathOwner: 0, SockPathGroup: 502, SockPathMode: 432,
+          } },
+        });
+      } else {
+        expect(rendered.plists.hubSupervisor).toContain('<string>com.patrick.autoloop-hub-supervisor</string>');
+        expect(rendered.plists.hubSupervisor).toContain('<string>run-supervisor</string>');
+        expect(rendered.plists.hubSupervisor).toContain('<integer>502</integer>');
+      }
     } finally { await rm(directory, { recursive: true, force: true }); }
     for (const hubSupervisorGid of [0, -1, 1.5, 0x80000000, '502']) {
       expect(() => renderDeploymentTemplates(sources, { ...registration, hubSupervisorGid } as typeof registration)).toThrow();
@@ -913,150 +916,6 @@ async function firstInstallFixture(name: string, onTestFinished: (cleanup: () =>
     dropAcknowledgement() { loseAck = true; }, requestCount: () => requests };
 }
 
-test('previews the native installation while preserving a retired enrolled directory', async ({ onTestFinished }) => {
-  const { enrollment, instanceRoot, pin, planSha256 } = await firstInstallFixture('retired-store', onTestFinished);
-  const retired = join(instanceRoot, 'lima');
-  await mkdir(retired, { mode: 0o700 });
-  await writeFile(join(retired, 'existing-data'), 'preserve');
-  expect(await previewFirstInstall(() => enrollment, 'release')).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' });
-  const legacy = { ...enrollment, stores: { ...enrollment.stores, lima: await pin(retired) },
-    reserveBytes: { ...enrollment.reserveBytes, lima: Number.MAX_SAFE_INTEGER } };
-  const preview = () => previewFirstInstall(() => legacy, 'release');
-  expect(await preview()).toMatchObject({ status: 'preview', planSha256, volumes: [{ roles: ['releases', 'data'] }] });
-  const saved = join(dirname(instanceRoot), 'retired-store-saved');
-  await rename(retired, saved);
-  try {
-    expect(await preview()).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' });
-    await mkdir(retired, { mode: 0o700 });
-    expect(await preview()).toEqual({ status: 'blocked', code: 'INSTALL_PREVIEW_LAYOUT' });
-    expect(await readFile(join(saved, 'existing-data'), 'utf8')).toBe('preserve');
-  } finally {
-    await rm(retired, { recursive: true, force: true });
-    await rename(saved, retired);
-  }
-}, darwinInstallTimeoutMs);
-
-test.skipIf(process.arch !== 'arm64' || process.version !== 'v26.13.1')(
-  'reads back a published v2 install after acknowledgement loss without admitting a legacy write', async ({ onTestFinished }) => {
-    const fixture = await firstInstallFixture('legacy-install-cli', onTestFinished);
-    const { instanceRoot, enrollment, operation, operationId, installOperations, journal, approve, run, cli,
-      signer, records, published, dropAcknowledgement } = fixture;
-    const legacy = readLegacyRuntimeFixture();
-    const history = join(instanceRoot, 'history');
-    const retired = join(instanceRoot, 'lima');
-    const releasesRoot = fixture.releaseStore;
-    await mkdir(retired, { mode: 0o700 });
-    await writeFile(join(retired, 'original'), 'preserved');
-    enrollment.stores.lima = await fixture.pin(retired);
-    enrollment.reserveBytes.lima = 1000;
-    await unlink(join(instanceRoot, 'packages', fixture.expected.packageSha256 + '.json'));
-    const path = join(instanceRoot, 'packages', legacy.expected.packageSha256 + '.json');
-    await writeFile(path, legacy.archive);
-    enrollment.expected = legacy.expected;
-    enrollment.policy = legacy.policy;
-    const receipt = await verifyEmittedRuntimeCandidate(path, {
-      expected: legacy.expected, policy: legacy.policy, staging: enrollment.owner!,
-    });
-
-    // The v2 preview fields and deployment ordering are fixed by the retired installer.
-    const templates = { caddy: Buffer.from(enrollment.templates.caddy), service: Buffer.from(enrollment.templates.service),
-      hub: Buffer.from(enrollment.templates.hub), worker: Buffer.from(enrollment.templates.worker) };
-    const common = {
-      installationId: enrollment.installationId, releaseId: enrollment.releaseId, identity: enrollment.identity,
-      uid: enrollment.uid, hostname: enrollment.hostname, node: enrollment.node, root: enrollment.root,
-      rootNode: enrollment.rootNode, policy: enrollment.policy, expected: enrollment.expected,
-      manifestSha256: receipt.manifestSha256, targetSchema: enrollment.targetSchema, deployment: enrollment.deployment,
-      renderedSha256: sha256(bytes(renderDeploymentTemplates(templates, enrollment.deployment))),
-      required: ['schema-bootstrap', 'fixed-origin-tls', 'owner-passkey', 'authenticated-session'], tls: enrollment.tls,
-      firstGenerationId: enrollment.firstGenerationId, autoloopKernelSha256,
-    };
-    const descriptors = Object.values(deploymentPaths).map(path => receipt.materials.find(row => row.path === path)!);
-    const limaDescriptor = receipt.materials.find(row => row.path === 'deploy/lima/executor.yaml')!;
-    const { packages, releases, data, history: historyPin } = enrollment.stores;
-    const stores = { packages, releases, data, history: historyPin };
-    const { lima: limaReserve, ...reserveBytes } = enrollment.reserveBytes;
-    const needed = receipt.materials.reduce((total, row) => total + row.bytes, reserveBytes.releases + reserveBytes.data);
-    const planSha256 = sha256(bytes({ ...common, format: 'patrick-first-install-preview-v2',
-      stores: enrollment.stores, reserveBytes: enrollment.reserveBytes, descriptors: [...descriptors, limaDescriptor],
-      volumes: [{ roles: ['releases', 'data', 'lima'], requiredBytes: String(needed + limaReserve!) }] }));
-    const newPlanForOldPackage = sha256(bytes({ ...common, format: 'patrick-first-install-preview-v3',
-      stores, reserveBytes, descriptors, volumes: [{ roles: ['releases', 'data'], requiredBytes: String(needed) }] }));
-    const signedRecords: string[] = [];
-    const operationSigner = async (payload: Uint8Array) => {
-      signedRecords.push(JSON.parse(Buffer.from(payload).toString()).kind);
-      return signer.signJournal(payload);
-    };
-    function enroll(plan: string) {
-      installOperations[operationId] = { ...operation, planSha256: plan, approval: approve(plan), signJournal: operationSigner };
-    }
-    expect(await cli.run(fixture.args)).toMatchObject({ status: 'blocked', code: 'INSTALL_PREVIEW_PACKAGE' });
-    for (const plan of [planSha256, newPlanForOldPackage]) {
-      enroll(plan);
-      expect(await run('execute')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
-      expect(await records()).toEqual([]);
-      expect(await readdir(releasesRoot)).toEqual([]);
-      expect(signedRecords).toEqual([]);
-    }
-
-    const request = { operationId, command: 'install' as const, targetId: 'release', planSha256, expectedGeneration: null };
-    const historyNode = await lstat(history);
-    const oldRegistration = {
-      root: { path: history, device: historyNode.dev, inode: historyNode.ino },
-      identity: { ...enrollment.identity, installationId: enrollment.installationId },
-      plan: { command: request.command, targetId: request.targetId, planSha256, expectedGeneration: null,
-        nextGeneration: null, releaseSha256: legacy.expected.packageSha256 },
-      authority: { keyId: operation.journalKeyId, async verify(payload: Uint8Array, signature: string) {
-        return verifySignature(null, payload, journal.publicKey, Buffer.from(signature, 'base64'));
-      } },
-      evidence: { version: 'install-release-v1', async observe(): Promise<never> { throw new Error('fixture seeds only the claim'); } },
-    };
-    const oldJournal = createLifecycleJournal(() => oldRegistration, { sign: signer.signJournal });
-    enroll(planSha256);
-    await oldJournal.reserve(request);
-    expect(await run('execute')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
-    expect(await records()).toHaveLength(1);
-    expect((await oldJournal.claim(request)).status).toBe('claimed');
-    expect(await run('execute')).toMatchObject({ status: 'uncertain', code: 'LIFECYCLE_OUTCOME_UNCERTAIN' });
-    expect(await records()).toHaveLength(2);
-    expect(await readdir(releasesRoot)).toEqual([]);
-    expect(signedRecords).toEqual([]);
-
-    // Recreate the already-published tree from the retained archive under the temporary fixture owner.
-    const destination = join(history, '.previously-published');
-    await stageVerifiedEmittedRuntime(receipt, { staging: enrollment.owner!, destination });
-    const publishedLegacy = join(releasesRoot, legacy.expected.packageSha256);
-    await rename(destination, publishedLegacy);
-    const publishedNode = await fixture.pin(publishedLegacy);
-    const caddy = join(publishedLegacy, deploymentPaths.caddy);
-    const caddyBytes = await readFile(caddy);
-    await writeFile(caddy, 'changed publication');
-    expect(await run('execute')).toMatchObject({ status: 'uncertain', code: 'LIFECYCLE_OUTCOME_UNCERTAIN' });
-    expect(await records()).toHaveLength(2);
-    expect(signedRecords).toEqual([]);
-    await writeFile(caddy, caddyBytes);
-
-    dropAcknowledgement();
-    expect(await run('execute')).toMatchObject({ status: 'uncertain', code: 'LIFECYCLE_OUTCOME_UNCERTAIN' });
-    const completed = await run('readback');
-    expect(completed).toMatchObject({ status: 'completed', code: 'INSTALL_RELEASE_PUBLISHED' });
-    expect((await run('execute')).lifecycleReceipt).toEqual(completed.lifecycleReceipt);
-    expect(signedRecords).toEqual(['terminal']);
-    expect(await fixture.pin(publishedLegacy)).toEqual(publishedNode);
-    expect(await readdir(releasesRoot)).toEqual([legacy.expected.packageSha256]);
-    expect(await lstat(published).catch(() => undefined)).toBeUndefined();
-    expect(await records()).toHaveLength(3);
-    installOperations[operationId] = { ...operation, planSha256, generation: { id: 'first-generation' } };
-    expect((await run('readback')).lifecycleReceipt).toEqual(completed.lifecycleReceipt);
-    expect(await run('prepare-generation')).toMatchObject({ status: 'blocked', code: 'INSTALL_GENERATION_ADMISSION_FAILED' });
-    expect(await readdir(join(instanceRoot, 'data'))).toEqual([]);
-
-    const saved = join(dirname(instanceRoot), 'legacy-install-cli-saved');
-    await rename(retired, saved);
-    expect(await run('readback')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
-    await mkdir(retired, { mode: 0o700 });
-    expect(await run('readback')).toMatchObject({ status: 'blocked', code: 'INSTALL_RELEASE_ADMISSION_FAILED' });
-    expect(await readFile(join(saved, 'original'), 'utf8')).toBe('preserved');
-  }, darwinInstallTimeoutMs);
 test('keeps a verified Node binary admitted when an ancestor gains an unrelated entry', async ({ onTestFinished }) => {
   const { enrollment } = await firstInstallFixture('node-ancestor-entry', onTestFinished);
   nodeAncestorChange.path = dirname(dirname(enrollment.node.path));
@@ -3881,40 +3740,28 @@ runTest('signed deployment verifies and stages only the complete validated Vault
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 30_000);
 
-runTest('reads a frozen legacy envelope and requires current inventory before new signing and publication', async () => {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'emitted-guest-compat-'));
+runTest('rejects VM/container artifacts and pre-native schemas while admitting clean native deployment-complete packages', async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'emitted-vm-reject-'));
   try {
-    const { archive, expected, policy } = readLegacyRuntimeFixture();
-    const path = join(dir, 'legacy.json');
-    await writeFile(path, archive);
-    const stageRoot = join(dir, 'staging');
-    const releasesRoot = join(dir, 'releases');
-    await mkdir(stageRoot);
-    await mkdir(releasesRoot);
-    const staging = { publication: { stagingRoot: stageRoot, releasesRoot }, withExclusiveReadRoot: <T>(use: (root: string) => Promise<T>) => use(dir) };
-    const verified = await verifyEmittedRuntimeCandidate(path, { staging, expected, policy });
-    expect(verified.materials.filter(row => row.role === 'lima-executor-template')).toHaveLength(1);
-    const destination = join(stageRoot, 'legacy');
-    const stage = await stageVerifiedEmittedRuntime(verified, { staging, destination });
-    await expect(publishStagedDeployment(verified, stage)).rejects.toThrow(/current runtime inventory/);
-    expect(await readdir(releasesRoot)).toEqual([]);
-    expect(await readFile(path)).toEqual(archive);
-
-    const inspect = (name: string, version: 2 | 4 | 6, guest: boolean, kit: 'complete' | 'missing' = 'complete') =>
-      offlineEmittedMaterial(join(dir, name), 'arm64', 'deployment-complete', kit, { version, guest });
-    for (const version of [2, 4] as const) {
-      const { input, identity, evidence } = await inspect('legacy-v' + version, version, true, version === 2 ? 'missing' : 'complete');
-      await expect(prepareEmittedRuntimeCandidate({ ...input, expectedMaterialSha256: identity.materialSha256, evidence }))
-        .rejects.toThrow(/current runtime inventory/);
+    for (const schemaVersion of [2, 4]) {
+      await expect(offlineEmittedMaterial(join(dir, 'pre-native-v' + schemaVersion), 'arm64', 'deployment-complete', 'complete',
+        { schemaVersion })).rejects.toThrow();
     }
-    await expect(inspect('incomplete-previous', 4, false)).rejects.toThrow(/guest|template/);
-    await expect(inspect('guest-in-native', 6, true)).rejects.toThrow(/guest|template/);
-    await expect(inspect('current-without-vault-kit', 6, false, 'missing')).rejects.toThrow(/VAULT_KIT_INCOMPLETE/);
+    for (const forbidden of [
+      { path: 'deploy/lima/executor.yaml', role: 'deployment-template', data: Buffer.from('arch: default\n') },
+      { path: 'Dockerfile', role: 'deployment-template', data: Buffer.from('FROM node:22\n') },
+      { path: 'docker-compose.yml', role: 'deployment-template', data: Buffer.from('services: {}\n') },
+    ]) {
+      await expect(offlineEmittedMaterial(join(dir, 'vm-' + forbidden.path.replaceAll('/', '-')), 'arm64', 'deployment-complete', 'complete',
+        { extraFiles: [forbidden] })).rejects.toThrow();
+    }
+    await expect(offlineEmittedMaterial(join(dir, 'current-without-vault-kit'), 'arm64', 'deployment-complete', 'missing'))
+      .rejects.toThrow(/VAULT_KIT_INCOMPLETE/);
     const current = await offlineSignedFixture(join(dir, 'current'), 'arm64', 'deployment-complete');
     const admitted = await verifyEmittedRuntimeCandidate(current.path, {
       staging: current.port, expected: current.expected, policy: current.policy,
     });
-    expect(admitted.materials.some(row => row.path.startsWith('deploy/lima/'))).toBe(false);
+    expect(admitted.materials.some(row => /lima|docker/i.test(row.path))).toBe(false);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 30_000);
 

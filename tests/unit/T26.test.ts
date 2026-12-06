@@ -309,8 +309,6 @@ describe('T26 release evidence coverage', () => {
         copyFileSync(new URL(`../../scripts/${file}`, import.meta.url), join(temporary, 'scripts', file));
       }
       copyFileSync(new URL('../support/pilot-trace.ts', import.meta.url), join(temporary, 'tests/support/pilot-trace.ts'));
-      copyFileSync(new URL('../../docs/operations/evidence/executor-admission-guest.json', import.meta.url),
-        join(temporary, 'docs/operations/evidence/executor-admission-guest.json'));
       for (const file of ['design-inputs.lock.json', 'upstream.lock.json', 'package-lock.json',
         'packages/storage/migrations/manifest.json']) {
         writeFileSync(join(temporary, file), '[]');
@@ -321,14 +319,12 @@ describe('T26 release evidence coverage', () => {
     }
   }
 
-  it('leaves native executor admission pending when the archived guest receipt passes', () => {
+  it('leaves native executor admission pending with no guest evidence scenario', () => {
     withCollectionFixture((workspace, collect) => {
       const result = collect();
       expect(result.status, result.stderr).toBe(0);
       const report = JSON.parse(readFileSync(join(workspace, 'release-evidence/local/tasks/T09.json'), 'utf8'));
-      expect(report.scenarios).toContainEqual(expect.objectContaining({
-        id: 'executor-guest-evidence', status: 'passed', exitCode: 0,
-      }));
+      expect(report.scenarios.some((s: { id: string }) => s.id === 'executor-guest-evidence')).toBe(false);
       expect(report.scenarios).toContainEqual(expect.objectContaining({
         id: executorScenarioId, status: 'pending', exitCode: -1,
       }));

@@ -111,7 +111,7 @@ PAtrick 旨在围绕手头的工作展开研究，只在确实需要你权衡时
 
 ### Mac 签名安装
 
-首版目标是在一台已登记的 Mac 上原生运行。完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。一个签名安装入口自动选择 `arm64` 或 `x64`，随包提供固定版 Node、匹配的 SQLite 原生模块、Web 工作台和 Autoloop，并配置 `launchd`、Web 与 API 共用的本机 HTTPS 源，以及本人通行密钥登记。签名的 `local_only` RecoverySet 保存在同一台 Mac，供同机隔离恢复。[运行时构建](docs/operations/runtime-build-report.md) · [恢复与升级](docs/operations/恢复与升级.md)
+首版目标是在一台已登记的 Mac 上原生运行。彻底移除 Docker、Lima 及其他虚拟机和容器路径，安装、启动、按需执行和回退均走本机原生路径。一个签名安装入口自动选择 `arm64` 或 `x64`，随包提供固定版 Node、匹配的 SQLite 原生模块、Web 工作台和 Autoloop，并配置 `launchd`、Web 与 API 共用的本机 HTTPS 源，以及本人通行密钥登记。签名的 `local_only` RecoverySet 保存在同一台 Mac，供同机隔离恢复。[运行时构建](docs/operations/runtime-build-report.md) · [恢复与升级](docs/operations/恢复与升级.md)
 
 目标工作台在零执行 CLI 时即可打开，查看状态和配置来源。首次需要模型时，从三个 CLI 中选一个。优先复用已安装的兼容版本，缺少时只安装所选后端，再在专用账户下登录并授权其已验收的能力。首验 Codex CLI，使用随包的 PAtrick 知识 MCP。飞书、编辑器或 Vault、企业 VPN 和 GitHub PR 交付按所需功能接入。私有源读取与 PR 写入分别授权。
 
@@ -121,16 +121,15 @@ PAtrick 旨在围绕手头的工作展开研究，只在确实需要你权衡时
 
 ### 本机运行
 
-本机模式在同一台机器上运行服务、固定版本的 Autoloop Hub 和已构建的工作台，仅监听回环地址并信任本机所有者，无需 Alpaca 账户，也无需 Passkey。加固模式不受影响。在仓库根目录运行以下命令。
+本机模式直接运行在宿主机上（无需 Docker、Lima 或任何虚拟机）：在同一台机器上运行服务、固定版本的 Autoloop Hub 和已构建的工作台，仅监听回环地址并信任本机所有者，无需 Alpaca 账户，也无需 Passkey。加固模式不受影响。在仓库根目录运行以下命令。
 
 ```text
-npm ci
-npm run build -w @patrick/web
+npm run setup
 npm run doctor
 npm start
 ```
 
-打开 `http://127.0.0.1:7777`。`npm run doctor` 是只读预检，会检查 Node、原生 SQLite 模块、前端构建、数据目录、固定版本的 Hub 以及 `codex`、`grok`、`dsh` 命令行，且不会打印密钥。AI 后端可设置 `PATRICK_MODEL_BASE_URL`、`PATRICK_MODEL_ID` 和 `PATRICK_MODEL_TOKEN` 直连 HTTP 模型，也可不设置而使用已登录的 `codex`、`grok` 或 `dsh`（用 `PATRICK_BACKEND` 指定）。在设置中填入 GitHub 个人访问令牌即可交付拉取请求（`GITHUB_TOKEN` 为后备）。飞书可选，使用 `FEISHU_APP_ID` 与 `FEISHU_APP_SECRET`。`npm run backup:local` 备份本机数据库，`npm run install:launchagent` 生成用户级 macOS LaunchAgent。完整变量见[本机快速开始](docs/operations/local-quickstart.md)。
+打开 `http://127.0.0.1:7777`。`npm run setup` 会在安装阶段自动检查 Node 与系统前置条件、安装或重建工作区依赖与原生 SQLite 模块、构建前端工作台、下载并用 SHA-256 校验固定版本的 Autoloop Hub 到数据目录，也可按需通过 `--with-cli codex,dsh` 或 `--with-feishu` 安装可选 CLI 与飞书 SDK。`npm run doctor` 是只读预检，会检查 Node、原生 SQLite 模块、前端构建、数据目录、固定版本的 Hub 以及 `codex`、`grok`、`dsh` 命令行，且不会打印密钥。AI 后端可设置 `PATRICK_MODEL_BASE_URL`、`PATRICK_MODEL_ID` 和 `PATRICK_MODEL_TOKEN` 直连 HTTP 模型，也可不设置而使用已登录的 `codex`、`grok` 或 `dsh`（用 `PATRICK_BACKEND` 指定）。在设置中填入 GitHub 个人访问令牌即可交付拉取请求（`GITHUB_TOKEN` 为后备）。飞书可选，使用 `FEISHU_APP_ID` 与 `FEISHU_APP_SECRET`。`npm run backup:local` 备份本机数据库，`npm run install:launchagent` 生成用户级 macOS LaunchAgent。完整变量见[本机快速开始](docs/operations/local-quickstart.md)。
 
 ### 运行源码演示
 
@@ -171,7 +170,7 @@ npm run test:unit
 - 已有飞书连接的重新配对与凭据轮换都走独立授权变更：新密钥由安全凭据入口暂存，变更会先排空仍在工作的连接、清掉旧绑定，再生效。
 - T10 已在真实飞书连接上验证飞书原生往返、Web 与飞书竞答和停用排空。签名 Mac 宿主上的飞书验收及完整 T25 工作路线仍待完成，其中包括真实 GitHub PR 交付。[飞书证据](docs/operations/feishu-setup-report.md) · [实现计划 §9.1](docs/plans/PAtrick技术实现计划.md#91-实施状态与发布证据)
 - T21 已在登记 Mac 上通过 VPN 检查，结论限于记录的目标和观察时间。[网络证据](docs/operations/network-report.md)
-- Codex CLI、Grok Build 与 DSH 曾在隔离的 Lima 执行器来宾中通过准入。三者均完成实时回合，并调用 Harness bundle，经受限 RPC 读回获准证据。各后端在目标 Mac 执行身份下的原生准入仍待验收。[历史来宾回执](docs/operations/evidence/executor-admission-guest.json)
+- Codex CLI、Grok Build 与 DSH 在目标 Mac 执行身份下的原生准入仍待验收。本机运行与安装路径均直接运行于宿主，不依赖 Docker、Lima 或任何虚拟机运行时。
 - 合成 Vault 演练已覆盖桌面账户和独立 Service 账户。已安装 Service 的桌面往返、编辑器退出和 Mac 重启后的补采，以及升级、卸载时的数据保全，仍待验收。[Vault 证据](docs/operations/obsidian-install-report.md)
 - 试点质量和维护耗时要用获准的实际工作留证。本地测试与设计画面覆盖实现样例。 [试点维护和发布门槛](docs/operations/维护手册.md)
 

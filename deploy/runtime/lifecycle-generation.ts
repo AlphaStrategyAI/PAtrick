@@ -49,9 +49,7 @@ export type InstalledGeneration = {
 };
 export type GenerationEnrollment = {
   installationId: string; hostId: string; identity: HostIdentity; target: DarwinTarget;
-  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode> & { lima?: GenerationNode };
-  /** Retained by the install registrar. It can be enrolled without changing existing signed generation orders. */
-  retiredLimaNode?: GenerationNode;
+  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode>;
   volume?: InstalledVolumeEnrollment;
   ownerLockNode?: GenerationNode;
   hubOwner?: Readonly<{ uid: number; gid: number }>;
@@ -1130,12 +1128,6 @@ function generationStorage(registration: GenerationEnrollment, suppliedOwner?: E
   }
   function upgradeBoundary(lease: Lease) {
     boundary(lease);
-    const { lima } = e.stores;
-    if (lima !== undefined && e.retiredLimaNode !== undefined) {
-      requireValue(canonicalize(lima) === canonicalize(e.retiredLimaNode));
-    }
-    const retired = lima === undefined ? e.retiredLimaNode : lima;
-    if (retired !== undefined) checkPinnedNode(join(e.root, 'lima'), retired, true);
   }
   function physical(g: InstalledGeneration) {
     checkPinnedNode(join(e.root, 'releases', g.packageSha256), g.releaseRoot, true);

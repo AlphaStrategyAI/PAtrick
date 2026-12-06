@@ -52,6 +52,9 @@ function describeEnv(name, value) {
   return 'set';
 }
 
+// 0. Runtime mode (zero Docker / zero Lima)
+add('ok', 'runtime mode', 'native host (no Docker or Lima required)');
+
 // 1. Node
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22) add('fail', 'node', `Node ${process.versions.node} is too old; Node >= 22 is required`);
@@ -67,13 +70,13 @@ try {
   db.close();
   add('ok', 'better-sqlite3', `native module loads (SQLite ${version})`);
 } catch (error) {
-  add('fail', 'better-sqlite3', `native module failed to load: ${error instanceof Error ? error.message.split('\n')[0] : String(error)} (try: npm ci or npm rebuild better-sqlite3)`);
+  add('fail', 'better-sqlite3', `native module failed to load: ${error instanceof Error ? error.message.split('\n')[0] : String(error)} (try: npm run setup or npm rebuild better-sqlite3)`);
 }
 
 // 3. Built web workbench
 const webIndex = process.env.PATRICK_WEB_DIST ? join(resolve(process.env.PATRICK_WEB_DIST), 'index.html') : join(root, 'apps/web/dist/index.html');
 if (existsSync(webIndex)) add('ok', 'web build', webIndex);
-else add('warn', 'web build', 'not built; `npm start` builds it on first run, or run: npm run build -w @patrick/web');
+else add('warn', 'web build', 'not built; run npm run setup (or npm start builds it on first run)');
 
 // 4. Data directory writable
 const dataDir = resolve(option('--data-dir') ?? process.env.PATRICK_DATA_DIR ?? join(homedir(), '.patrick', 'local'));
@@ -105,7 +108,7 @@ try {
     const candidates = [process.env.PATRICK_AUTOLOOP_SRC, '/tmp/agent-autoloop', join(dataDir, 'autoloop-hub-src')]
       .filter(Boolean).map((p) => resolve(p));
     const source = candidates.find((dir) => existsSync(join(dir, hub.entry)));
-    if (!source) add('warn', 'hub source', 'no pinned checkout yet; the service clones it into the data dir on first start (needs git and network)');
+    if (!source) add('warn', 'hub source', 'no pinned checkout yet; run npm run setup (or npm start downloads it on first run)');
     else {
       const bad = [];
       for (const [rel, expected] of Object.entries(hub.files ?? {})) {
@@ -123,9 +126,13 @@ try {
   add('fail', 'hub pin', `cannot read hub pin files: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-// 6. CLI detection
+// 6. CLI detection (including managed <dataDir>/tools/node_modules/.bin)
+const managedToolsBin = join(dataDir, 'tools', 'node_modules', '.bin');
+const cliEnv = existsSync(managedToolsBin) && !(process.env.PATH ?? '').split(':').includes(managedToolsBin)
+  ? { ...process.env, PATH: process.env.PATH ? `${process.env.PATH}:${managedToolsBin}` : managedToolsBin }
+  : process.env;
 function detect(cli) {
-  const probe = spawnSync(cli, ['--version'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const probe = spawnSync(cli, ['--version'], { encoding: 'utf8', timeout: 8000, env: cliEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   if (probe.error) return null;
   const line = `${probe.stdout ?? ''}${probe.stderr ?? ''}`.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
   return line.slice(0, 80) || 'installed';

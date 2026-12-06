@@ -170,6 +170,19 @@ export type LocalDirectPromptResult = {
   installGuide: string | null;
 };
 
+export function envWithManagedToolsPath(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const dataDir = baseEnv.PATRICK_DATA_DIR?.trim() || join(baseEnv.HOME?.trim() || homedir(), '.patrick', 'local');
+  const binDir = join(resolve(dataDir), 'tools', 'node_modules', '.bin');
+  if (!existsSync(binDir)) return baseEnv;
+  const currentPath = baseEnv.PATH ?? '';
+  const parts = currentPath.split(':').filter(Boolean);
+  if (parts.includes(binDir)) return baseEnv;
+  return {
+    ...baseEnv,
+    PATH: currentPath ? `${currentPath}:${binDir}` : binDir,
+  };
+}
+
 export async function detectLocalCli(
   backend: BackendId,
   options: {
@@ -182,7 +195,7 @@ export async function detectLocalCli(
   const spec = versionCommand(backend);
   const command = options.command?.trim() || spec.command;
   const result = await runCommand(command, spec.args, options.timeoutMs ?? DEFAULT_DETECT_TIMEOUT_MS, {
-    env: options.env ?? process.env,
+    env: envWithManagedToolsPath(options.env ?? process.env),
     signal: options.signal,
   });
   const versionLine = firstLine(result.stdout) || firstLine(result.stderr);
@@ -507,7 +520,7 @@ export class LocalDirectExecutor {
     route: ModelRoute | null,
     routeToken?: string,
   ): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...this.env, ...invocationEnv };
+    const env: NodeJS.ProcessEnv = { ...envWithManagedToolsPath(this.env), ...invocationEnv };
     if (route && routeToken) {
       env[route.tokenEnv] = routeToken;
     }

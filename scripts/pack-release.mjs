@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { lstat, mkdir, opendir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isForbiddenVmArtifactPath } from '../deploy/lib/deployment-templates.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS, sha256, validatePaths } from '../deploy/lib/release.mjs';
 
 const execute = promisify(execFile);
@@ -38,7 +39,7 @@ export async function packRelease({ sourceRoot, commit, version, arch, schema, o
     const match = /^(\d+) (\w+) ([a-f0-9]{40})\t(.+)$/.exec(line);
     if (!match) throw new Error('invalid git tree');
     return { mode: match[1], type: match[2], gitBlob: match[3], path: match[4] };
-  }).filter(({ path }) => !path.startsWith('deploy/lima/') && path !== 'scripts/start-executor-vm.mjs'
+  }).filter(({ path }) => !isForbiddenVmArtifactPath(path)
     && roots.some(root => root.endsWith('/') ? path.startsWith(root) : path === root)).sort((a, b) => a.path < b.path ? -1 : 1);
   validatePaths(entries.map(entry => entry.path));
   const files = [];
