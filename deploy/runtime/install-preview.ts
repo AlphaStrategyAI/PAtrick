@@ -14,7 +14,7 @@ import { bindRegistration, projectIdentity, sameIdentity, type HostIdentity } fr
 import { publishLaunchdPlists, systemLaunchDaemons, type LaunchDirectory } from '../host/launchd.js';
 import { applyHostRegistry, hostRegistryRoles, hostRegistryRoot, planHostRegistry, readHostRegistry,
   type HostRegistryPlan, type HostRegistryRegistration } from '../host/registry.js';
-import { renderCaddyLaunchdPlist, renderDeploymentTemplates, deploymentPaths, legacyGuestTemplate,
+import { renderCaddyLaunchdPlist, renderDeploymentTemplates, deploymentPaths,
   type DeploymentRegistration } from '../lib/deployment-templates.mjs';
 import { bindInstalledVolume, matchesInstalledNode, type InstalledVolume, type InstalledVolumeEnrollment } from '../lib/installed-volume.mjs';
 import {
@@ -40,11 +40,11 @@ type RoleOwner = Readonly<{ uid: number; gid: number }>;
  * digest, RP and deployment configuration before the endpoint exists. */
 export type InstallPreviewEnrollment = {
   installationId: string; releaseId: string; identity: HostIdentity; hostname: string; uid: number;
-  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode> & { lima?: GenerationNode };
+  root: string; rootNode: GenerationNode; stores: Record<Store, GenerationNode>;
   volume?: InstalledVolumeEnrollment;
   owner?: ExclusiveRuntimeStaging; ownerLockNode?: GenerationNode;
   node: { path: string; sha256: string }; expected: EmittedReleaseExpectation; policy: EmittedReleaseTrustPolicy;
-  targetSchema: number; reserveBytes: Record<Budget, number> & { lima?: number };
+  targetSchema: number; reserveBytes: Record<Budget, number>;
   firstGenerationId?: string;
   hubOwner?: RoleOwner;
   serviceOwner?: RoleOwner;
@@ -104,10 +104,7 @@ function exactDirectory(path: string, expected: readonly string[]) {
 function layout(e: AdmittedInstallEnrollment, root: string, empty: boolean, history: readonly string[] = []) {
   requireFact(root === e.root && e.deployment.instanceRoot === root);
   physical(root, e.rootNode, e.uid, e.volumeProof);
-  // Preserve the registered directory without walking its contents.
-  const retired = e.stores.lima;
-  if (retired !== undefined) physical(join(root, 'lima'), retired, e.uid, e.volumeProof);
-  if (empty) exactDirectory(root, retired === undefined ? stores : [...stores, 'lima']);
+  if (empty) exactDirectory(root, stores);
   for (const name of stores) {
     const path = join(root, name);
     physical(path, e.stores[name], e.uid, e.volumeProof);
@@ -427,16 +424,6 @@ async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: Runtime
   const planSha256 = digest({ format: 'patrick-first-install-preview-v3', ...plan,
     stores: Object.fromEntries(stores.map(name => [name, e.stores[name]])),
     reserveBytes: { releases: e.reserveBytes.releases, data: e.reserveBytes.data }, volumes, descriptors });
-  // Called only by journal evidence readback inside the verified published tree.
-  function publishedLegacyPlanSha256() {
-    const reserve = e.reserveBytes.lima;
-    const guest = receipt.materials.find(file => file.path === legacyGuestTemplate.path);
-    requireFact(guest && e.stores.lima?.device === e.stores.releases.device &&
-      reserve !== undefined && Number.isSafeInteger(reserve) && reserve > 0);
-    const requiredBytes = String(BigInt(volumes[0]!.requiredBytes) + BigInt(reserve));
-    return digest({ format: 'patrick-first-install-preview-v2', ...plan, stores: e.stores, reserveBytes: e.reserveBytes,
-      volumes: [{ roles: [...budgets, 'lima'], requiredBytes }], descriptors: [...descriptors, guest] });
-  }
   const confirm = () => {
     reportStage('LAYOUT');
     layout(e, lease.root, options.empty, options.history);
@@ -460,7 +447,7 @@ async function inspectLeasedInstall(e: AdmittedInstallEnrollment, lease: Runtime
     activeSchema: e.expected.activeSchema, targetSchema: e.targetSchema, volumes,
     ...(e.firstGenerationId === undefined ? {} : { firstGenerationId: e.firstGenerationId }),
     activationAuthorized: false, delegationAuthorized: false };
-  return { local, staging, receipt, confirm, confirmLaunchPath, publishedLegacyPlanSha256 };
+  return { local, staging, receipt, confirm, confirmLaunchPath };
 }
 
 export function installReleaseApproval(input: Pick<LocalPlan, 'installationId' | 'releaseId' | 'planSha256'>, operationId: string) {
@@ -711,7 +698,7 @@ Promise<LifecycleStatus | { status: 'approval-required' } | T> {
           return await withPublishedDeployment(receipt, { staging, releasesRoot, hubGroup, serviceGroup }, async () => {
             layout(e, lease.root, false);
             confirmLaunchPath();
-            requireFact(checked.local.planSha256 === planSha256 || checked.publishedLegacyPlanSha256() === planSha256);
+            requireFact(checked.local.planSha256 === planSha256);
             if (reconciling) {
               requireFact(!lstatSync(destination, { throwIfNoEntry: false }));
               exactDirectory(releasesRoot, [receipt.packageSha256]);

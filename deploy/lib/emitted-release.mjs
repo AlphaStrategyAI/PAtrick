@@ -8,7 +8,7 @@ import { matchesInstalledNode } from './installed-volume.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS as limits, sha256, validatePaths } from './release.mjs';
 
 import { autoloopHub, hasAutoloopHub, checkDeploymentRecord, deploymentPaths, deploymentRole, releaseProfile, nativeProfile, completeProfile, servicePreflight,
-  inventoryVersion, supportedInventoryVersions, legacyGuestTemplate, directoryPath, directoryRole, directoryIdentity, checkDirectoryTarget, checkDirectoryAuthority, directoryExports,
+  inventoryVersion, supportedInventoryVersions, isForbiddenVmArtifactPath, directoryPath, directoryRole, directoryIdentity, checkDirectoryTarget, checkDirectoryAuthority, directoryExports,
   directoryCommands, nativeSources, directoryHandshake, checkVaultKitClosure, vaultKitDirectories, vaultKitPaths } from './deployment-templates.mjs';
 
 export const paths = Object.freeze({
@@ -240,21 +240,16 @@ export function inspectBytes(files, { version, source, target, schema, inventory
   table(inv.files);
   const inventoryPaths = inv.files.map(row => row.path);
   hasAutoloopHub(inventoryPaths);
-  checkVaultKitClosure(inventoryPaths, complete && inv.schemaVersion >= 4);
-  const legacyGuest = complete && inv.schemaVersion < 6;
+  checkVaultKitClosure(inventoryPaths, complete);
+  check(!inventoryPaths.some(isForbiddenVmArtifactPath), 'vm or container artifact forbidden');
   if (complete) {
     const materialPaths = new Set(inventoryPaths);
-    check(materialPaths.has(legacyGuestTemplate.path) === legacyGuest, 'guest template does not match inventory version');
     if (v3) check(materialPaths.has(addon) && materialPaths.has(directoryPath), 'missing native material');
     for (const path of Object.values(deploymentPaths)) check(materialPaths.has(path), 'missing deployment template ' + path);
   }
   for (const r of inv.files) {
-    if (legacyGuest && r.path === legacyGuestTemplate.path) {
-      check(r.sha256 === legacyGuestTemplate.sha256 && r.role === legacyGuestTemplate.role && r.mode === '100644', 'legacy guest template mismatch');
-    } else {
-      checkDeploymentRecord(profile, r.path, r.mode, r.sha256);
-      check(r.role === role(r.path, profile) && r.mode === ((r.path === addon || (v3 && r.path === directoryPath)) ? '100755' : '100644'), 'material role/mode mismatch ' + r.path);
-    }
+    checkDeploymentRecord(profile, r.path, r.mode, r.sha256);
+    check(r.role === role(r.path, profile) && r.mode === ((r.path === addon || (v3 && r.path === directoryPath)) ? '100755' : '100644'), 'material role/mode mismatch ' + r.path);
     const data = files.get(r.path);
     check(data && data.length === r.bytes && sha256(data) === r.sha256, 'runtime material mismatch ' + r.path);
   }

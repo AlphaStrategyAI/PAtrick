@@ -102,12 +102,6 @@ export const releaseEvidencePlan = {
         kind: 'admission',
         pendingReason: '等待登记 Mac 在受测签名候选上取得原生执行回执、各后端读回与独立审核摘要。',
       },
-      {
-        id: 'executor-guest-evidence',
-        command: vitest('tests/admission/T09-evidence.test.ts'),
-        kind: 'admission',
-        note: '只核对历史来宾回执的环境、后端及摘要。原生准入另需登记 Mac 的实际读回。',
-      },
     ],
   },
   T10: {

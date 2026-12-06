@@ -9,9 +9,11 @@ export const deploymentPaths = Object.freeze({
   hub: 'deploy/launchd/com.patrick.autoloop-hub.plist',
   worker: 'deploy/launchd/com.patrick.autoloop-worker.plist',
 });
-// Retained for signed inventories 2–5 and their published install receipts.
-export const legacyGuestTemplate = Object.freeze({ path: 'deploy/lima/executor.yaml', role: 'lima-executor-template',
-  sha256: '1e54d49f3f691d9735f837a7b9c91caae286f6822e51f5f798a93926b4f44a13' });
+export function isForbiddenVmArtifactPath(path) {
+  return path.startsWith('deploy/lima/')
+    || path === 'scripts/start-executor-vm.mjs'
+    || /(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?\.ya?ml|\.dockerignore|lima\.ya?ml)$/iu.test(path);
+}
 export const servicePreflight = Object.freeze({
   source: 'deploy/host-controller/service-bootstrap.ts',
   path: 'runtime/service-bootstrap-v1.mts',
@@ -74,7 +76,6 @@ const templates = new Map([
     [vaultKitRoot + path, [path === 'manifest.json' ? 'vault-kit-manifest' : 'vault-kit-asset', digest]]),
 ]);
 const byDigest = new Map([...templates].map(([path, [, digest]]) => [digest, path]));
-byDigest.set(legacyGuestTemplate.sha256, legacyGuestTemplate.path);
 const jobs = ['service', 'hub', 'worker'];
 
 export const nativeProfile = 'deployment-complete-native-v3';
@@ -108,18 +109,17 @@ const hashValue = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(va
 const byteCount = value => Number.isSafeInteger(value) && value > 0 && value <= 16 * 1024 * 1024;
 function requireDirectory(value) { if (!value) throw new Error('RUNTIME_DIRECTORY_MATERIAL_INVALID'); }
 export function completeProfile(profile) { return profile === 'deployment-complete' || profile === nativeProfile; }
-// Oldest first: the original inventory, the Vault kit, then the host-only deployment.
+// Only native, VM-free inventories are supported.
 const inventoryVersions = Object.freeze({
   'runtime-only': Object.freeze([1]),
-  'deployment-complete': Object.freeze([2, 4, 6]),
-  [nativeProfile]: Object.freeze([3, 5, 7]),
+  'deployment-complete': Object.freeze([6]),
+  [nativeProfile]: Object.freeze([7]),
 });
 export function supportedInventoryVersions(profile) {
   return inventoryVersions[releaseProfile(profile)];
 }
-export function inventoryVersion(profile, legacy = false) {
-  const versions = supportedInventoryVersions(profile);
-  return legacy ? versions[0] : versions.at(-1);
+export function inventoryVersion(profile) {
+  return supportedInventoryVersions(profile).at(-1);
 }
 
 // Only normalized relative arguments reach the private compile directory. The
@@ -296,6 +296,9 @@ export function checkVaultKitClosure(paths, required) {
   if (!required && selected.size) throw new Error('Vault kit profile/mode/content mismatch');
 }
 export function checkDeploymentRecord(profile, path, mode, digest) {
+  if (isForbiddenVmArtifactPath(path)) {
+    throw new Error('vm/container artifact forbidden: ' + path);
+  }
   const template = templates.get(path);
   if (template) {
     if (!completeProfile(profile) || mode !== '100644' || digest !== template[1]) {

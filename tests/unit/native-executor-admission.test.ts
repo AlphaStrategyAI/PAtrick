@@ -115,7 +115,8 @@ describe('native executor admission', () => {
     });
     for (const receipt of [
       { backend: 'codex', version: '1.2.3', liveTerminal: true },
-      { environment: 'lima', status: 'verified', exitCode: 0 },
+      { environment: 'docker', status: 'verified', exitCode: 0 },
+      { environment: 'vm-guest', status: 'verified', exitCode: 0 },
       { backends: ['blocked', 'blocked', 'blocked'], exitCode: 0 },
       { format: 'patrick-native-executor-acceptance-v1', evidenceSha256 },
     ]) {

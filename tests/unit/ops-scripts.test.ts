@@ -24,9 +24,28 @@ it('doctor reports OK, summarises PATRICK_* env and never prints secret values',
   expect(run.stderr).not.toContain(secret);
   const report = JSON.parse(run.stdout) as { ok: boolean; env: { name: string; value: string }[]; results: { name: string; level: string }[] };
   expect(report.ok).toBe(true);
+  expect(run.stdout).toContain('native host');
   expect(report.env).toContainEqual({ name: 'PATRICK_MODEL_TOKEN', value: 'set' });
   expect(report.env).toContainEqual({ name: 'PATRICK_PORT', value: '7777' });
+  expect(report.results.find(r => r.name === 'runtime mode')?.level).toBe('ok');
   expect(report.results.find(r => r.name === 'better-sqlite3')?.level).toBe('ok');
+});
+
+it('doctor detects optional CLI binaries installed under <dataDir>/tools/node_modules/.bin', async () => {
+  const data = join(dir, 'data');
+  const binDir = join(data, 'tools', 'node_modules', '.bin');
+  mkdirSync(binDir, { recursive: true });
+  const fakeCodex = join(binDir, 'codex');
+  const { chmodSync, writeFileSync } = await import('node:fs');
+  writeFileSync(fakeCodex, '#!/bin/sh\necho "codex-managed 9.9.9"\n');
+  chmodSync(fakeCodex, 0o755);
+  const run = spawnSync(process.execPath, [script('doctor.mjs'), '--json', '--data-dir', data], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: '/usr/bin:/bin' },
+  });
+  expect(run.status).toBe(0);
+  const report = JSON.parse(run.stdout) as { results: { name: string; level: string; detail: string }[] };
+  expect(report.results).toContainEqual({ name: 'cli:codex', level: 'ok', detail: 'codex-managed 9.9.9' });
 });
 
 it('doctor fails hard when the data directory is not writable', () => {

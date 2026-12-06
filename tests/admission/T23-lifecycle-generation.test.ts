@@ -24,10 +24,8 @@ import { createInstalledCli } from '../../deploy/runtime/cli.js';
 import { createFirstInstallCli, createRuntimeProvisioning } from '../../deploy/runtime/composition.js';
 import { autoloopHubDatabase, autoloopHubDirectory, canRestoreOldRelease, createGenerationReader, createGenerationStore,
   installedUpgradePlanSha256 } from '../../deploy/runtime/lifecycle-generation';
-import type { GenerationEnrollment, GenerationOrder, InstalledGeneration, UpgradePreview, UpgradeReleaseEnrollment } from '../../deploy/runtime/lifecycle-generation';
+import type { GenerationEnrollment, GenerationOrder, InstalledGeneration, UpgradeReleaseEnrollment } from '../../deploy/runtime/lifecycle-generation';
 import { createLifecycleJournal, installedLifecycleVolume, type LifecycleRegistration } from '../../deploy/runtime/lifecycle-journal.js';
-import { offlineSignedFixture } from '../support/emitted-runtime-fixture.js';
-import { readLegacyRuntimeFixture } from '../support/legacy-runtime-fixture.js';
 
 const temporary: string[] = [];
 afterEach(() => {
@@ -315,7 +313,7 @@ function enrollRemountedVolume(fixture: ReturnType<typeof host>) {
 }
 
 async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'credentialDirectory', nativeHub = false,
-  releases?: RegisteredFixtureRelease[], pinRetired = false, remountedVolume = false) {
+  releases?: RegisteredFixtureRelease[], remountedVolume = false) {
   const h = await nativeHostWithPackages(false, releases);
   const dataRoot = join(h.root, 'data', 'one');
   if (nativeHub) {
@@ -329,12 +327,6 @@ async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'cre
   const store = createGenerationStore(h.e, h.owner, h.signer);
   const { current } = await store.select(h.signed(store.order('install', null, 'one')));
   expect(current).not.toBeNull();
-  if (pinRetired) {
-    const retired = directory(h.root, 'lima');
-    writeFileSync(join(retired, 'existing-data'), 'preserve');
-    // The original install registrar supplies the retained pin after the generation was signed.
-    h.e.retiredLimaNode = node(retired);
-  }
   const origin = 'https://preview.example.test:8443';
   const expected = h.e.releases[1].expected;
   const targetSchema = expected.schema.max;
@@ -354,36 +346,13 @@ async function installedUpgradeFixture(mismatchedStorage?: 'databasePath' | 'cre
     registration: input.registration, upgradePreview: input.upgradePreview };
 }
 
-type LegacyCase = 'predecessor' | 'successor';
-async function registeredUpgrade(cutFault: boolean | string, legacyCase?: LegacyCase, remountedVolume = false) {
-  const legacy = legacyCase && readLegacyRuntimeFixture();
-  let packages: RegisteredFixtureRelease[] | undefined;
-  if (legacy) {
-    const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'generation-candidates-'));
-    temporary.push(dir);
-    const current = await offlineSignedFixture(join(dir, 'native'), 'arm64', 'deployment-complete');
-    const prior = { archive: legacy.archive, release: { expected: legacy.expected, policy: legacy.policy } };
-    const native = { archive: current.path, release: { expected: current.expected, policy: current.policy } };
-    packages = legacyCase === 'predecessor' ? [prior, native] : [native, prior];
-  }
-  const successor = legacyCase ? undefined : inputs[1];
-  const fixture = await installedUpgradeFixture(undefined, true, packages, legacyCase === 'predecessor', remountedVolume);
+async function registeredUpgrade(cutFault: boolean | string, remountedVolume = false) {
+  const successor = inputs[1];
+  const fixture = await installedUpgradeFixture(undefined, true, undefined, remountedVolume);
   const { expected, targetSchema, current, root, args, owner, e } = fixture;
   const previewResult = await fixture.cli.run(args);
-  let preview: UpgradePreview;
-  if (legacyCase === 'successor') {
-    expect(previewResult).toMatchObject({ status: 'blocked', code: 'UPGRADE_PREVIEW_BLOCKED' });
-    // Retain the exact preview an older controller could already have approved.
-    const { manifest } = JSON.parse(legacy!.archive.toString());
-    const priorPlan = { installationId: e.installationId, currentGenerationId: current.order.generation.id,
-      currentSelectionSha256: current.sha256, currentPackageSha256: current.order.generation.packageSha256,
-      currentSchema: current.order.generation.schema, targetSchema, packageSha256: expected.packageSha256,
-      manifestSha256: sha256(Buffer.from(canonicalize(manifest))), activationAuthorized: false as const };
-    preview = { ...priorPlan, planSha256: sha256(Buffer.from(canonicalize({ format: 'patrick-upgrade-preview-v1', ...priorPlan }))) };
-  } else {
-    expect(previewResult).toMatchObject({ status: 'preview' });
-    preview = previewResult.upgradePreview!;
-  }
+  expect(previewResult).toMatchObject({ status: 'preview' });
+  const preview = previewResult.upgradePreview!;
   const keys = generateKeyPairSync('ed25519');
   const authority = {
     keyId: 'upgrade-fixture',
@@ -435,10 +404,7 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
   const masterKeyPath = join(fixture.dataRoot, autoloopHubDirectory, 'master.key');
   if (successor?.researchCanary) writeFileSync(masterKeyPath, masterKey, { mode: 0o600 });
   const initializer = join(root, 'releases', current.order.generation.packageSha256, autoloopHub.root, autoloopHub.initializer);
-  const initializerSource = legacyCase === 'successor'
-    ? Buffer.from(JSON.parse(legacy!.archive.toString()).files.find(({ path }: { path: string }) =>
-      path === autoloopHub.root + '/' + autoloopHub.initializer).data, 'base64')
-    : readFileSync(initializer);
+  const initializerSource = readFileSync(initializer);
   expect(sha256(initializerSource)).toBe(autoloopHub.files[autoloopHub.initializer]);
   const initializerCode = Buffer.from(stripTypeScriptTypes(initializerSource.toString())).toString('base64');
   const { View, evolve } = await import('data:text/javascript;base64,' + initializerCode) as {
@@ -548,49 +514,6 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
     expect(await cli(differentLifecycle).run(command)).toMatchObject({ status: 'blocked', code: 'HOST_IDENTITY_MISMATCH' });
   }
   const publicationRecord = join(root, 'staging', '.upgrade-upgrade.published.json');
-  const admissionBlocked = { status: 'blocked', code: 'UPGRADE_RELEASE_ADMISSION_FAILED' };
-  if (legacyCase === 'successor') {
-    const stageRoot = join(root, 'staging');
-    const baseline = readdirSync(stageRoot);
-    expect(await cli().run(execute)).toMatchObject(admissionBlocked);
-    expect(readdirSync(stageRoot)).toEqual(baseline);
-    expect(lstatSync(releasePath, { throwIfNoEntry: false })).toBeUndefined();
-    expect(await cli().run(readback)).toMatchObject(admissionBlocked);
-
-    // Reconstruct a publication that the signed claim had already produced before retirement.
-    const stage = join(stageRoot, 'historical');
-    const candidate = await verifyEmittedRuntimeCandidate(join(root, 'packages', expected.packageSha256 + '.json'),
-      { expected, policy: legacy!.policy, staging: owner });
-    await stageVerifiedEmittedRuntime(candidate, { staging: owner, destination: stage });
-    renameSync(stage, releasePath);
-    expect(await cli().run(readback)).toMatchObject(admissionBlocked);
-    const receipt = { packageSha256: expected.packageSha256, manifestSha256: candidate.manifestSha256,
-      cutManifestSha256: captured.outcome.manifestHash };
-    writeFileSync(publicationRecord, canonicalize({ format: 'patrick-upgrade-publication-v1', claimSha256: subject.claimSha256,
-      planSha256, fenceReceiptId: 'closed', releaseNode: node(releasePath), receipt }), { mode: 0o600 });
-    const history = readFileSync(publicationRecord);
-    expect(await cli().run(readback)).toMatchObject({ code: 'UPGRADE_RELEASE_PUBLISHED', upgradeRelease: receipt });
-    for (const command of [execute, prepare, publish]) expect(await cli().run(command)).toMatchObject(admissionBlocked);
-    expect(readdirSync(stageRoot)).toEqual(['.upgrade-upgrade.published.json']);
-    expect(readFileSync(publicationRecord)).toEqual(history);
-    expect(readdirSync(join(root, 'data'))).toEqual([base.generationId]);
-    expect(readFileSync(join(root, 'current'))).toEqual(pointerBefore);
-    return;
-  }
-  if (legacyCase === 'predecessor') {
-    const retired = join(root, 'lima');
-    const saved = join(fixture.fixture, 'saved-lima');
-    renameSync(retired, saved);
-    for (const state of ['missing', 'replacement']) {
-      if (state === 'replacement') mkdirSync(retired, { mode: 0o700 });
-      expect(await fixture.cli.run(args)).toMatchObject({ status: 'blocked', code: 'UPGRADE_PREVIEW_BLOCKED' });
-      expect(await cli().run(execute)).toMatchObject(admissionBlocked);
-      expect(lstatSync(releasePath, { throwIfNoEntry: false })).toBeUndefined();
-      expect(readFileSync(join(saved, 'existing-data'), 'utf8')).toBe('preserve');
-    }
-    rmSync(retired, { recursive: true });
-    renameSync(saved, retired);
-  }
   expect(await cli().run(readback)).toMatchObject({ status: 'uncertain', code: 'UPGRADE_RELEASE_PENDING' });
   const published = await cli().run(execute);
   expect(published).toMatchObject({ status: 'uncertain', code: 'UPGRADE_RELEASE_PUBLISHED', upgradeRelease: {
@@ -604,14 +527,6 @@ async function registeredUpgrade(cutFault: boolean | string, legacyCase?: Legacy
   expect(await cli().run(execute)).toEqual(published);
   expect(await cli().run(readback)).toMatchObject({ code: 'UPGRADE_RELEASE_PUBLISHED' });
   expect(node(releasePath)).toEqual(releaseNode);
-  if (legacyCase === 'predecessor') {
-    expect(preview.currentPackageSha256).toBe(legacy!.expected.packageSha256);
-    const installedArchive = join(root, 'packages', preview.currentPackageSha256 + '.json');
-    expect(readFileSync(installedArchive)).toEqual(legacy!.archive);
-    expect(readFileSync(join(root, 'lima', 'existing-data'), 'utf8')).toBe('preserve');
-    expect(readFileSync(join(root, 'current'))).toEqual(pointerBefore);
-    return;
-  }
   const stagedData = join(root, 'staging', '.upgrade-upgrade.data');
   const prepared = await cli().run(prepare);
   const legacyPreparationPath = join(root, 'staging', '.upgrade-upgrade.prepared.json');
@@ -792,44 +707,7 @@ test.skipIf(inputs.length === 0).each([false, true, 'empty-log', 'answer-mismatc
   'a registered upgrade publishes a signed successor against the frozen cut (cut fault: %s)', fault => registeredUpgrade(fault), 720_000);
 
 test.skipIf(inputs.length === 0 || process.platform !== 'darwin')(
-  'prepares a signed upgrade after APFS device renumbering', () => registeredUpgrade(false, undefined, true), 720_000);
-
-test.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64').each(['predecessor', 'successor'] as const)(
-  'the registered upgrade CLI enforces inventory and retained layout for a frozen legacy %s',
-  role => registeredUpgrade(false, role), 120_000);
-
-test.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')(
-  'the host CLI previews a native upgrade from the verified predecessor without opening the service', async () => {
-    const materials = mkdtempSync(join(realpathSync.native(tmpdir()), 'generation-preview-'));
-    temporary.push(materials);
-    const legacy = readLegacyRuntimeFixture();
-    const native = await offlineSignedFixture(join(materials, 'native'), 'arm64', 'deployment-complete');
-    const fixture = await installedUpgradeFixture(undefined, true, [
-      { archive: legacy.archive, release: { expected: legacy.expected, policy: legacy.policy } },
-      { archive: native.path, release: { expected: native.expected, policy: native.policy } },
-    ], true);
-    const { registration, upgradePreview, args, current, root, dataRoot } = fixture;
-    const cli = createFirstInstallCli({ ...registration, upgradePreview });
-    const pointer = join(root, 'current');
-    const service = join(dataRoot, 'service.sqlite');
-    const currentBytes = readFileSync(pointer);
-    const serviceDigest = sha256(readFileSync(service));
-    const preview = await cli.run(args);
-    expect(preview).toMatchObject({ status: 'preview', code: 'UPGRADE_PREVIEW', exitCode: 0,
-      upgradePreview: { currentSelectionSha256: current.sha256, currentPackageSha256: legacy.expected.packageSha256,
-        packageSha256: native.expected.packageSha256, activationAuthorized: false } });
-    expect(preview).toEqual(await fixture.cli.run(args));
-    expect(await cli.run([...args, '--execute', '--operation', 'upgrade'])).toMatchObject({ status: 'unavailable' });
-
-    const misplaced = createFirstInstallCli({ ...registration, dataRoot: join(root, 'data'), upgradePreview });
-    expect(await misplaced.run(args)).toMatchObject({ status: 'blocked', code: 'UPGRADE_PREVIEW_BLOCKED' });
-    renameSync(join(root, 'lima'), join(root, 'retained-guest'));
-    directory(root, 'lima');
-    expect(await cli.run(args)).toMatchObject({ status: 'blocked', code: 'UPGRADE_PREVIEW_BLOCKED' });
-    expect(readFileSync(join(root, 'retained-guest', 'existing-data'), 'utf8')).toBe('preserve');
-    expect(readFileSync(pointer)).toEqual(currentBytes);
-    expect(sha256(readFileSync(service))).toBe(serviceDigest);
-  }, 120_000);
+  'prepares a signed upgrade after APFS device renumbering', () => registeredUpgrade(false, true), 720_000);
 
 test.skipIf(inputs.length === 0)('installed upgrade previews a pinned signed successor from the confirmed generation', async () => {
   const fixture = await installedUpgradeFixture();

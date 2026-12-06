@@ -76,7 +76,7 @@ test('honors an enrolled loopback-only Caddy listener without altering previous 
   expect(() => renderDeploymentTemplates(sources, invalid)).toThrow('invalid deployment Caddy listener');
 });
 
-function fixture(legacyGuest = false) {
+function fixture(forbiddenVmFiles = false) {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-t23-'));
   temporary.push(root);
   const source = join(root, 'source');
@@ -84,11 +84,13 @@ function fixture(legacyGuest = false) {
   writeFileSync(join(source, 'package.json'), '{"name":"fixture","version":"1.2.3"}\n');
   writeFileSync(join(source, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
   writeFileSync(join(source, 'deploy/Caddyfile'), 'localhost\n');
-  if (legacyGuest) {
+  if (forbiddenVmFiles) {
     mkdirSync(join(source, 'deploy/lima'));
     mkdirSync(join(source, 'scripts'));
     writeFileSync(join(source, 'deploy/lima/executor.yaml'), 'arch: default\n');
     writeFileSync(join(source, 'scripts/start-executor-vm.mjs'), '// retired launcher\n');
+    writeFileSync(join(source, 'Dockerfile'), 'FROM node:22\n');
+    writeFileSync(join(source, 'docker-compose.yml'), 'services: {}\n');
   }
   const git = (...args: string[]) => execFileSync('git', args, { cwd: source, encoding: 'utf8' }).trim();
   git('init', '-q'); git('add', '.');
@@ -128,12 +130,12 @@ describe('T23 finite release candidates', () => {
     expect(() => requireInstallableRelease(verified)).toThrow(/runtime-unavailable/);
     expect(() => requireInstallableRelease({ installable: true })).toThrow(/unverified/);
   });
-  it('omits retired guest files even when packaging a source tree that still contains them', async () => {
+  it('omits forbidden VM and container files even when packaging a source tree that contains them', async () => {
     const f = fixture(true);
     await packRelease(f.options);
     const bundle = signed(f);
     for (const table of [bundle.manifest.inputs, bundle.manifest.artifacts, bundle.files]) {
-      expect(table.some((r: { path: string }) => /deploy\/lima\/|start-executor-vm/.test(r.path))).toBe(false);
+      expect(table.some((r: { path: string }) => /deploy\/lima\/|start-executor-vm|Dockerfile|docker-compose\.ya?ml/i.test(r.path))).toBe(false);
     }
   });
   it('rejects unsigned, untrusted and substituted candidate bytes', async () => {

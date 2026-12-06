@@ -1,7 +1,8 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runDependencyInstall } from './install-deps.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const startMode = process.argv.includes('--start');
@@ -19,19 +20,34 @@ const serviceArgs = [
 ];
 
 if (startMode) {
-  const webIndex = resolve(root, 'apps/web/dist/index.html');
-  if (!existsSync(webIndex)) {
-    execFileSync('npm', ['run', 'build', '-w', '@patrick/web'], { cwd: root, stdio: 'inherit' });
+  const setup = await runDependencyInstall({
+    skipNpm: true,
+    skipHub: Boolean(process.env.PATRICK_HUB_URL?.trim()),
+    quietOnOk: true,
+  });
+  if (!setup.ok) {
+    process.exitCode = 1;
+    process.exit(1);
+  }
+  const childEnv = {
+    ...process.env,
+    PATRICK_PROFILE: process.env.PATRICK_PROFILE ?? 'local',
+    PATRICK_HOST: host,
+    PATRICK_PORT: port,
+  };
+  if (existsSync(setup.toolsBin)) {
+    const currentPath = childEnv.PATH ?? '';
+    if (!currentPath.split(':').includes(setup.toolsBin)) {
+      childEnv.PATH = currentPath ? `${currentPath}:${setup.toolsBin}` : setup.toolsBin;
+    }
+  }
+  if (setup.hubSource && !childEnv.PATRICK_AUTOLOOP_SRC?.trim()) {
+    childEnv.PATRICK_AUTOLOOP_SRC = setup.hubSource;
   }
   const child = spawn(process.execPath, serviceArgs, {
     cwd: root,
     stdio: 'inherit',
-    env: {
-      ...process.env,
-      PATRICK_PROFILE: process.env.PATRICK_PROFILE ?? 'local',
-      PATRICK_HOST: host,
-      PATRICK_PORT: port,
-    },
+    env: childEnv,
   });
   const forward = (signal) => {
     if (child.exitCode === null && child.signalCode === null) child.kill(signal);

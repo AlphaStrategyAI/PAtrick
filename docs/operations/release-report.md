@@ -1,6 +1,6 @@
 # 发布候选包与验签记录
 
-目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版完全取消 Lima 和其他虚拟机路径，安装、启动、按需执行和回退均走 macOS 原生路径。[首项真实验收](维护手册.md#首项真实验收) · [历史来宾回执](evidence/executor-admission-guest.json)
+目标是从一个签名入口安装到一台已登记的 Mac。入口自动选择 `arm64` 或 `x64`，随包提供固定 Node、匹配架构和 ABI 的 SQLite 原生模块、Web 及 Autoloop，并配置 `launchd`、本机同源 HTTPS、本人通行密钥和本机签名 RecoverySet。首版彻底移除 Docker、Lima 与一切虚拟机和容器依赖，安装、启动、按需执行和回退均走本机原生路径。[首项真实验收](维护手册.md#首项真实验收)
 
 `source-candidate` 的 `installable` 仍为 `false`。T23 已签出 `1c405a61` 的双架构运行时和统一安装包。登记 Mac 已完成 `d7f1043` 实例的签名停机读回，并准备和落盘 `1c405a61` 的后继代次。代次切换、统一入口系统域安装、零 CLI 首登、原生 Codex 和重启续用仍待验收。[候选签名回执](evidence/t23-signed-darwin-1c405a61.json) · [实机停机回执](evidence/t23-installed-stop-d35a50c2.json) · [升级准备回执](evidence/t23-installed-upgrade-preparation-1c405a61.json)
 
@@ -87,13 +87,11 @@ node scripts/pack-release.mjs . FULL_COMMIT VERSION x64 SCHEMA_MIN SCHEMA_MAX /p
 
 源码候选从根配置、依赖锁、apps、packages、deploy、scripts 选取输入。路径、Git blob、SHA-256、字节数和普通文件权限进入清单。Git symlink、危险或大小写歧义路径、`.node`、`node_modules` 和 `dist` 等输入拒绝打包。`patrick-lock-sbom-v1` 记录锁文件依赖。T23 的安装载荷另须列出两种架构各自随包的运行时、宿主控制器与 HTTPS 组件，并按签名清单核对实际文件。
 
-历史候选把 `deploy/lima/executor.yaml` 作为源码材料归档，读回同一已发布操作时按原签名清单验签。新原生候选的源码与部署清单须排除来宾配方、镜像和启动器。首装预览只计算当前发行与本机数据所需空间。已有实例按登记身份保全遗留目录，针对当前原生布局重新预览和批准。T09 对实际执行账户另行验收宿主权限，并将回执绑定受测候选。[T23 安装与升级](../plans/PAtrick技术实现计划.md#t23-总安装器和升级)
+打包器与准入链路彻底禁用所有 Docker、Lima 及虚拟机/容器构件：`isForbiddenVmArtifactPath` 会拒绝 `deploy/lima/**`、`start-executor-vm*`、`Dockerfile*`、`docker-compose*.yml` 等路径，并拒绝 v2/v4 预原生清单与遗留来宾字段。首装预览只计算当前发行与本机数据所需空间。T09 对实际执行账户另行验收宿主权限，并将回执绑定受测候选。[T23 安装与升级](../plans/PAtrick技术实现计划.md#t23-总安装器和升级)
 
-### 历史来宾清单读回
+### 零虚拟机 / 零容器门禁验证
 
-验收兼容性时，使用新打包器上线前留存的已签名包及独立摘要。先在旧代次仍被选中时，从已登记的入口验证原生后继包。再分别检查旧包可凭原签名读回，以及新签名、首装和后继发布会拒绝使用旧清单。对响应丢失的旧安装，核对原操作 ID、签名日志和落盘文件，确认对账后只有一次发布。
-
-2026-12-02，在 `arm64` Mac 的隔离目录用冻结的 v4 签名包和公钥固定值完成五项兼容回归。测试核对了原生首装容量、旧 v2 操作的读回与迟到回执、旧清单的新签名和发布拒绝，以及登记目录身份变化时停止升级。冻结包使用测试签名。登记 Mac 的正式切换、RecoverySet 读回及重启仍待实际验收。[首装回归](../../tests/admission/T23-emitted-candidate.test.ts) · [升级回归](../../tests/admission/T23-lifecycle-generation.test.ts)
+打包前与签名前均复验源码清单和产物清单中不存在任何 Lima 或 Docker 构件，同时校验缺失 Vault Kit 或旧版本清单会被稳定拒绝。[首装回归](../../tests/admission/T23-emitted-candidate.test.ts) · [升级回归](../../tests/admission/T23-lifecycle-generation.test.ts)
 
 ## 验签与证据
 
@@ -158,7 +156,7 @@ T09 实测后，将脱敏回执放在 `evidence/native-executor-acceptance.json`
 
 每项 `readbacks` 附 `actualLaunch`、`terminalAndTool`、`fileBoundary`、`networkBoundary`、`processTreeStop`、`usage`。Codex 加 `restartAndContinue`，Grok 加 `sandboxPolicy`，DSH 加 `headlessProfile`。每条记录都使用不同的文件和内容摘要，以 `{ path, sha256 }` 指向 `evidence/native-executor/<backend>/` 内的文件。`actualLaunch` 使用 JSON，记录 `backend`、已登记账户 `registered` 和实际进程 `process`；两项都包含 `uid`、`gid` 和 `administrator: false`。执行 UID 必须区别于 Service 和桌面 UID。审核时核对获准快照、输出与网络可用，非授权访问被拒，取消后的整棵进程树已停。用量未提供时在实测记录中保留 `unknown`。
 
-审核员核对原始读回和实际受测签名包后，将回执原始字节的 SHA-256 写入独立 `trusted-pins.json` 的 `nativeExecutorAcceptanceSha256`，并在两组架构记录中填写与 `expected`、`policy` 同级的 `manifestSha256`。采集和严格检查使用独立审核的清单摘要。发布前再次验签并按实际包与清单摘要复核。仅有历史来宾回执、安装版本或测试退出码时，原生准入保持待验。[采集命令](维护手册.md#发布复核)
+审核员核对原始读回和实际受测签名包后，将回执原始字节的 SHA-256 写入独立 `trusted-pins.json` 的 `nativeExecutorAcceptanceSha256`，并在两组架构记录中填写与 `expected`、`policy` 同级的 `manifestSha256`。采集和严格检查使用独立审核的清单摘要。发布前再次验签并按实际包与清单摘要复核。仅有安装版本或测试退出码时，原生准入保持待验。[采集命令](维护手册.md#发布复核)
 
 ### 从验收产物发布
 

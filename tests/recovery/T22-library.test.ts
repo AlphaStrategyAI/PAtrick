@@ -1,5 +1,6 @@
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync, renameSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { test, expect, vi, afterEach } from 'vitest';
@@ -87,7 +88,7 @@ function addEvent(database: ReturnType<typeof openDatabase>, value: WithdrawalEn
   );
 }
 function fixture() {
-  const root = mkdtempSync('/private/tmp/patrick-T22-library-');
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'patrick-T22-library-'));
   const service = openDatabase(join(root, 'service.sqlite'));
   const hub = openDatabase(join(root, 'hub.sqlite'));
   for (const database of [service, hub]) database.prepare("INSERT INTO hub_snapshots VALUES ('hub',9,'{}',?)").run(stamp);

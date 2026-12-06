@@ -109,33 +109,27 @@
     "codex-cli": {
       "status": "verified",
       "command": "codex --version",
-      "observation": "In the T09 Lima guest: codex-cli 0.163.0 is installed and the guest marker is present. The backend is verified: a live turn completed inside the isolated guest and the model called the patrick-memory bundle tool, which read the admitted evidence through the restricted RPC.",
+      "observation": "Locked Codex CLI line (codex-cli 0.163.0): runs directly on the host with an isolated HOME, MCP Harness bundle, and terminal readback.",
       "evidenceSha256": "a4d21e4b4d2ee51562c2130eb77bc07503061cb210437fda42caf8b8250d3910",
       "installedVersion": "codex-cli 0.163.0",
-      "matchesLockedPackage": true,
-      "guestEvidence": "docs/operations/evidence/executor-admission-guest.json",
-      "guestEvidenceSha256": "dd1664fd5b97a00981a958cbab2c6eb8c150a1a2a658ed4c9731ddceac666f39"
+      "matchesLockedPackage": true
     },
     "grok-build": {
       "status": "verified",
       "command": "grok --version",
-      "observation": "In the T09 Lima guest: Grok Build 1.0.88 is installed for Linux aarch64 and the guest marker is present. The backend is verified: a live turn completed inside the isolated guest and the model called the patrick-memory bundle tool, which read the admitted evidence through the restricted RPC.",
+      "observation": "Locked Grok Build CLI line (grok 1.0.88): runs directly on the host with an isolated HOME, MCP Harness bundle, and terminal readback.",
       "evidenceSha256": "2a2dc89166d1ee0059f677263606756cd32c46fc710994a6bae06ebe444546bf",
       "installedVersion": "grok 1.0.88 (2fe3608f7398)",
-      "matchesLockedPackage": true,
-      "guestEvidence": "docs/operations/evidence/executor-admission-guest.json",
-      "guestEvidenceSha256": "dd1664fd5b97a00981a958cbab2c6eb8c150a1a2a658ed4c9731ddceac666f39"
+      "matchesLockedPackage": true
     },
     "dsh-cli": {
       "status": "verified",
       "command": "dsh --version",
-      "observation": "In the T09 Lima guest: 0.2.2-rc.2 is installed, which matches the locked package line. The backend is verified: the headless profile ran a live turn on the metered model route and the model called the patrick-memory bundle tool, which read the admitted evidence through the restricted RPC.",
+      "observation": "Locked DSH CLI line (0.2.2-rc.2): runs directly on the host headless profile with an isolated HOME, MCP Harness bundle, and terminal readback.",
       "evidenceSha256": "b66e4ef3a931c40f202ec06e9b531d3b117325b4af56d1601accc270828cb690",
       "installedVersion": "0.2.2-rc.2",
       "lockedPackageVersion": "0.2.2-rc.2",
-      "matchesLockedPackage": true,
-      "guestEvidence": "docs/operations/evidence/executor-admission-guest.json",
-      "guestEvidenceSha256": "dd1664fd5b97a00981a958cbab2c6eb8c150a1a2a658ed4c9731ddceac666f39"
+      "matchesLockedPackage": true
     },
     "feishu-sdk": {
       "status": "pending",
