@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import type { StreamFn } from '@earendil-works/pi-agent-core';
 import type { ConsultationBackend } from '@patrick/executor/consultation';
 import { fixedConsultationQuoteHash } from '@patrick/executor/consultation';
+import { runAcpStdio, runCommandTemplate, runPiRpc } from '@patrick/executor/acp-rpc';
 import {
   buildHttpLlmUsageReceipt,
   createHttpLlmBackend,
@@ -15,13 +17,16 @@ import {
   type LocalDirectExecutor,
   type LocalDirectExecutorOptions,
 } from '@patrick/executor/local-cli';
+import { createPiAgentBackend, type PiAgentConfig } from '@patrick/executor/pi-agent';
+import { isQuotaExceededError } from '@patrick/executor/quota';
 import { createHarnessRpc } from '@patrick/executor/harness-rpc';
 import type { BackendId, ObservedProcess, TokenUsage } from '@patrick/executor/types';
-import { recoveryWriteAllowed, withImmediateTransaction, type BlobStore, type SqliteDatabase } from '@patrick/storage';
+import { recoveryWriteAllowed, withImmediateTransaction, type BlobStore, type MarkdownWorkspaceStore, type SqliteDatabase } from '@patrick/storage';
 import type { Usage } from '../../../packages/domain/src/budget.js';
 import type { ModelRoute } from '../../../packages/executor/src/backends/codex.js';
 import { canonicalJson, evidenceSha256 } from '../../../packages/executor/src/hash.js';
 import { createTaskLifetime } from './lifecycle.js';
+import { recordSpendLog, type SpendLogInput } from './local-engine.js';
 
 export type LocalConsultationMode =
   | {
@@ -32,6 +37,21 @@ export type LocalConsultationMode =
     timeoutMs?: number;
     maxToolTurns?: number;
     pricing?: HttpLlmPricing;
+  }
+  | {
+    kind: 'pi-agent';
+    config: PiAgentConfig;
+    streamFn?: StreamFn;
+    timeoutMs?: number;
+    sessionDir?: string;
+  }
+  | {
+    kind: 'acp-rpc';
+    mode: 'pi-rpc' | 'acp' | 'command';
+    command: string;
+    args?: readonly string[];
+    timeoutMs?: number;
+    provider?: string;
   }
   | {
     kind: 'local-cli';
@@ -48,6 +68,7 @@ export type LocalConsultationBackendOptions = {
   db: SqliteDatabase;
   now?: () => Date;
   blobs?: BlobStore;
+  workspace?: MarkdownWorkspaceStore;
   scope: Readonly<{ accountId: string; dataDomain: string }>;
   backend: LocalConsultationMode;
   /**
@@ -62,6 +83,7 @@ export type ConversationResponderOptions = {
   db: SqliteDatabase;
   now?: () => Date;
   blobs?: BlobStore;
+  workspace?: MarkdownWorkspaceStore;
   scope: Readonly<{ accountId: string; domains: readonly string[] }>;
   backend: LocalConsultationMode;
   intervalMs?: number;
@@ -69,6 +91,14 @@ export type ConversationResponderOptions = {
   onError?: (error: unknown) => void;
   onReply?: (info: { conversationId: string; messageId: string; dataDomain: string }) => void;
 };
+
+function safeRecordConsultationSpend(db: SqliteDatabase, input: SpendLogInput): void {
+  try {
+    recordSpendLog(db, input);
+  } catch {
+    // Allow isolated tests without migration 0033 cleanly.
+  }
+}
 
 export type ConversationResponder = {
   respondToConversation(conversationId: string, signal?: AbortSignal): Promise<{ messageId: string; text: string } | null>;
@@ -90,7 +120,7 @@ const MAX_HISTORY_MESSAGES = 24;
  * context and domain-scoped read-only `HarnessRpc` tools.
  */
 export function createLocalConsultationBackend(options: LocalConsultationBackendOptions): ConsultationBackend {
-  const { db, blobs, scope, backend } = options;
+  const { db, blobs, workspace, scope, backend } = options;
   const now = options.now ?? (() => new Date());
 
   const adapterBackend: BackendId = backend.kind === 'local-cli' ? backend.backend : 'codex';
@@ -99,19 +129,38 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
     : null;
   const routeId = options.routeId ?? (backend.kind === 'http-llm'
     ? `local-http-llm:${backend.config.protocol}:${backend.config.model}`
-    : `local-cli:${backend.backend}`);
-  const chargeMicros = options.chargeMicros ?? (backend.kind === 'http-llm' ? 100 : 1);
+    : backend.kind === 'pi-agent'
+      ? `pi-agent:${backend.config.provider}:${backend.config.modelId}`
+      : backend.kind === 'acp-rpc'
+        ? `acp-rpc:${backend.mode}:${backend.command}`
+        : `local-cli:${backend.backend}`);
+  const chargeMicros = options.chargeMicros ?? (backend.kind === 'http-llm' || backend.kind === 'pi-agent' ? 100 : 1);
   if (!Number.isSafeInteger(chargeMicros) || chargeMicros < 1) {
     throw new Error('CONSULTATION_CHARGE_INVALID');
   }
 
   const command = backend.kind === 'http-llm'
     ? `http-llm ${backend.config.protocol} ${backend.config.model}`
-    : `${backend.backend} local-direct`;
+    : backend.kind === 'pi-agent'
+      ? `pi-agent ${backend.config.provider} ${backend.config.modelId}`
+      : backend.kind === 'acp-rpc'
+        ? `${backend.mode} ${backend.command}`
+        : `${backend.backend} local-direct`;
   const observation = backend.kind === 'http-llm'
     ? `local-consultation: http-llm ${backend.config.protocol} ${backend.config.model} (${backend.config.baseUrl})`
-    : `local-consultation: local-cli ${backend.backend} (${backend.authMode ?? 'auto'})`;
+    : backend.kind === 'pi-agent'
+      ? `local-consultation: pi-agent ${backend.config.provider} ${backend.config.modelId}`
+      : backend.kind === 'acp-rpc'
+        ? `local-consultation: ${backend.mode} ${backend.command}`
+        : `local-consultation: local-cli ${backend.backend} (${backend.authMode ?? 'auto'})`;
   const admissionSha256 = evidenceSha256(observation);
+  const providerQuoteRef = backend.kind === 'http-llm'
+    ? `local-http-llm:${backend.config.model}`
+    : backend.kind === 'pi-agent'
+      ? `pi-agent:${backend.config.modelId}`
+      : backend.kind === 'acp-rpc'
+        ? `acp-rpc:${backend.mode}`
+        : `local-cli:${backend.backend}`;
   const terms = {
     accountId: scope.accountId,
     dataDomain: scope.dataDomain,
@@ -119,9 +168,7 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
     admissionSha256,
     routeId,
     chargeMicros,
-    providerQuoteRef: backend.kind === 'http-llm'
-      ? `local-http-llm:${backend.config.model}`
-      : `local-cli:${backend.backend}`,
+    providerQuoteRef,
   } as const;
 
   return {
@@ -145,6 +192,12 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
       if (signal.aborted) return false;
       if (backend.kind === 'http-llm') {
         return Boolean(backend.config.baseUrl && backend.config.model && backend.config.apiKey);
+      }
+      if (backend.kind === 'pi-agent') {
+        return Boolean(backend.config.modelId && backend.config.provider);
+      }
+      if (backend.kind === 'acp-rpc') {
+        return Boolean(backend.command);
       }
       const detected = await cliExecutor!.detect(backend.backend, { signal });
       return detected.installed;
@@ -183,6 +236,136 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
         contextBlock ? `\nAdmitted context:\n${contextBlock}` : '',
       ].filter(Boolean).join('\n');
 
+      if (backend.kind === 'pi-agent') {
+        const agent = createPiAgentBackend(backend.config);
+        let accumulated = '';
+        try {
+          const res = await agent.complete({
+            systemPrompt: system,
+            prompt: input.text,
+            workspace,
+            harnessRpc: rpc,
+            harnessDomain: dataDomain,
+            sessionDir: backend.sessionDir,
+            sessionId: `consult-${input.requestId}`,
+            streamFn: backend.streamFn,
+            timeoutMs: backend.timeoutMs ?? 120_000,
+            signal: input.signal,
+            onPartial: (delta) => {
+              accumulated += delta;
+              input.onPartial?.(`${JSON.stringify({
+                type: 'item.completed',
+                item: { type: 'agent_message', text: accumulated },
+              })}\n`);
+            },
+          });
+          const finalText = res.text.trim() || accumulated.trim();
+          const effectiveUsage: TokenUsage = {
+            input: res.usage.input,
+            output: res.usage.output,
+            cached: res.usage.cacheRead,
+          };
+          safeRecordConsultationSpend(db, {
+            workId: parentWorkId,
+            consultationId: input.requestId,
+            backend: 'pi-agent',
+            provider: res.provider,
+            model: res.model,
+            inputTokens: res.usage.input,
+            outputTokens: res.usage.output,
+            cacheReadTokens: res.usage.cacheRead,
+            cacheWriteTokens: res.usage.cacheWrite,
+            costMicros: res.usage.costMicros || chargeMicros,
+            status: 'ok',
+            createdAt: now().toISOString(),
+          });
+          return {
+            terminal: synthesizeCodexProcess(`consult-${input.requestId}`, finalText, effectiveUsage),
+            usage: {
+              usage_id: `pi_consult_${evidenceSha256(canonicalJson({ callId: input.callId, finalText })).slice(0, 32)}`,
+              amount_micros: Math.max(1, res.usage.costMicros || chargeMicros),
+              proof: `pi-agent:${res.provider}:${res.model}`,
+            },
+          };
+        } catch (error) {
+          if (isQuotaExceededError(error)) {
+            safeRecordConsultationSpend(db, {
+              workId: parentWorkId,
+              consultationId: input.requestId,
+              backend: 'pi-agent',
+              provider: error.provider,
+              model: backend.config.modelId,
+              status: 'quota_exceeded',
+              errorCode: 'QUOTA_EXCEEDED',
+              errorMessage: error.message,
+              createdAt: now().toISOString(),
+            });
+          }
+          throw error;
+        }
+      }
+
+      if (backend.kind === 'acp-rpc') {
+        const prompt = `${system}\n\nUser question:\n${input.text}`;
+        let accumulated = '';
+        const onPartial = (delta: string) => {
+          accumulated += delta;
+          input.onPartial?.(`${JSON.stringify({
+            type: 'item.completed',
+            item: { type: 'agent_message', text: accumulated },
+          })}\n`);
+        };
+        try {
+          const res = backend.mode === 'pi-rpc'
+            ? await runPiRpc({ command: backend.command, args: backend.args, prompt, timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial })
+            : backend.mode === 'acp'
+              ? await runAcpStdio({ command: backend.command, args: backend.args, prompt, cwd: process.cwd(), timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial })
+              : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], prompt, timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial });
+          const finalText = res.text.trim() || accumulated.trim();
+          const effectiveUsage: TokenUsage = res.usage ?? {
+            input: Math.max(1, Math.ceil(prompt.length / 4)),
+            output: Math.max(1, Math.ceil(finalText.length / 4)),
+            cached: 0,
+          };
+          safeRecordConsultationSpend(db, {
+            workId: parentWorkId,
+            consultationId: input.requestId,
+            backend: backend.mode,
+            provider: backend.provider ?? backend.mode,
+            model: backend.command,
+            inputTokens: effectiveUsage.input,
+            outputTokens: effectiveUsage.output,
+            cacheReadTokens: effectiveUsage.cached,
+            costMicros: chargeMicros,
+            status: 'ok',
+            createdAt: now().toISOString(),
+          });
+          return {
+            terminal: synthesizeCodexProcess(`consult-${input.requestId}`, finalText, effectiveUsage),
+            usage: {
+              usage_id: `acp_consult_${evidenceSha256(canonicalJson({ callId: input.callId, finalText })).slice(0, 32)}`,
+              amount_micros: chargeMicros,
+              proof: `acp-rpc:${backend.mode}:${backend.command}`,
+            },
+          };
+        } catch (error) {
+          if (isQuotaExceededError(error)) {
+            safeRecordConsultationSpend(db, {
+              workId: parentWorkId,
+              consultationId: input.requestId,
+              backend: backend.mode,
+              provider: error.provider,
+              model: backend.command,
+              status: 'quota_exceeded',
+              errorCode: 'QUOTA_EXCEEDED',
+              errorMessage: error.message,
+              createdAt: now().toISOString(),
+            });
+          }
+          throw error;
+        }
+      }
+
       if (backend.kind === 'http-llm') {
         const llm = createHttpLlmBackend(backend.config, {
           fetch: backend.fetch,
@@ -191,44 +374,74 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
           pricing: backend.pricing,
         });
         let accumulated = '';
-        const result = await llm.complete({
-          system,
-          prompt: input.text,
-          harnessRpc: rpc,
-          maxToolTurns: backend.maxToolTurns ?? 6,
-          timeoutMs: backend.timeoutMs ?? 90_000,
-          signal: input.signal,
-          stream: true,
-          callId: input.callId,
-          fixedChargeMicros: chargeMicros,
-          assertDispatchAllowed: input.assertDispatchAllowed,
-          onPartial: (delta) => {
-            accumulated += delta;
-            // Emit Codex-shaped JSONL event so consultation-runtime parses and records partial_text live.
-            input.onPartial?.(`${JSON.stringify({
-              type: 'item.completed',
-              item: { type: 'agent_message', text: accumulated },
-            })}\n`);
-          },
-        });
-        const finalText = result.text.trim() || accumulated.trim();
-        const effectiveUsage: TokenUsage = result.usage ?? {
-          input: Math.max(1, Math.ceil((system.length + input.text.length) / 4)),
-          output: Math.max(1, Math.ceil(finalText.length / 4)),
-          cached: 0,
-        };
-        const usage: Usage = result.usageReceipt ?? buildHttpLlmUsageReceipt({
-          callId: input.callId,
-          protocol: backend.config.protocol,
-          model: backend.config.model,
-          requestIds: result.requestIds,
-          usage: effectiveUsage,
-          amountMicros: chargeMicros,
-        });
-        return {
-          terminal: synthesizeCodexProcess(`consult-${input.requestId}`, finalText, effectiveUsage),
-          usage,
-        };
+        try {
+          const result = await llm.complete({
+            system,
+            prompt: input.text,
+            harnessRpc: rpc,
+            maxToolTurns: backend.maxToolTurns ?? 6,
+            timeoutMs: backend.timeoutMs ?? 90_000,
+            signal: input.signal,
+            stream: true,
+            callId: input.callId,
+            fixedChargeMicros: chargeMicros,
+            assertDispatchAllowed: input.assertDispatchAllowed,
+            onPartial: (delta) => {
+              accumulated += delta;
+              // Emit Codex-shaped JSONL event so consultation-runtime parses and records partial_text live.
+              input.onPartial?.(`${JSON.stringify({
+                type: 'item.completed',
+                item: { type: 'agent_message', text: accumulated },
+              })}\n`);
+            },
+          });
+          const finalText = result.text.trim() || accumulated.trim();
+          const effectiveUsage: TokenUsage = result.usage ?? {
+            input: Math.max(1, Math.ceil((system.length + input.text.length) / 4)),
+            output: Math.max(1, Math.ceil(finalText.length / 4)),
+            cached: 0,
+          };
+          safeRecordConsultationSpend(db, {
+            workId: parentWorkId,
+            consultationId: input.requestId,
+            backend: 'http-llm',
+            provider: backend.config.protocol,
+            model: backend.config.model,
+            inputTokens: effectiveUsage.input,
+            outputTokens: effectiveUsage.output,
+            cacheReadTokens: effectiveUsage.cached,
+            costMicros: result.costMicros || chargeMicros,
+            status: 'ok',
+            createdAt: now().toISOString(),
+          });
+          const usage: Usage = result.usageReceipt ?? buildHttpLlmUsageReceipt({
+            callId: input.callId,
+            protocol: backend.config.protocol,
+            model: backend.config.model,
+            requestIds: result.requestIds,
+            usage: effectiveUsage,
+            amountMicros: chargeMicros,
+          });
+          return {
+            terminal: synthesizeCodexProcess(`consult-${input.requestId}`, finalText, effectiveUsage),
+            usage,
+          };
+        } catch (error) {
+          if (isQuotaExceededError(error)) {
+            safeRecordConsultationSpend(db, {
+              workId: parentWorkId,
+              consultationId: input.requestId,
+              backend: 'http-llm',
+              provider: error.provider,
+              model: backend.config.model,
+              status: 'quota_exceeded',
+              errorCode: 'QUOTA_EXCEEDED',
+              errorMessage: error.message,
+              createdAt: now().toISOString(),
+            });
+          }
+          throw error;
+        }
       }
 
       const combinedPrompt = `${system}\n\nUser question:\n${input.text}`;
@@ -280,7 +493,7 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
  * generating grounded assistant replies and persisting them with `role = 'assistant'`.
  */
 export function createConversationResponder(options: ConversationResponderOptions): ConversationResponder {
-  const { db, blobs, scope, backend } = options;
+  const { db, blobs, workspace, scope, backend } = options;
   const now = options.now ?? (() => new Date());
   const lifetime = createTaskLifetime(options.signal);
   const intervalMs = options.intervalMs ?? 1000;
@@ -363,7 +576,80 @@ export function createConversationResponder(options: ConversationResponderOption
       }));
 
       let replyText: string;
-      if (backend.kind === 'http-llm') {
+      if (backend.kind === 'pi-agent') {
+        const transcript = recentMessages
+          .slice(0, -1)
+          .map((msg) => `${msg.role === 'user' ? 'User' : 'Assistant'}: ${msg.content}`)
+          .join('\n\n');
+        const agent = createPiAgentBackend(backend.config);
+        try {
+          const res = await agent.complete({
+            systemPrompt: system,
+            prompt: transcript ? `Prior history:\n${transcript}\n\nLatest user message:\n${latest.raw_text}` : latest.raw_text,
+            workspace,
+            harnessRpc: rpc,
+            harnessDomain: conversation.data_domain,
+            sessionDir: backend.sessionDir,
+            sessionId: `conv-${conversation.conversation_id}`,
+            streamFn: backend.streamFn,
+            timeoutMs: backend.timeoutMs ?? 90_000,
+            signal,
+          });
+          replyText = res.text.trim();
+          safeRecordConsultationSpend(db, {
+            workId: conversation.linked_work_id,
+            consultationId: conversation.conversation_id,
+            backend: 'pi-agent',
+            provider: res.provider,
+            model: res.model,
+            inputTokens: res.usage.input,
+            outputTokens: res.usage.output,
+            cacheReadTokens: res.usage.cacheRead,
+            cacheWriteTokens: res.usage.cacheWrite,
+            costMicros: res.usage.costMicros,
+            status: 'ok',
+            createdAt: now().toISOString(),
+          });
+        } catch (error) {
+          if (isQuotaExceededError(error)) {
+            safeRecordConsultationSpend(db, {
+              workId: conversation.linked_work_id,
+              consultationId: conversation.conversation_id,
+              backend: 'pi-agent',
+              provider: error.provider,
+              model: backend.config.modelId,
+              status: 'quota_exceeded',
+              errorCode: 'QUOTA_EXCEEDED',
+              errorMessage: error.message,
+              createdAt: now().toISOString(),
+            });
+          }
+          throw error;
+        }
+      } else if (backend.kind === 'acp-rpc') {
+        const transcript = recentMessages
+          .map((msg) => `${msg.role === 'user' ? 'User' : 'Assistant'}: ${msg.content}`)
+          .join('\n\n');
+        const prompt = `${system}\n\nConversation history:\n${transcript}\n\nProvide the next Assistant reply:`;
+        const res = backend.mode === 'pi-rpc'
+          ? await runPiRpc({ command: backend.command, args: backend.args, prompt, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
+          : backend.mode === 'acp'
+            ? await runAcpStdio({ command: backend.command, args: backend.args, prompt, cwd: process.cwd(), timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
+            : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], prompt, timeoutMs: backend.timeoutMs, signal, provider: backend.provider });
+        replyText = res.text.trim();
+        safeRecordConsultationSpend(db, {
+          workId: conversation.linked_work_id,
+          consultationId: conversation.conversation_id,
+          backend: backend.mode,
+          provider: backend.provider ?? backend.mode,
+          model: backend.command,
+          inputTokens: res.usage?.input ?? 0,
+          outputTokens: res.usage?.output ?? 0,
+          cacheReadTokens: res.usage?.cached ?? 0,
+          status: 'ok',
+          createdAt: now().toISOString(),
+        });
+      } else if (backend.kind === 'http-llm') {
         const llm = createHttpLlmBackend(backend.config, {
           fetch: backend.fetch,
           defaultMaxTokens: backend.maxTokens ?? 4096,

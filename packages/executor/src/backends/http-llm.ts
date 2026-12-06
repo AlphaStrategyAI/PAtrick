@@ -2,6 +2,7 @@ import type { Usage } from '../../../domain/src/budget.js';
 import type { RouteProof } from '../../harness/patrick-bridge.js';
 import type { HarnessRpc } from '../harness-rpc.js';
 import { canonicalJson, evidenceSha256 } from '../hash.js';
+import { classifyQuotaError, parseRetryAfterMs, QuotaExceededError } from '../quota.js';
 import type { TokenUsage } from '../types.js';
 import {
   buildHttpLlmHeaders,
@@ -744,6 +745,13 @@ async function executeSingleHttpTurn(input: {
 
     if (!response.ok) {
       const errorText = await safeReadErrorText(response, input.config.apiKey);
+      const quotaErr = classifyQuotaError({
+        statusCode: response.status,
+        message: errorText,
+        provider: input.config.protocol,
+        retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after')),
+      });
+      if (quotaErr) throw quotaErr;
       throw new HttpLlmError(
         'HTTP_LLM_HTTP_ERROR',
         `HTTP LLM request failed with status ${response.status}${errorText ? `: ${errorText}` : ''}`,
@@ -1049,7 +1057,10 @@ async function parseSseTurn(
         const msg = isRecord(parsed.error) && typeof parsed.error.message === 'string'
           ? parsed.error.message
           : 'OpenAI responses stream failed';
-        throw new HttpLlmError('HTTP_LLM_HTTP_ERROR', sanitizeErrorText(msg, ctx.apiKey), {
+        const sanitized = sanitizeErrorText(msg, ctx.apiKey);
+        const quotaErr = classifyQuotaError({ message: sanitized, provider: protocol });
+        if (quotaErr) throw quotaErr;
+        throw new HttpLlmError('HTTP_LLM_HTTP_ERROR', sanitized, {
           usage: ctx.priorUsage,
           turns: ctx.turns,
         });
@@ -1111,7 +1122,10 @@ async function parseSseTurn(
       const msg = isRecord(parsed.error) && typeof parsed.error.message === 'string'
         ? parsed.error.message
         : 'Anthropic stream error';
-      throw new HttpLlmError('HTTP_LLM_HTTP_ERROR', sanitizeErrorText(msg, ctx.apiKey), {
+      const sanitized = sanitizeErrorText(msg, ctx.apiKey);
+      const quotaErr = classifyQuotaError({ message: sanitized, provider: protocol });
+      if (quotaErr) throw quotaErr;
+      throw new HttpLlmError('HTTP_LLM_HTTP_ERROR', sanitized, {
         usage: ctx.priorUsage,
         turns: ctx.turns,
       });
@@ -1161,6 +1175,7 @@ async function parseSseTurn(
     }
     flushEvent();
   } catch (error) {
+    if (error instanceof QuotaExceededError) throw error;
     if (error instanceof HttpLlmError) throw error;
     if (ctx.isTimedOut()) {
       throw new HttpLlmError('HTTP_LLM_TIMEOUT', `HTTP LLM stream timed out after ${ctx.timeoutMs}ms`, {
