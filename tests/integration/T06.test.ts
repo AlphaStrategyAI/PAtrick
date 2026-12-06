@@ -1103,7 +1103,7 @@ test('inspectVault reports a missing editor separately and drops a changed root'
     expect(connected.projection_status).toBe('missing');
     expect(connected.capture_host).toBe('mac-mini');
     expect(connected.root_identity.length).toBeGreaterThan(0);
-    rmSync(root, { recursive: true });
+    renameSync(root, join(fx.dir, 'vault-displaced'));
     mkdirSync(root);
     const replaced = await api.inspectVault('mac-mini', vaultId);
     expect(replaced.status).not.toBe('connected');

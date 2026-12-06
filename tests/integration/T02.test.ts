@@ -755,18 +755,34 @@ function writeLockWorker(dir: string): string {
   const fingerprintA = 'a'.repeat(64);
   const fingerprintB = 'b'.repeat(64);
   writeFileSync(path, `import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 
 const insert = 'INSERT INTO command_inbox (account_id, caller_id, client_request_id, command_id, command_fingerprint) VALUES (?, ?, ?, ?, ?)';
+
+function errorCode(error) {
+  if (!error) return undefined;
+  if (typeof error.errcode === 'number') {
+    const primary = error.errcode & 0xff;
+    if (primary === 5) return 'SQLITE_BUSY';
+    if (primary === 6) return 'SQLITE_LOCKED';
+  }
+  return error.code;
+}
 
 parentPort.once('message', () => {
   let db;
   const startedAt = Date.now();
   try {
-    const Database = createRequire(workerData.packageJson)('better-sqlite3');
-    db = new Database(workerData.dbPath, { timeout: workerData.busyTimeout });
-    db.pragma('busy_timeout = ' + workerData.busyTimeout);
-    db.pragma('foreign_keys = ON');
+    if (process.env.PATRICK_SQLITE_DRIVER?.trim() === 'better-sqlite3') {
+      const Database = createRequire(workerData.packageJson)('better-sqlite3');
+      db = new Database(workerData.dbPath, { timeout: workerData.busyTimeout });
+      db.pragma('busy_timeout = ' + workerData.busyTimeout);
+      db.pragma('foreign_keys = ON');
+    } else {
+      db = new DatabaseSync(workerData.dbPath, { timeout: workerData.busyTimeout });
+      db.exec('PRAGMA busy_timeout = ' + Number(workerData.busyTimeout) + '; PRAGMA foreign_keys = ON;');
+    }
     if (workerData.mode === 'immediate') {
       parentPort.postMessage({ phase: 'started' });
       const lockStarted = Date.now();
@@ -788,7 +804,7 @@ parentPort.once('message', () => {
           phase: 'done',
           ok: false,
           elapsed: Date.now() - writeStarted,
-          code: error && error.code,
+          code: errorCode(error),
           message: String(error && error.message || error),
         });
       }
@@ -799,7 +815,7 @@ parentPort.once('message', () => {
       phase: 'done',
       ok: false,
       elapsed: Date.now() - startedAt,
-      code: error && error.code,
+      code: errorCode(error),
       message: String(error && error.message || error),
     });
   } finally {

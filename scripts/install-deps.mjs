@@ -651,6 +651,22 @@ export async function ensureManagedToolPackages(options = {}) {
   };
 }
 
+function testNodeSqliteFts5() {
+  const probe = spawnSync(
+    process.execPath,
+    ['-e', "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec(\"CREATE VIRTUAL TABLE _fts_probe USING fts5(body, tokenize='trigram')\"); db.prepare('SELECT sqlite_version()').get(); db.close();"],
+    {
+      encoding: 'utf8',
+      timeout: 15_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  return {
+    ok: probe.status === 0,
+    error: `${probe.stderr ?? ''}${probe.stdout ?? ''}`.trim(),
+  };
+}
+
 function testBetterSqlite3Subprocess(repoRoot, env) {
   const probe = spawnSync(
     process.execPath,
@@ -707,6 +723,11 @@ export async function runDependencyInstall(options = {}) {
     add('ok', 'node', process.versions.node);
   }
 
+  // 2b. Built-in node:sqlite + FTS5 check.
+  const nodeSqliteProbe = testNodeSqliteFts5();
+  if (nodeSqliteProbe.ok) add('ok', 'node:sqlite', 'built-in SQLite + FTS5(trigram) ready');
+  else add('fail', 'node:sqlite', `built-in SQLite unavailable (${nodeSqliteProbe.error.split('\n')[0] || 'unknown'})`);
+
   // 3. System prerequisite tools (npm, git, tar).
   const npmVersion = commandExistsAndVersion('npm', ['--version'], env);
   const needsNpm = !options.skipNpm || (options.withCli?.some((c) => c === 'codex' || c === 'dsh') ?? false) || Boolean(options.withFeishu);
@@ -744,23 +765,26 @@ export async function runDependencyInstall(options = {}) {
     }
   }
 
-  // 5. Workspace node_modules & native better-sqlite3.
+  // 5. Workspace node_modules & optional legacy better-sqlite3 compatibility.
   if (options.skipNpm) {
     add('info', 'npm deps', 'skipped (--skip-npm)');
   } else {
     const nodeModulesDir = join(repoRoot, 'node_modules');
     const sqliteModuleDir = join(nodeModulesDir, 'better-sqlite3');
     if (options.checkOnly) {
-      if (!existsSync(sqliteModuleDir)) {
-        add('fail', 'npm deps', `node_modules/better-sqlite3 missing in ${repoRoot}; run npm run setup`);
+      if (!existsSync(nodeModulesDir)) {
+        add('fail', 'npm deps', `node_modules missing in ${repoRoot}; run npm run setup`);
       } else {
-        const probe = testBetterSqlite3Subprocess(repoRoot, env);
-        if (probe.ok) add('ok', 'better-sqlite3', 'native SQLite addon loads cleanly');
-        else add('fail', 'better-sqlite3', `failed to load (${probe.error.split('\n')[0] || 'unknown'}); run npm run setup`);
+        add('ok', 'npm deps', 'node_modules present');
+        if (existsSync(sqliteModuleDir)) {
+          const probe = testBetterSqlite3Subprocess(repoRoot, env);
+          if (probe.ok) add('ok', 'better-sqlite3', 'legacy native SQLite compat module loads cleanly');
+          else add('warn', 'better-sqlite3', `legacy compat module failed to load (${probe.error.split('\n')[0] || 'unknown'}); built-in node:sqlite remains active`);
+        }
       }
     } else {
       try {
-        if (!existsSync(sqliteModuleDir) || !existsSync(nodeModulesDir)) {
+        if (!existsSync(nodeModulesDir)) {
           const ciArgs = options.offline
             ? ['ci', '--offline', '--no-audit', '--no-fund']
             : ['ci', '--no-audit', '--no-fund'];
@@ -769,13 +793,15 @@ export async function runDependencyInstall(options = {}) {
         } else {
           add('ok', 'npm deps', 'node_modules present');
         }
-        let sqliteCheck = testBetterSqlite3Subprocess(repoRoot, env);
-        if (!sqliteCheck.ok || options.rebuild) {
-          runCommand('npm', ['rebuild', 'better-sqlite3'], { cwd: repoRoot, env, capture: captureOutput });
-          sqliteCheck = testBetterSqlite3Subprocess(repoRoot, env);
+        if (existsSync(sqliteModuleDir)) {
+          let sqliteCheck = testBetterSqlite3Subprocess(repoRoot, env);
+          if ((!sqliteCheck.ok && env.PATRICK_SQLITE_DRIVER === 'better-sqlite3') || options.rebuild) {
+            runCommand('npm', ['rebuild', 'better-sqlite3'], { cwd: repoRoot, env, capture: captureOutput });
+            sqliteCheck = testBetterSqlite3Subprocess(repoRoot, env);
+          }
+          if (sqliteCheck.ok) add('ok', 'better-sqlite3', 'legacy native SQLite compat module loads cleanly');
+          else add('warn', 'better-sqlite3', `legacy compat module unavailable (${sqliteCheck.error.split('\n')[0] || 'unknown'}); built-in node:sqlite remains active`);
         }
-        if (sqliteCheck.ok) add('ok', 'better-sqlite3', 'native SQLite addon loads cleanly');
-        else add('fail', 'better-sqlite3', `failed after rebuild: ${sqliteCheck.error}`);
       } catch (err) {
         add('fail', 'npm deps', err instanceof Error ? err.message : String(err));
       }

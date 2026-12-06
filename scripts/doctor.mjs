@@ -62,15 +62,27 @@ else if (major < 26 || (major === 26 && minor < 13)) {
   add('warn', 'node', `Node ${process.versions.node} works for the local profile; package.json engines asks for >= 26.13.0`);
 } else add('ok', 'node', `Node ${process.versions.node}`);
 
-// 2. Native better-sqlite3
+// 2. Built-in node:sqlite + FTS5 (primary runtime driver)
+try {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  const version = db.prepare('select sqlite_version() as v').get().v;
+  db.exec("CREATE VIRTUAL TABLE _fts_probe USING fts5(body, tokenize='trigram')");
+  db.close();
+  add('ok', 'node:sqlite', `built-in SQLite + FTS5(trigram) ready (SQLite ${version})`);
+} catch (error) {
+  add('fail', 'node:sqlite', `built-in node:sqlite failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+}
+
+// 2b. Optional better-sqlite3 native module (legacy admission/recovery compatibility)
 try {
   const Database = require('better-sqlite3');
   const db = new Database(':memory:');
   const version = db.prepare('select sqlite_version() as v').get().v;
   db.close();
-  add('ok', 'better-sqlite3', `native module loads (SQLite ${version})`);
+  add('ok', 'better-sqlite3', `legacy compat module loads (SQLite ${version})`);
 } catch (error) {
-  add('fail', 'better-sqlite3', `native module failed to load: ${error instanceof Error ? error.message.split('\n')[0] : String(error)} (try: npm run setup or npm rebuild better-sqlite3)`);
+  add('warn', 'better-sqlite3', `optional legacy module unavailable (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); node:sqlite remains active`);
 }
 
 // 3. Built web workbench

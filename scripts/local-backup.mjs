@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// Online snapshot of the local PAtrick databases using better-sqlite3's backup() API.
+// Online snapshot of the local PAtrick databases using Node's built-in node:sqlite backup() API.
 // Safe to run while the service is up. Credentials are deliberately NOT copied.
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
 
-const require = createRequire(import.meta.url);
 const args = process.argv.slice(2);
 const option = (name) => {
   const prefix = `${name}=`;
@@ -48,7 +47,6 @@ if (!existsSync(join(dataDir, 'patrick.db'))) {
   process.exit(1);
 }
 
-const Database = require('better-sqlite3');
 mkdirSync(outDir, { recursive: true, mode: 0o700 });
 try { chmodSync(outDir, 0o700); } catch { /* not ours to change */ }
 
@@ -56,15 +54,16 @@ let failed = false;
 for (const target of present) {
   const final = join(outDir, `${target.name}-${stamp}.${target.ext}`);
   const partial = `${final}.partial`;
-  const source = new Database(join(dataDir, target.file), { readonly: true, fileMustExist: true });
+  const source = new DatabaseSync(join(dataDir, target.file), { readOnly: true });
   try {
     closeSync(openSync(partial, 'wx', 0o600));
-    await source.backup(partial);
+    await backup(source, partial);
     chmodSync(partial, 0o600);
     renameSync(partial, final);
-    const check = new Database(final, { readonly: true });
-    const verdict = check.pragma('integrity_check', { simple: true });
+    const check = new DatabaseSync(final, { readOnly: true });
+    const row = check.prepare('PRAGMA integrity_check').get();
     check.close();
+    const verdict = row ? Object.values(row)[0] : undefined;
     if (verdict !== 'ok') throw new Error(`integrity_check reported ${verdict}`);
     process.stdout.write(`${final} (${statSync(final).size} bytes)\n`);
   } catch (error) {

@@ -1,4 +1,5 @@
 export {
+  activeSqliteDriver,
   BUSY_TIMEOUT_MS,
   openDatabase,
   pendingMigrations,
@@ -6,6 +7,8 @@ export {
   withImmediateTransaction,
 } from './database.js';
 export type { MigrationEntry, OpenDatabaseOptions, SqliteDatabase } from './database.js';
+export { openNodeSqliteDatabase, openSqliteConnection } from './node-sqlite.js';
+export type { OpenNodeSqliteOptions, SqliteDriverName } from './node-sqlite.js';
 export { commitBlobRevision, createBlobStore } from './blob-store.js';
 export type { BlobStore, CommitBlobRevisionInput } from './blob-store.js';
 export { acceptCommand, commandFingerprint, recordCommand } from './commands.js';
