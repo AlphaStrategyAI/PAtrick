@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { homedir } from 'node:os';
@@ -326,19 +326,33 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     socket.once('close', () => sockets.delete(socket));
   });
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    const onError = (error: Error) => {
-      server.off('listening', onListening);
-      rejectListen(error);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolveListen();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(port, host);
-  });
+  const allowPortFallback = options.autoPortFallback ?? env.PATRICK_AUTO_PORT === '1';
+  const maxPortOffset = allowPortFallback && port > 0 ? 20 : 0;
+  for (let offset = 0; offset <= maxPortOffset; offset++) {
+    const candidatePort = port === 0 ? 0 : port + offset;
+    try {
+      await new Promise<void>((resolveListen, rejectListen) => {
+        const onError = (error: Error) => {
+          server.off('listening', onListening);
+          rejectListen(error);
+        };
+        const onListening = () => {
+          server.off('error', onError);
+          resolveListen();
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(candidatePort, host);
+      });
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'EADDRINUSE' && offset < maxPortOffset) {
+        continue;
+      }
+      throw error;
+    }
+  }
 
   let hub: LocalHubHandle | null = null;
   let ownsHub = false;
@@ -596,6 +610,32 @@ function isDirectMain(): boolean {
 if (isDirectMain()) {
   startLocalServer({ manageSignals: true })
     .then((handle) => {
+      const metaPath = join(handle.dataDir, 'runtime.json');
+      const metadata = {
+        pid: process.pid,
+        url: handle.url,
+        origin: handle.origin,
+        host: handle.host,
+        port: handle.port,
+        dataDir: handle.dataDir,
+        startedAt: new Date().toISOString(),
+      };
+      try {
+        writeFileSync(metaPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
+      } catch {
+        // Non-fatal if metadata file cannot be written.
+      }
+      const cleanupMeta = () => {
+        try {
+          if (existsSync(metaPath)) {
+            const cur = JSON.parse(readFileSync(metaPath, 'utf8')) as { pid?: number };
+            if (cur.pid === process.pid) unlinkSync(metaPath);
+          }
+        } catch {
+          // Ignore cleanup errors on exit.
+        }
+      };
+      process.once('exit', cleanupMeta);
       process.stdout.write(
         `PAtrick local service listening on ${handle.url} (origin=${handle.origin}, hub=${handle.hub?.baseUrl ?? 'disabled'}, dataDir=${handle.dataDir})\n`,
       );

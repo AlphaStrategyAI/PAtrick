@@ -41,7 +41,7 @@ export function parseInstallDepsArgs(argv = process.argv.slice(2)) {
     dataDir: undefined,
     skipNpm: false,
     skipWebBuild: false,
-    skipHub: false,
+    skipHub: true,
     rebuild: false,
     withCli: [],
     withFeishu: false,
@@ -60,6 +60,7 @@ export function parseInstallDepsArgs(argv = process.argv.slice(2)) {
     else if (arg === '--skip-npm') options.skipNpm = true;
     else if (arg === '--skip-web-build') options.skipWebBuild = true;
     else if (arg === '--skip-hub') options.skipHub = true;
+    else if (arg === '--with-hub') options.skipHub = false;
     else if (arg === '--rebuild') options.rebuild = true;
     else if (arg === '--with-feishu') options.withFeishu = true;
     else if (arg === '--offline') options.offline = true;
@@ -902,7 +903,8 @@ function formatHelpText() {
     '  --data-dir <dir>           Target PAtrick data dir (default: PATRICK_DATA_DIR or ~/.patrick/local)',
     '  --skip-npm                 Skip npm ci / better-sqlite3 rebuild checks',
     '  --skip-web-build           Skip building apps/web/dist',
-    '  --skip-hub                 Skip pinned agent-autoloop Hub download/verification',
+    '  --with-hub                 Download and verify optional legacy agent-autoloop Hub',
+    '  --skip-hub                 Skip Hub download (default for embedded engine)',
     '  --rebuild                  Rebuild native SQLite addon, web dist, and tools',
     '  --with-cli <list>          Comma-separated CLIs to ensure (codex,grok,dsh)',
     '  --with-feishu              Install optional @larksuiteoapi/node-sdk under <data-dir>/tools',
