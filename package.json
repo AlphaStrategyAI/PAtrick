@@ -29,6 +29,7 @@
     "backup:local": "node scripts/local-backup.mjs",
     "install:launchagent": "node scripts/install-launchagent.mjs",
     "lint": "eslint .",
+    "lint:wiki": "node scripts/lint-wiki.mjs",
     "typecheck": "tsc --noEmit && npm run typecheck -w @patrick/web",
     "test:unit": "vitest run tests/unit",
     "test:contract": "vitest run tests/contract",
