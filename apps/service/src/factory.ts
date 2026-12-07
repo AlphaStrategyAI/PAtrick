@@ -56,6 +56,7 @@ import { mountWorkProjectionRoutes } from './routes/work.js';
 import { mountProjectionEventRoutes } from './routes/events.js';
 import { mountWorkspaceDocRoutes } from './routes/workspace-docs.js';
 import { mountSpendRoutes } from './routes/spend.js';
+import { mountSetupRoutes, type SetupRouteContext } from './routes/setup.js';
 import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './source-work.js';
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
 import { createLocalHttpSourcePolicy } from './settings/sources.js';
@@ -152,6 +153,8 @@ export type CreateAppOptions = {
   /** Trusted local composition: collection, orchestration, consultation, delivery, stop and checks. */
   localRuntime?: (resources: LocalRuntimeResources) => LocalRuntimeContribution;
   feishuProbe?: FeishuLiveProbe;
+  /** Local-only setup/onboarding route provider (/api/v1/setup/*). Hardened mode omits this. */
+  setup?: (resources: { db: SqliteDatabase; now: () => Date; workspace?: MarkdownWorkspaceStore }) => SetupRouteContext;
 };
 
 export type ServiceDrainResult = {
@@ -599,6 +602,13 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountProjectionEventRoutes(app, viewResources);
     mountWorkspaceDocRoutes(app, () => ({ workspace: workspaceStore() }));
     mountSpendRoutes(app, () => ({ db: context().db }));
+    if (options.setup) {
+      const setupProvider = options.setup;
+      mountSetupRoutes(app, () => {
+        const current = context();
+        return setupProvider({ db: current.db, now: current.now, workspace });
+      });
+    }
     const fetch = app.fetch.bind(app);
     app.fetch = (request, env, executionCtx) => {
       if (status !== 'running' || lifetime.signal.aborted) return Promise.resolve(new Response('Service stopping', { status: 503 }));

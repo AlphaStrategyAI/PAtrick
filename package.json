@@ -11,14 +11,20 @@
     "apps/*",
     "packages/*"
   ],
+  "bin": {
+    "patrick": "./scripts/patrick-cli.mjs"
+  },
   "scripts": {
     "build:runtime": "node scripts/build-runtime.mjs build",
     "dev:service": "PATRICK_PROFILE=local node --env-file-if-exists=.env --experimental-transform-types --import ./scripts/ts-loader.mjs apps/service/src/server.ts",
     "dev:web": "PATRICK_LOCAL_SERVICE=http://127.0.0.1:7777 PATRICK_WEB_PORT=5173 npm run dev -w @patrick/web",
     "dev": "node scripts/dev-local.mjs",
     "start": "node scripts/dev-local.mjs --start",
+    "patrick": "node scripts/patrick-cli.mjs",
     "setup": "node scripts/install-deps.mjs",
     "install:local": "node scripts/install-deps.mjs",
+    "pack:portable": "node scripts/package-portable-runtime.mjs",
+    "build:macos-app": "node scripts/build-macos-app.mjs",
     "doctor": "node scripts/doctor.mjs",
     "backup:local": "node scripts/local-backup.mjs",
     "install:launchagent": "node scripts/install-launchagent.mjs",

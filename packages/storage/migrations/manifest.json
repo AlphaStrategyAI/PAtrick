@@ -110,5 +110,9 @@
   {
     "file": "0033_v2_lite_core.sql",
     "sha256": "62ac31d268cd33a8b82431f758bfb639f28789abe5aa7561101f358063457d5e"
+  },
+  {
+    "file": "0034_local_setup_config.sql",
+    "sha256": "5b71901a42f110e6103ff527c9cbcb8d99c400bb4897fdaa6d9b086cdf1882ba"
   }
 ]

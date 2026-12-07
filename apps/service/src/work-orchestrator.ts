@@ -160,6 +160,7 @@ export type LocalWorkOrchestratorOptions = {
   artifactsRoot: string;
   ledgerRoot: string;
   backend?: LocalWorkBackendConfig;
+  resolveDynamicBackend?: () => LocalWorkBackendConfig | null;
   createHubCard?: (input: HubCardCreateInput) => Promise<number>;
   onStateChanged?: (info: {
     workId: string;
@@ -244,51 +245,63 @@ export function createLocalWorkOrchestrator(options: LocalWorkOrchestratorOption
   const backendSpec: LocalWorkBackendConfig = options.backend ?? { kind: 'auto' };
   const activeAttempts = new Map<string, ActiveWorkAttempt>();
 
-  async function resolveBackend(forDelivery: boolean, signal?: AbortSignal): Promise<ResolvedBackend | null> {
-    if (backendSpec.kind === 'http-llm') {
+  async function resolveConcreteSpec(
+    spec: Exclude<LocalWorkBackendConfig, { kind: 'auto' }>,
+    forDelivery: boolean,
+    signal?: AbortSignal,
+  ): Promise<ResolvedBackend | null> {
+    if (spec.kind === 'http-llm') {
       return {
         kind: 'http-llm',
-        config: backendSpec.config,
-        fetch: backendSpec.fetch,
-        maxTokens: backendSpec.maxTokens ?? 4096,
-        timeoutMs: backendSpec.timeoutMs ?? 90_000,
-        maxToolTurns: backendSpec.maxToolTurns ?? 6,
-        pricing: backendSpec.pricing,
+        config: spec.config,
+        fetch: spec.fetch,
+        maxTokens: spec.maxTokens ?? 4096,
+        timeoutMs: spec.timeoutMs ?? 90_000,
+        maxToolTurns: spec.maxToolTurns ?? 6,
+        pricing: spec.pricing,
       };
     }
-    if (backendSpec.kind === 'pi-agent') {
+    if (spec.kind === 'pi-agent') {
       return {
         kind: 'pi-agent',
-        config: backendSpec.config,
-        streamFn: backendSpec.streamFn,
-        timeoutMs: backendSpec.timeoutMs ?? 120_000,
-        sessionDir: backendSpec.sessionDir ?? join(artifactsRoot, 'sessions'),
+        config: spec.config,
+        streamFn: spec.streamFn,
+        timeoutMs: spec.timeoutMs ?? 120_000,
+        sessionDir: spec.sessionDir ?? join(artifactsRoot, 'sessions'),
       };
     }
-    if (backendSpec.kind === 'acp-rpc') {
+    if (spec.kind === 'acp-rpc') {
       return {
         kind: 'acp-rpc',
-        mode: backendSpec.mode,
-        command: backendSpec.command,
-        args: backendSpec.args,
-        timeoutMs: backendSpec.timeoutMs ?? 120_000,
-        provider: backendSpec.provider ?? backendSpec.mode,
+        mode: spec.mode,
+        command: spec.command,
+        args: spec.args,
+        timeoutMs: spec.timeoutMs ?? 120_000,
+        provider: spec.provider ?? spec.mode,
       };
     }
-    if (backendSpec.kind === 'local-cli') {
-      if (forDelivery && backendSpec.backend === 'grok') return null;
-      const executor = backendSpec.executor ?? createLocalDirectExecutor(backendSpec.executorOptions);
-      const detected = await executor.detect(backendSpec.backend, { signal });
-      if (!detected.installed) return null;
-      return {
-        kind: 'local-cli',
-        backend: backendSpec.backend,
-        executor,
-        authMode: backendSpec.authMode ?? 'auto',
-        route: backendSpec.route,
-        routeToken: backendSpec.routeToken,
-        timeoutMs: backendSpec.timeoutMs ?? 180_000,
-      };
+    if (forDelivery && spec.backend === 'grok') return null;
+    const executor = spec.executor ?? createLocalDirectExecutor(spec.executorOptions);
+    const detected = await executor.detect(spec.backend, { signal });
+    if (!detected.installed) return null;
+    return {
+      kind: 'local-cli',
+      backend: spec.backend,
+      executor,
+      authMode: spec.authMode ?? 'auto',
+      route: spec.route,
+      routeToken: spec.routeToken,
+      timeoutMs: spec.timeoutMs ?? 180_000,
+    };
+  }
+
+  async function resolveBackend(forDelivery: boolean, signal?: AbortSignal): Promise<ResolvedBackend | null> {
+    if (backendSpec.kind !== 'auto') {
+      return resolveConcreteSpec(backendSpec, forDelivery, signal);
+    }
+    const dynamic = options.resolveDynamicBackend?.();
+    if (dynamic && dynamic.kind !== 'auto') {
+      return resolveConcreteSpec(dynamic, forDelivery, signal);
     }
     const env = backendSpec.env ?? process.env;
     const preferred = backendSpec.preferredBackend ?? parsePreferredBackend(env.PATRICK_BACKEND);
