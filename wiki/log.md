@@ -1,0 +1,17 @@
+# PAtrick LLM Wiki 维护日志 (`wiki/log.md`)
+
+本文件按 [`skills/llmwiki/SKILL.md`](../skills/llmwiki/SKILL.md) 规范以只增不删方式记录知识库的初始化、摄入、提交同步与健康巡检历史。
+
+---
+
+## [2026-12-07] init | Initialize PAtrick LLM Wiki & Project Skills
+- **Scope**: `wiki/index.md`, `wiki/log.md`, `wiki/overview.md`, `skills/llmwiki/SKILL.md`, `skills/PAtrick-commit/SKILL.md`, `scripts/lint-wiki.mjs`
+- **Summary**: Established the Karpathy-pattern three-layer LLM Wiki (`raw sources` -> `wiki/` -> `AGENTS.md` + `skills/`) and automated link/frontmatter/orphan linting.
+
+## [2026-12-07] ingest | Compile PAtrick v2-lite, VM-Free, and Phase 1/2 Onboarding Architecture
+- **Scope**: 14 content pages across `wiki/overview.md`, `wiki/concepts/*`, `wiki/modules/*`, `wiki/operations/*`
+- **Summary**: Synthesized repository structure (`main` @ `ca02cc4`), v2-lite single-DB `Passes` engine, `node:sqlite` + 29 migrations (`0002`–`0034`), file-first Markdown workspace & 3-way diff, dual-mode `pi-agent-core`/`acp`/`pi-rpc` executors with `QUOTA_EXCEEDED`, L0/L1/L2 zero-block Web onboarding (`/setup` + `/settings/execution`), `install.sh`/`patrick` CLI, macOS Swift MenuBar launcher (`PAtrick.app`/`.dmg`), Node 26 `erasableSyntaxOnly` compatibility, and dual-platform CI rules.
+
+## [2026-12-07] commit-sync | Publish AGENTS.md & Automated Wiki Governance Tests
+- **Commit Scope**: `AGENTS.md`, `tests/unit/wiki-and-skills.test.ts`
+- **Wiki Updates**: Confirmed all 14 compiled wiki pages align with repository rules and verified `npm run lint:wiki` + `tests/unit/wiki-and-skills.test.ts` enforcement.
