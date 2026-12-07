@@ -147,7 +147,7 @@ export function lintWiki(options = {}) {
     resolve(wikiDir, 'overview.md'),
     agentsPath,
     resolve(skillsDir, 'llmwiki', 'SKILL.md'),
-    resolve(skillsDir, 'PAtrick-commit', 'SKILL.md'),
+    resolve(skillsDir, 'patrick-commit', 'SKILL.md'),
   ];
 
   for (const req of requiredFiles) {
@@ -251,7 +251,7 @@ export function lintWiki(options = {}) {
 
   if (existsSync(agentsPath)) {
     const agentsRaw = readFileSync(agentsPath, 'utf8');
-    for (const needle of ['wiki/index.md', 'skills/PAtrick-commit/SKILL.md', 'skills/llmwiki/SKILL.md']) {
+    for (const needle of ['wiki/index.md', 'skills/patrick-commit/SKILL.md', 'skills/llmwiki/SKILL.md']) {
       if (!agentsRaw.includes(needle)) {
         errors.push(`AGENTS_MD_MISSING_REFERENCE: AGENTS.md must reference ${needle}`);
       }

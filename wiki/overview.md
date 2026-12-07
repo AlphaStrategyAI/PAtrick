@@ -16,7 +16,7 @@ tags: [overview, architecture, v2-lite, onboarding]
 
 PAtrick 是一个以**本机回环单进程、文件真源（Markdown First）、双模 AI 执行与人机协同**为核心的个人智能工作台与持续推进系统。
 
-本 Wiki 按照 [`skills/llmwiki/SKILL.md`](../skills/llmwiki/SKILL.md) 规范从仓库源码与设计文档编译而来；后续代码每次变更前，编程 Agent 须遵循 [`AGENTS.md`](../AGENTS.md) 与 [`skills/PAtrick-commit/SKILL.md`](../skills/PAtrick-commit/SKILL.md) 同步维护本知识库。
+本 Wiki 按照 [`skills/llmwiki/SKILL.md`](../skills/llmwiki/SKILL.md) 规范从仓库源码与设计文档编译而来；后续代码每次变更前，编程 Agent 须遵循 [`AGENTS.md`](../AGENTS.md) 与 [`skills/patrick-commit/SKILL.md`](../skills/patrick-commit/SKILL.md) 同步维护本知识库。
 
 ---
 

@@ -1,6 +1,6 @@
 # PAtrick LLM Wiki 目录索引 (`wiki/index.md`)
 
-这是面向 PAtrick 编程 Agent 与开发者的结构化架构知识库索引，遵循 Karpathy LLM Wiki 模式（规范见 [`skills/llmwiki/SKILL.md`](../skills/llmwiki/SKILL.md)，提交同步规范见 [`skills/PAtrick-commit/SKILL.md`](../skills/PAtrick-commit/SKILL.md)）。
+这是面向 PAtrick 编程 Agent 与开发者的结构化架构知识库索引，遵循 Karpathy LLM Wiki 模式（规范见 [`skills/llmwiki/SKILL.md`](../skills/llmwiki/SKILL.md)，提交同步规范见 [`skills/patrick-commit/SKILL.md`](../skills/patrick-commit/SKILL.md)）。
 
 **建议新接手 Agent 阅读顺序**：[`AGENTS.md`](../AGENTS.md) → [架构全景](./overview.md) → [工程红线](./operations/invariants-and-guardrails.md) → 目标修改模块页面 → 引用的真实源码文件。
 

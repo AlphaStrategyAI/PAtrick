@@ -1,9 +1,9 @@
 ---
-name: PAtrick-commit
+name: patrick-commit
 description: "Mandatory pre-commit skill for PAtrick. Invoke before every `git commit` to audit diffs, keep `wiki/` and `AGENTS.md` synchronized with code/architecture changes, verify invariants, and pass `npm run lint:wiki`."
 ---
 
-# `PAtrick-commit` — Pre-Commit Wiki & `AGENTS.md` Sync Skill
+# `patrick-commit` — Pre-Commit Wiki & `AGENTS.md` Sync Skill
 
 **Rule**: Before executing `git commit` in PAtrick, the coding agent MUST invoke this skill so [`wiki/`](../../wiki/index.md) and [`AGENTS.md`](../../AGENTS.md) never drift behind code, schema, route, CLI, or architectural changes.
 

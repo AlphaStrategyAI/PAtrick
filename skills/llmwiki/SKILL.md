@@ -13,7 +13,7 @@ This skill implements the **Karpathy LLM Wiki pattern** for the PAtrick reposito
 |---|---|---|---|
 | **Raw Sources (Read-Only Inputs)** | `apps/`, `packages/`, `scripts/`, `desktop/`, `deploy/`, `docs/requirements/`, `docs/plans/`, `docs/designs/`, `tests/` | Source-of-truth code & specs | Never modified by wiki operations; cited via YAML `sources:` |
 | **Compiled Wiki** | [`wiki/`](../../wiki/index.md) (`index.md`, `overview.md`, `log.md`, `concepts/`, `modules/`, `operations/`) | **Maintained by LLM agents** | Durable, cross-referenced synthesis kept current with code |
-| **Schema & Governance** | [`AGENTS.md`](../../AGENTS.md), [`skills/llmwiki/SKILL.md`](./SKILL.md), [`skills/PAtrick-commit/SKILL.md`](../PAtrick-commit/SKILL.md) | Co-evolved by human & agent | Defines structure, invariants, and commit synchronization rules |
+| **Schema & Governance** | [`AGENTS.md`](../../AGENTS.md), [`skills/llmwiki/SKILL.md`](./SKILL.md), [`skills/patrick-commit/SKILL.md`](../patrick-commit/SKILL.md) | Co-evolved by human & agent | Defines structure, invariants, and commit synchronization rules |
 
 ## 2. Directory Layout & File Conventions
 
@@ -75,9 +75,9 @@ Valid `<operation>` tags: `init`, `ingest`, `commit-sync`, `query-capture`, `lin
 3. Append an `ingest` entry to `wiki/log.md`.
 4. Run `node scripts/lint-wiki.mjs`.
 
-### C. `sync-diff` (Code Change Synchronization — Called by `PAtrick-commit`)
+### C. `sync-diff` (Code Change Synchronization — Called by `patrick-commit`)
 1. Inspect `git status --short` and `git diff` / `git diff --cached`.
-2. Follow the Change Impact Matrix in [`skills/PAtrick-commit/SKILL.md`](../PAtrick-commit/SKILL.md) to identify impacted wiki pages.
+2. Follow the Change Impact Matrix in [`skills/patrick-commit/SKILL.md`](../patrick-commit/SKILL.md) to identify impacted wiki pages.
 3. Read changed source files directly; never guess function names, routes, SQL tables, or CLI flags from memory.
 4. Update affected wiki pages (`updated:`, `sources:`, prose, tables, diagrams), update `wiki/index.md` if pages were added/renamed/summarized differently, and append a `commit-sync` entry to `wiki/log.md`.
 5. Run `node scripts/lint-wiki.mjs`.
