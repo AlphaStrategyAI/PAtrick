@@ -23,7 +23,6 @@ const serviceUrl = `http://${host}:${port}`;
 
 const serviceArgs = [
   '--env-file-if-exists=.env',
-  '--experimental-transform-types',
   '--import',
   './scripts/ts-loader.mjs',
   'apps/service/src/server.ts',

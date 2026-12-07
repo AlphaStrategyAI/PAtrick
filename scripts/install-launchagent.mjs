@@ -66,7 +66,6 @@ function buildPlist() {
   const programArguments = [
     nodeBinary,
     `--env-file-if-exists=${join(root, '.env')}`,
-    '--experimental-transform-types',
     '--import', join(root, 'scripts/ts-loader.mjs'),
     join(root, 'apps/service/src/server.ts'),
   ];

@@ -1,16 +1,18 @@
 export class ApiError extends Error {
+  readonly status: number;
   readonly params: Record<string, string | number | boolean | null>;
   readonly retryable: boolean;
   readonly currentRevision: number | undefined;
 
   constructor(
-    readonly status: number,
+    status: number,
     code: string,
     params: Record<string, string | number | boolean | null> = {},
     retryable = false,
     currentRevision?: number,
   ) {
     super(code);
+    this.status = status;
     this.params = params;
     this.retryable = retryable;
     this.currentRevision = currentRevision;

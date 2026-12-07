@@ -345,7 +345,6 @@ final class PAtrickMenuBarDelegate: NSObject, NSApplicationDelegate {
     process.currentDirectoryURL = URL(fileURLWithPath: appDir)
     process.arguments = [
       "--env-file-if-exists=\(appDir)/.env",
-      "--experimental-transform-types",
       "--import",
       "\(appDir)/scripts/ts-loader.mjs",
       "\(appDir)/apps/service/src/server.ts",

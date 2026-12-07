@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,7 +17,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { stagePortableRuntimeTree } from './package-portable-runtime.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -284,7 +285,8 @@ function printHelp() {
 const isEntrypoint = (() => {
   if (!process.argv[1]) return false;
   try {
-    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href || dirname(process.argv[1]).endsWith('.bin');
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
+      || dirname(process.argv[1]).endsWith('.bin');
   } catch {
     return false;
   }

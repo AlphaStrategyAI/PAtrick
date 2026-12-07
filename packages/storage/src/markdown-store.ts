@@ -860,27 +860,31 @@ export function createMarkdownWorkspaceStore(options: MarkdownWorkspaceStoreOpti
     const watchers = new Map<string, FSWatcher>();
     let timer: NodeJS.Timeout | undefined;
     let closed = false;
+    const useRecursiveWatch = process.platform === 'darwin' || process.platform === 'win32';
+
+    const scheduleSync = () => {
+      if (closed) return;
+      if (!useRecursiveWatch) refreshWatches();
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (closed) return;
+        try {
+          const summary = syncAll();
+          watchOptions.onSync?.(summary);
+        } catch (error) {
+          watchOptions.onError?.(error);
+        }
+      }, debounceMs);
+      timer.unref();
+    };
 
     const refreshWatches = () => {
       if (closed) return;
-      for (const dir of collectDirectories(workspaceDir)) {
+      const targets = useRecursiveWatch ? [realpathSync(workspaceDir)] : collectDirectories(workspaceDir);
+      for (const dir of targets) {
         if (watchers.has(dir)) continue;
         try {
-          const handle = watch(dir, { persistent: false }, () => {
-            if (closed) return;
-            refreshWatches();
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-              if (closed) return;
-              try {
-                const summary = syncAll();
-                watchOptions.onSync?.(summary);
-              } catch (error) {
-                watchOptions.onError?.(error);
-              }
-            }, debounceMs);
-            timer.unref();
-          });
+          const handle = watch(dir, { persistent: false, recursive: useRecursiveWatch }, scheduleSync);
           handle.on('error', (error) => {
             watchOptions.onError?.(error);
           });
@@ -893,10 +897,25 @@ export function createMarkdownWorkspaceStore(options: MarkdownWorkspaceStoreOpti
 
     refreshWatches();
 
+    const pollMs = Math.max(200, Math.min(1000, debounceMs * 4));
+    const pollTimer = setInterval(() => {
+      if (closed) return;
+      try {
+        const summary = syncAll();
+        if (summary.synced > 0 || summary.removed > 0) {
+          watchOptions.onSync?.(summary);
+        }
+      } catch (error) {
+        watchOptions.onError?.(error);
+      }
+    }, pollMs);
+    pollTimer.unref();
+
     return {
       close() {
         closed = true;
         clearTimeout(timer);
+        clearInterval(pollTimer);
         for (const handle of watchers.values()) {
           try { handle.close(); } catch { /* ignore already closed */ }
         }

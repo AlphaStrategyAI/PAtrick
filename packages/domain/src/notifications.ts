@@ -43,7 +43,11 @@ const binding = (input: string) => /^[a-f0-9]{64}$/u.test(input);
 const minute = (input: string) => /^([01][0-9]|2[0-3]):[0-5][0-9]$/u.test(input);
 const settled = new Set<Status>(['sent', 'superseded', 'blocked', 'digest']);
 class HandoffClosed extends Error {
-  constructor(readonly status: 'pending' | 'quiet' | 'superseded' | 'blocked') { super(status); }
+  readonly status: 'pending' | 'quiet' | 'superseded' | 'blocked';
+  constructor(status: 'pending' | 'quiet' | 'superseded' | 'blocked') {
+    super(status);
+    this.status = status;
+  }
 }
 export function createNotifications(db: SqliteDatabase, options: Options) {
   const { transport } = options;

@@ -176,9 +176,12 @@ export type ServiceCleanup = {
 
 /** A failed owner can still await cleanup or inspect an unresolved resource-close failure. */
 export class ServiceStartupError extends Error {
-  constructor(cause: unknown, readonly cleanup: ServiceCleanup) {
+  readonly cleanup: ServiceCleanup;
+
+  constructor(cause: unknown, cleanup: ServiceCleanup) {
     super(cause instanceof Error ? cause.message : 'SERVICE_START_FAILED', { cause });
     this.name = 'ServiceStartupError';
+    this.cleanup = cleanup;
   }
 }
 

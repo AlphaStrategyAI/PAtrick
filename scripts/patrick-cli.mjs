@@ -7,6 +7,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -15,7 +16,7 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { resolveManagedToolsBin, runDependencyInstall } from './install-deps.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -148,7 +149,7 @@ export function buildLinuxSystemdUnit({
     `Environment="PATRICK_PORT=${port}"`,
     `Environment="PATRICK_DATA_DIR=${resolvedData}"`,
     `Environment="PATRICK_AUTO_PORT=1"`,
-    `ExecStart=${resolvedNode} --env-file-if-exists=${envFile} --experimental-transform-types --import ${tsLoader} ${serviceEntry}`,
+    `ExecStart=${resolvedNode} --env-file-if-exists=${envFile} --import ${tsLoader} ${serviceEntry}`,
     'Restart=on-failure',
     'RestartSec=3',
     '',
@@ -294,7 +295,6 @@ async function runStart(parsed, env = process.env) {
 
   const serverArgs = [
     `--env-file-if-exists=${join(REPO_ROOT, '.env')}`,
-    '--experimental-transform-types',
     '--import',
     join(REPO_ROOT, 'scripts/ts-loader.mjs'),
     join(REPO_ROOT, 'apps/service/src/server.ts'),
@@ -557,7 +557,8 @@ export async function runPatrickCli(argv = process.argv.slice(2), env = process.
 const isEntrypoint = (() => {
   if (!process.argv[1]) return false;
   try {
-    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href || dirname(process.argv[1]).endsWith('.bin');
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
+      || dirname(process.argv[1]).endsWith('.bin');
   } catch {
     return false;
   }

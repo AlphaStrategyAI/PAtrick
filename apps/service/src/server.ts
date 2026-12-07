@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { hostname } from 'node:os';
 import { createConnectorCredentialStore, createCredentialStore, type ConnectorCredentialStore } from '@patrick/host';
 import { createGithubApi } from '@patrick/integrations/sources/github';
@@ -601,7 +601,7 @@ function isDirectMain(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;
   try {
-    return import.meta.url === pathToFileURL(resolve(entry)).href;
+    return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }
