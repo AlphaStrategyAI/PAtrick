@@ -11,3 +11,7 @@
 ## [2026-12-07] ingest | Compile PAtrick v2-lite, VM-Free, and Phase 1/2 Onboarding Architecture
 - **Scope**: 14 content pages across `wiki/overview.md`, `wiki/concepts/*`, `wiki/modules/*`, `wiki/operations/*`
 - **Summary**: Synthesized repository structure (`main` @ `ca02cc4`), v2-lite single-DB `Passes` engine, `node:sqlite` + 29 migrations (`0002`–`0034`), file-first Markdown workspace & 3-way diff, dual-mode `pi-agent-core`/`acp`/`pi-rpc` executors with `QUOTA_EXCEEDED`, L0/L1/L2 zero-block Web onboarding (`/setup` + `/settings/execution`), `install.sh`/`patrick` CLI, macOS Swift MenuBar launcher (`PAtrick.app`/`.dmg`), Node 26 `erasableSyntaxOnly` compatibility, and dual-platform CI rules.
+
+## [2026-12-07] commit-sync | Publish AGENTS.md & Automated Wiki Governance Tests
+- **Commit Scope**: `AGENTS.md`, `tests/unit/wiki-and-skills.test.ts`
+- **Wiki Updates**: Confirmed all 14 compiled wiki pages align with repository rules and verified `npm run lint:wiki` + `tests/unit/wiki-and-skills.test.ts` enforcement.
