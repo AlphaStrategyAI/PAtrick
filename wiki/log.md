@@ -19,3 +19,7 @@
 ## [2026-12-07] commit-sync | Rename PAtrick-commit Skill to patrick-commit
 - **Commit Scope**: `skills/patrick-commit/SKILL.md`, `skills/README.md`, `skills/llmwiki/SKILL.md`, `scripts/lint-wiki.mjs`, `tests/unit/wiki-and-skills.test.ts`, `AGENTS.md`, `wiki/`
 - **Wiki Updates**: Updated all skill references and links across `AGENTS.md`, `wiki/index.md`, `wiki/overview.md`, `wiki/modules/monorepo-packages.md`, and `wiki/operations/testing-and-ci.md` to `skills/patrick-commit/SKILL.md`.
+
+## [2026-12-07] commit-sync | Fix macOS Directory Watcher E2E Race in source-trigger-e2e
+- **Commit Scope**: `apps/service/src/local-runtime.ts`, `tests/integration/source-trigger-e2e.test.ts`
+- **Wiki Updates**: Confirmed `wiki/modules/service-http-api.md` and `wiki/operations/testing-and-ci.md` remain accurate; propagated `sourcePollMs` to `createDirectoryWatcher.resyncMs` to prevent 2s timer races in E2E watcher tests on macOS.

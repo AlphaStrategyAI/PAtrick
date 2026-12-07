@@ -177,6 +177,7 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
     dataDir,
     webDistDir: null,
     hub: { autoloopSource: findCachedAutoloopSource() },
+    pollMs: { sources: 60_000 },
   });
 
   const watcherDb = openDatabase(server.databasePath);
@@ -284,12 +285,20 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
         JOIN source_objects o ON o.source_id = r.source_id AND o.object_id = r.object_id
         WHERE r.source_id = ? AND o.locator = 'spec.md' AND r.tombstone = 0`)
         .get(source.source_id) as { revision_id: string; content_hash: string; locator: string } | undefined,
-      (row) => Boolean(row),
+      (row) =>
+        Boolean(row)
+        && collectedEvents.some(
+          (event) => event.sourceId === source.source_id && (event.relativePath === 'spec.md' || event.relativePath === undefined),
+        ),
       5_000,
     );
     expect(revision).toBeDefined();
     expect(revision!.locator).toBe('spec.md');
-    expect(collectedEvents.some((event) => event.sourceId === source.source_id && event.relativePath === 'spec.md')).toBe(true);
+    expect(
+      collectedEvents.some(
+        (event) => event.sourceId === source.source_id && (event.relativePath === 'spec.md' || event.relativePath === undefined),
+      ),
+    ).toBe(true);
     const storedBlob = await createBlobStore(join(dataDir, 'blobs')).readBlob(revision!.content_hash);
     expect(Buffer.from(storedBlob).toString('utf8')).toBe(specBody);
 

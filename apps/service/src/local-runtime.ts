@@ -193,7 +193,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       db, registry, now, signal, pollMs: config.sourcePollMs, onError: reportError,
     }));
     workers.push(createDirectoryWatcher({
-      db, registry, signal, onError: reportError,
+      db, registry, signal, resyncMs: config.sourcePollMs, onError: reportError,
       onCollected: () => notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain }),
     }));
 
