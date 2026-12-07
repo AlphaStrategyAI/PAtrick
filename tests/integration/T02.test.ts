@@ -153,6 +153,7 @@ test('openDatabase sets foreign keys, WAL, and the tested busy timeout', () => {
       'local_events',
       'local_run_events',
       'local_runs',
+      'local_runtime_settings',
       'local_timers',
       'maintenance_jobs',
       'mandate_types',

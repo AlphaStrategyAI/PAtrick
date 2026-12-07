@@ -22,6 +22,7 @@ import {
   createLocalConsultationBackend,
   type LocalConsultationMode,
 } from './local-consultation-backend.js';
+import { resolveEffectiveConsultationMode, resolveEffectiveWorkBackend } from './local-setup.js';
 import type { LocalHubHandle } from './local-hub-launcher.js';
 import { createNotificationMaintenance } from './notification-maintenance.js';
 import { createSourceCollectionWorker } from './source-collection.js';
@@ -196,7 +197,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       onCollected: () => notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain }),
     }));
 
-    const mode = resolveConsultationMode(config.backend, env);
+    const dynamicConsultationMode = () => resolveEffectiveConsultationMode(db, connectorCredentials, env, config.backend);
     if (hub) {
       const orchestrator = createLocalWorkOrchestrator({
         db, now,
@@ -208,6 +209,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
         artifactsRoot: config.artifactsRoot,
         ledgerRoot: config.nativeLedgerRoot,
         backend: config.backend ?? { kind: 'auto', env },
+        resolveDynamicBackend: () => resolveEffectiveWorkBackend(db, connectorCredentials, env, config.backend),
         onStateChanged: ({ dataDomain }) => {
           notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain: dataDomain });
         },
@@ -237,17 +239,15 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       });
     }
 
-    if (mode) {
-      contribution.consultationBackend = createLocalConsultationBackend({
-        db, now, blobs, workspace, scope: { accountId, dataDomain: domain }, backend: mode,
-      });
-      workers.push(createConversationResponder({
-        db, now, blobs, workspace, scope, backend: mode, signal, intervalMs: config.responderPollMs, onError: reportError,
-        onReply: ({ dataDomain }) => {
-          notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain: dataDomain });
-        },
-      }));
-    }
+    contribution.consultationBackend = createLocalConsultationBackend({
+      db, now, blobs, workspace, scope: { accountId, dataDomain: domain }, backend: dynamicConsultationMode,
+    });
+    workers.push(createConversationResponder({
+      db, now, blobs, workspace, scope, backend: dynamicConsultationMode, signal, intervalMs: config.responderPollMs, onError: reportError,
+      onReply: ({ dataDomain }) => {
+        notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain: dataDomain });
+      },
+    }));
 
     const githubFetch = config.githubFetch ?? globalThis.fetch;
     contribution.settingsHandlers = withDurableDeliveryCredential(registerDeliverySettingsOperations({

@@ -75,8 +75,12 @@ export type LocalServerOptions = {
   manageSignals?: boolean;
   now?: () => Date;
   env?: NodeJS.ProcessEnv;
-  /** AI backend for work, consultations and replies. Defaults to environment detection (PATRICK_BACKEND, PATRICK_MODEL_*). */
+  /** AI backend for work, consultations and replies. Defaults to environment detection + dynamic Web config. */
   backend?: LocalWorkBackendConfig;
+  /** Optional hooks overriding HTTP fetch or CLI probing for /api/v1/setup/* routes. */
+  setup?: { fetchImpl?: typeof fetch; cliProbes?: () => Promise<import('./local-setup.js').SetupDetectedCli[]> | import('./local-setup.js').SetupDetectedCli[] };
+  /** Automatically increment port (+1..+20) if requested port is busy (default follows PATRICK_AUTO_PORT=1). */
+  autoPortFallback?: boolean;
   /** Transport for GitHub delivery and live GitHub sources (defaults to the global fetch). */
   githubFetch?: typeof fetch;
   /** Set false (or PATRICK_FEISHU=off) to leave the optional Feishu channel unwired. */
@@ -489,6 +493,22 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
           ...(pollMs.dispatch ? { intervalMs: pollMs.dispatch } : {}),
           onError,
         },
+      } : {}),
+      ...(localControlTrust && connectorCredentials ? {
+        setup: ({ db, now: runtimeNow, workspace }: { db: import('@patrick/storage').SqliteDatabase; now: () => Date; workspace?: import('@patrick/storage').MarkdownWorkspaceStore }) => ({
+          db,
+          now: runtimeNow,
+          workspace,
+          workspaceDir,
+          credentials: connectorCredentials,
+          env,
+          dataDir,
+          accountId,
+          domain,
+          explicitBackend: options.backend,
+          fetchImpl: options.setup?.fetchImpl,
+          cliProbes: options.setup?.cliProbes,
+        }),
       } : {}),
     };
 

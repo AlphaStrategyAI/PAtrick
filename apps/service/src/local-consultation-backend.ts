@@ -64,13 +64,17 @@ export type LocalConsultationMode =
     timeoutMs?: number;
   };
 
+export type LocalConsultationBackendSource =
+  | LocalConsultationMode
+  | (() => LocalConsultationMode | null);
+
 export type LocalConsultationBackendOptions = {
   db: SqliteDatabase;
   now?: () => Date;
   blobs?: BlobStore;
   workspace?: MarkdownWorkspaceStore;
   scope: Readonly<{ accountId: string; dataDomain: string }>;
-  backend: LocalConsultationMode;
+  backend: LocalConsultationBackendSource;
   /**
    * Fixed quote charged per consultation in micros.
    * Defaults to `100` for `http-llm` and `0` for `local-cli` subscription mode.
@@ -85,7 +89,7 @@ export type ConversationResponderOptions = {
   blobs?: BlobStore;
   workspace?: MarkdownWorkspaceStore;
   scope: Readonly<{ accountId: string; domains: readonly string[] }>;
-  backend: LocalConsultationMode;
+  backend: LocalConsultationBackendSource;
   intervalMs?: number;
   signal?: AbortSignal;
   onError?: (error: unknown) => void;
@@ -113,28 +117,55 @@ export type ConversationResponder = {
 const MAX_CONTEXT_BYTES = 16 * 1024;
 const MAX_HISTORY_MESSAGES = 24;
 
-/**
- * Creates a live local ConsultationBackend compatible with `startConsultationWorker`
- * and `runPaidConsultation`. Supports streaming `http-llm` (`onPartial` -> `recordConsultationPartial`)
- * and direct local CLIs (`codex`, `grok`, `dsh`), injecting linked `parent_work_id`
- * context and domain-scoped read-only `HarnessRpc` tools.
- */
-export function createLocalConsultationBackend(options: LocalConsultationBackendOptions): ConsultationBackend {
-  const { db, blobs, workspace, scope, backend } = options;
-  const now = options.now ?? (() => new Date());
+function describeModeMetadata(
+  backend: LocalConsultationMode | null,
+  scope: Readonly<{ accountId: string; dataDomain: string }>,
+  chargeMicrosOverride?: number,
+  routeIdOverride?: string,
+) {
+  if (!backend) {
+    const observation = 'local-consultation: unconfigured';
+    const admissionSha256 = evidenceSha256(observation);
+    const chargeMicros = chargeMicrosOverride ?? 100;
+    const routeId = routeIdOverride ?? 'local-unconfigured';
+    const terms = {
+      accountId: scope.accountId,
+      dataDomain: scope.dataDomain,
+      backend: 'codex' as BackendId,
+      admissionSha256,
+      routeId,
+      chargeMicros,
+      providerQuoteRef: 'unconfigured',
+    } as const;
+    return {
+      chargeMicros,
+      routeId,
+      admission: {
+        backend: 'codex' as BackendId,
+        available: false,
+        status: 'blocked' as const,
+        command: 'unconfigured',
+        observation,
+        evidenceSha256: admissionSha256,
+      },
+      route: HTTP_LLM_ROUTE_PROOF,
+      pricing: {
+        kind: 'fixed' as const,
+        terms,
+        evidenceSha256: fixedConsultationQuoteHash(terms),
+      },
+    };
+  }
 
   const adapterBackend: BackendId = backend.kind === 'local-cli' ? backend.backend : 'codex';
-  const cliExecutor = backend.kind === 'local-cli'
-    ? (backend.executor ?? createLocalDirectExecutor(backend.executorOptions))
-    : null;
-  const routeId = options.routeId ?? (backend.kind === 'http-llm'
+  const routeId = routeIdOverride ?? (backend.kind === 'http-llm'
     ? `local-http-llm:${backend.config.protocol}:${backend.config.model}`
     : backend.kind === 'pi-agent'
       ? `pi-agent:${backend.config.provider}:${backend.config.modelId}`
       : backend.kind === 'acp-rpc'
         ? `acp-rpc:${backend.mode}:${backend.command}`
         : `local-cli:${backend.backend}`);
-  const chargeMicros = options.chargeMicros ?? (backend.kind === 'http-llm' || backend.kind === 'pi-agent' ? 100 : 1);
+  const chargeMicros = chargeMicrosOverride ?? (backend.kind === 'http-llm' || backend.kind === 'pi-agent' ? 100 : 1);
   if (!Number.isSafeInteger(chargeMicros) || chargeMicros < 1) {
     throw new Error('CONSULTATION_CHARGE_INVALID');
   }
@@ -172,24 +203,68 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
   } as const;
 
   return {
-    scope: { accountId: scope.accountId, dataDomain: scope.dataDomain },
+    chargeMicros,
+    routeId,
     admission: {
       backend: adapterBackend,
       available: true,
-      status: 'verified',
+      status: 'verified' as const,
       command,
       observation,
       evidenceSha256: admissionSha256,
     },
     route: HTTP_LLM_ROUTE_PROOF,
-    routeId,
     pricing: {
-      kind: 'fixed',
+      kind: 'fixed' as const,
       terms,
       evidenceSha256: fixedConsultationQuoteHash(terms),
     },
+  };
+}
+
+/**
+ * Creates a live local ConsultationBackend compatible with `startConsultationWorker`
+ * and `runPaidConsultation`. Supports streaming `http-llm` (`onPartial` -> `recordConsultationPartial`),
+ * `pi-agent-core`, `acp-rpc`, and direct local CLIs (`codex`, `grok`, `dsh`),
+ * as well as dynamic resolver functions that reflect Web Settings changes without restarting.
+ */
+export function createLocalConsultationBackend(options: LocalConsultationBackendOptions): ConsultationBackend {
+  const { db, blobs, workspace, scope } = options;
+  const now = options.now ?? (() => new Date());
+  const resolveConfigured = (): LocalConsultationMode | null =>
+    typeof options.backend === 'function' ? options.backend() : options.backend;
+
+  let cachedExecutor: { spec: LocalDirectExecutorOptions | undefined; instance: LocalDirectExecutor } | null = null;
+  function getCliExecutor(mode: Extract<LocalConsultationMode, { kind: 'local-cli' }>): LocalDirectExecutor {
+    if (mode.executor) return mode.executor;
+    if (!cachedExecutor || cachedExecutor.spec !== mode.executorOptions) {
+      cachedExecutor = { spec: mode.executorOptions, instance: createLocalDirectExecutor(mode.executorOptions) };
+    }
+    return cachedExecutor.instance;
+  }
+
+  // Validate chargeMicros eagerly when static mode is provided (preserves existing constructor validation behavior).
+  const initialMeta = describeModeMetadata(resolveConfigured(), scope, options.chargeMicros, options.routeId);
+  void initialMeta;
+
+  return {
+    scope: { accountId: scope.accountId, dataDomain: scope.dataDomain },
+    get admission() {
+      return describeModeMetadata(resolveConfigured(), scope, options.chargeMicros, options.routeId).admission;
+    },
+    get route() {
+      return describeModeMetadata(resolveConfigured(), scope, options.chargeMicros, options.routeId).route;
+    },
+    get routeId() {
+      return describeModeMetadata(resolveConfigured(), scope, options.chargeMicros, options.routeId).routeId;
+    },
+    get pricing() {
+      return describeModeMetadata(resolveConfigured(), scope, options.chargeMicros, options.routeId).pricing;
+    },
     async preflight(signal) {
       if (signal.aborted) return false;
+      const backend = resolveConfigured();
+      if (!backend) return false;
       if (backend.kind === 'http-llm') {
         return Boolean(backend.config.baseUrl && backend.config.model && backend.config.apiKey);
       }
@@ -199,11 +274,17 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
       if (backend.kind === 'acp-rpc') {
         return Boolean(backend.command);
       }
-      const detected = await cliExecutor!.detect(backend.backend, { signal });
+      const detected = await getCliExecutor(backend).detect(backend.backend, { signal });
       return detected.installed;
     },
     async send(input) {
       input.assertDispatchAllowed();
+      const backend = resolveConfigured();
+      if (!backend) {
+        throw new Error('AI_BACKEND_NOT_CONFIGURED');
+      }
+      const { chargeMicros } = describeModeMetadata(backend, scope, options.chargeMicros, options.routeId);
+      const cliExecutor = backend.kind === 'local-cli' ? getCliExecutor(backend) : null;
       const row = db.prepare(`SELECT account_id, data_domain, parent_work_id
         FROM consultations WHERE request_id = ?`).get(input.requestId) as {
         account_id: string;
@@ -493,13 +574,20 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
  * generating grounded assistant replies and persisting them with `role = 'assistant'`.
  */
 export function createConversationResponder(options: ConversationResponderOptions): ConversationResponder {
-  const { db, blobs, workspace, scope, backend } = options;
+  const { db, blobs, workspace, scope } = options;
   const now = options.now ?? (() => new Date());
   const lifetime = createTaskLifetime(options.signal);
   const intervalMs = options.intervalMs ?? 1000;
-  const cliExecutor = backend.kind === 'local-cli'
-    ? (backend.executor ?? createLocalDirectExecutor(backend.executorOptions))
-    : null;
+  const resolveConfigured = (): LocalConsultationMode | null =>
+    typeof options.backend === 'function' ? options.backend() : options.backend;
+  let cachedExecutor: { spec: LocalDirectExecutorOptions | undefined; instance: LocalDirectExecutor } | null = null;
+  function getCliExecutor(mode: Extract<LocalConsultationMode, { kind: 'local-cli' }>): LocalDirectExecutor {
+    if (mode.executor) return mode.executor;
+    if (!cachedExecutor || cachedExecutor.spec !== mode.executorOptions) {
+      cachedExecutor = { spec: mode.executorOptions, instance: createLocalDirectExecutor(mode.executorOptions) };
+    }
+    return cachedExecutor.instance;
+  }
   let started = false;
   let timer: NodeJS.Timeout | undefined;
   const inFlightConversations = new Set<string>();
@@ -511,6 +599,8 @@ export function createConversationResponder(options: ConversationResponderOption
     if (inFlightConversations.has(conversationId)) return null;
     const signal = callerSignal ? AbortSignal.any([lifetime.signal, callerSignal]) : lifetime.signal;
     if (signal.aborted) return null;
+    const backend = resolveConfigured();
+    if (!backend) return null;
 
     const conversation = db.prepare(`SELECT conv.conversation_id, conv.account_id, conv.data_domain, conv.kind,
         COALESCE(conv.work_id, cons.parent_work_id) AS linked_work_id,
@@ -548,6 +638,7 @@ export function createConversationResponder(options: ConversationResponderOption
 
     inFlightConversations.add(conversationId);
     try {
+      const cliExecutor = backend.kind === 'local-cli' ? getCliExecutor(backend) : null;
       const rpcInput = {
         db,
         principal: { account_id: conversation.account_id, domains: [conversation.data_domain] },
@@ -734,6 +825,7 @@ export function createConversationResponder(options: ConversationResponderOption
 
   async function runTick(): Promise<number> {
     if (lifetime.signal.aborted || scope.domains.length === 0) return 0;
+    if (!resolveConfigured()) return 0;
     const candidates = db.prepare(`SELECT conv.conversation_id
       FROM conversations conv
       LEFT JOIN consultations cons ON cons.conversation_id = conv.conversation_id
