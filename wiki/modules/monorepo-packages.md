@@ -65,7 +65,7 @@ flowchart BT
 - [desktop/macos/](../../desktop/macos/README.md) — 原生 Swift macOS 菜单栏 `.app` 启动壳（`PAtrickMenuBar.swift`）
 - [scripts/](../../scripts/patrick-cli.mjs) — 一键安装器、CLI、依赖管理、Wiki 校验与发布/验证脚本
 - [deploy/](../../deploy/lib/deployment-templates.mjs) — 原生运行时发布模板、零虚拟机门禁、候选验签工具
-- [skills/](../../skills/README.md) — 项目级 Agent Skills（`llmwiki` 与 `PAtrick-commit`）
+- [skills/](../../skills/README.md) — 项目级 Agent Skills（`llmwiki` 与 `patrick-commit`）
 - [wiki/](../index.md) — 编译期 LLM 架构知识库
 - [docs/](../../docs/operations/local-quickstart.md) — 锁定基线设计 (`docs/designs/`)、产品/技术方案 (`docs/requirements/`, `docs/plans/`) 与操作文档 (`docs/operations/`)
 

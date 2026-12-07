@@ -29,11 +29,11 @@ describe('AGENTS.md, wiki/, and project skills governance', () => {
     expect(result.skillFileCount).toBeGreaterThanOrEqual(2);
   });
 
-  test('AGENTS.md explains architecture principles, points to wiki/, and mandates PAtrick-commit on every commit', () => {
+  test('AGENTS.md explains architecture principles, points to wiki/, and mandates patrick-commit on every commit', () => {
     const agents = readFileSync(join(REPO_ROOT, 'AGENTS.md'), 'utf8');
     expect(agents).toContain('wiki/index.md');
     expect(agents).toContain('wiki/overview.md');
-    expect(agents).toContain('skills/PAtrick-commit/SKILL.md');
+    expect(agents).toContain('skills/patrick-commit/SKILL.md');
     expect(agents).toContain('skills/llmwiki/SKILL.md');
     expect(agents).toContain('git commit');
     expect(agents).toContain('npm run lint:wiki');
@@ -43,8 +43,8 @@ describe('AGENTS.md, wiki/, and project skills governance', () => {
     const llmwiki = parseYamlFrontmatter(readFileSync(join(REPO_ROOT, 'skills/llmwiki/SKILL.md'), 'utf8'));
     expect(llmwiki?.name).toBe('llmwiki');
 
-    const commitSkill = parseYamlFrontmatter(readFileSync(join(REPO_ROOT, 'skills/PAtrick-commit/SKILL.md'), 'utf8'));
-    expect(commitSkill?.name).toBe('PAtrick-commit');
+    const commitSkill = parseYamlFrontmatter(readFileSync(join(REPO_ROOT, 'skills/patrick-commit/SKILL.md'), 'utf8'));
+    expect(commitSkill?.name).toBe('patrick-commit');
   });
 
   test('extractMarkdownLinks ignores fenced code blocks and inline code spans', () => {
@@ -65,11 +65,11 @@ describe('AGENTS.md, wiki/, and project skills governance', () => {
     const sandbox = makeTempDir('patrick-wiki-lint-');
     mkdirSync(join(sandbox, 'wiki/concepts'), { recursive: true });
     mkdirSync(join(sandbox, 'skills/llmwiki'), { recursive: true });
-    mkdirSync(join(sandbox, 'skills/PAtrick-commit'), { recursive: true });
+    mkdirSync(join(sandbox, 'skills/patrick-commit'), { recursive: true });
     writeFileSync(join(sandbox, 'README.md'), '# ok\n');
     writeFileSync(join(sandbox, 'skills/llmwiki/SKILL.md'), '---\nname: llmwiki\ndescription: x\n---\n');
-    writeFileSync(join(sandbox, 'skills/PAtrick-commit/SKILL.md'), '---\nname: PAtrick-commit\ndescription: x\n---\n');
-    writeFileSync(join(sandbox, 'AGENTS.md'), 'See wiki/index.md, skills/PAtrick-commit/SKILL.md, skills/llmwiki/SKILL.md\n');
+    writeFileSync(join(sandbox, 'skills/patrick-commit/SKILL.md'), '---\nname: patrick-commit\ndescription: x\n---\n');
+    writeFileSync(join(sandbox, 'AGENTS.md'), 'See wiki/index.md, skills/patrick-commit/SKILL.md, skills/llmwiki/SKILL.md\n');
     writeFileSync(join(sandbox, 'wiki/index.md'), '# Index\n- [Overview](./overview.md)\n');
     writeFileSync(join(sandbox, 'wiki/log.md'), '# Log\n## [2026-12-07] init | Init\n');
     writeFileSync(

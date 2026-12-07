@@ -5,7 +5,7 @@
 ---
 
 ## [2026-12-07] init | Initialize PAtrick LLM Wiki & Project Skills
-- **Scope**: `wiki/index.md`, `wiki/log.md`, `wiki/overview.md`, `skills/llmwiki/SKILL.md`, `skills/PAtrick-commit/SKILL.md`, `scripts/lint-wiki.mjs`
+- **Scope**: `wiki/index.md`, `wiki/log.md`, `wiki/overview.md`, `skills/llmwiki/SKILL.md`, `skills/patrick-commit/SKILL.md`, `scripts/lint-wiki.mjs`
 - **Summary**: Established the Karpathy-pattern three-layer LLM Wiki (`raw sources` -> `wiki/` -> `AGENTS.md` + `skills/`) and automated link/frontmatter/orphan linting.
 
 ## [2026-12-07] ingest | Compile PAtrick v2-lite, VM-Free, and Phase 1/2 Onboarding Architecture
@@ -15,3 +15,7 @@
 ## [2026-12-07] commit-sync | Publish AGENTS.md & Automated Wiki Governance Tests
 - **Commit Scope**: `AGENTS.md`, `tests/unit/wiki-and-skills.test.ts`
 - **Wiki Updates**: Confirmed all 14 compiled wiki pages align with repository rules and verified `npm run lint:wiki` + `tests/unit/wiki-and-skills.test.ts` enforcement.
+
+## [2026-12-07] commit-sync | Rename PAtrick-commit Skill to patrick-commit
+- **Commit Scope**: `skills/patrick-commit/SKILL.md`, `skills/README.md`, `skills/llmwiki/SKILL.md`, `scripts/lint-wiki.mjs`, `tests/unit/wiki-and-skills.test.ts`, `AGENTS.md`, `wiki/`
+- **Wiki Updates**: Updated all skill references and links across `AGENTS.md`, `wiki/index.md`, `wiki/overview.md`, `wiki/modules/monorepo-packages.md`, and `wiki/operations/testing-and-ci.md` to `skills/patrick-commit/SKILL.md`.

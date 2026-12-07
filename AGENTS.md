@@ -30,13 +30,13 @@ PAtrick 是一个本地优先、单进程运行的个人智能工作台（Node.j
 
 ---
 
-## 2. 强制提交规范：每次提交代码前必须调用 `PAtrick-commit` Skill
+## 2. 强制提交规范：每次提交代码前必须调用 `patrick-commit` Skill
 
 **强制要求（Mandatory Before Every `git commit`）**：
 
-任何编程 Agent 在向 PAtrick 仓库执行 `git commit` 之前，**必须先读取并执行项目技能 [`skills/PAtrick-commit/SKILL.md`](skills/PAtrick-commit/SKILL.md)**：
+任何编程 Agent 在向 PAtrick 仓库执行 `git commit` 之前，**必须先读取并执行项目技能 [`skills/patrick-commit/SKILL.md`](skills/patrick-commit/SKILL.md)**：
 
-1. 检查 `git status --short` 与 `git diff` 变更范围，按 `PAtrick-commit` 中的变更影响映射表定位受影响的 `wiki/` 页面与 `AGENTS.md` 条目；
+1. 检查 `git status --short` 与 `git diff` 变更范围，按 `patrick-commit` 中的变更影响映射表定位受影响的 `wiki/` 页面与 `AGENTS.md` 条目；
 2. 遵循 [`skills/llmwiki/SKILL.md`](skills/llmwiki/SKILL.md) 同步更新相应文档（修正概念、模块、路由、YAML `sources:`、`updated:` 日期，以及必要时新增页面并在 [`wiki/index.md`](wiki/index.md) 登记）；
 3. 向 [`wiki/log.md`](wiki/log.md) 追加一条 `## [YYYY-MM-DD] commit-sync | <摘要>` 记录；
 4. 若修改涉及架构原则、Monorepo 包边界、受保护不变量、迁移编号、Node/TS 运行约束、验证命令或本地 Skills，同步精简更新本 `AGENTS.md`；
@@ -71,7 +71,7 @@ PAtrick 是一个本地优先、单进程运行的个人智能工作台（Node.j
 
 ## 4. 本项目 Agent Skills 清单
 
-- [`skills/PAtrick-commit/SKILL.md`](skills/PAtrick-commit/SKILL.md) — **每次提交前必调**：检查 diff 并同步更新 `wiki/` 与 `AGENTS.md`，验证红线与门禁
+- [`skills/patrick-commit/SKILL.md`](skills/patrick-commit/SKILL.md) — **每次提交前必调**：检查 diff 并同步更新 `wiki/` 与 `AGENTS.md`，验证红线与门禁
 - [`skills/llmwiki/SKILL.md`](skills/llmwiki/SKILL.md) — **Wiki 知识库引擎**：定义 `init` / `ingest` / `sync-diff` / `query` / `lint` 工作流与页面格式约定
 
 ---
