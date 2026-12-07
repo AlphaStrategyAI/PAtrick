@@ -5,6 +5,7 @@ import { settingsDashboardSchema, settingsInspectionSchema, settingsReceiptSchem
 import { ClientError } from '../../api/client.js';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError } from '../../components/shared.js';
+import { AiSetupCard } from '../../components/AiSetupCard.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { formatDate, type MessageKey } from '../../i18n/locale.js';
 import { FeishuSetup } from './FeishuSetup.js';
@@ -74,6 +75,7 @@ export function SettingsGroup({ group }: { group: string }) {
     {settings.error && <LocalizedError code={asClientError(settings.error).code} onRetry={() => { void settings.refetch(); }} />}
     {!settings.error && !current && <p role="status">{t('status.unknown')}</p>}
     {snapshot && current && <>
+      {group === 'execution' && <AiSetupCard key={JSON.stringify(snapshot.scope)} mode="settings" onCompleted={() => { void settings.refetch(); }} />}
       {group === 'interaction' && <FeishuSetup key={JSON.stringify(snapshot.scope)} onChanged={() => { void settings.refetch(); }} />}
       <ul>
         {current.operations.map(({ operation, registered, kind, targets }) => <li key={operation}>

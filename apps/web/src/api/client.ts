@@ -149,6 +149,89 @@ export interface WorkWhyDto {
   spend: SpendSummaryDto;
 }
 
+export type SetupAiBackendKindDto = 'pi' | 'http-llm' | 'pi-rpc' | 'acp' | 'codex' | 'grok' | 'dsh';
+
+export interface AiProviderPresetDto {
+  id: 'openai' | 'anthropic' | 'deepseek' | 'gemini' | 'custom';
+  label: string;
+  backend: 'pi' | 'http-llm';
+  provider: string;
+  protocol: 'openai-chat' | 'anthropic-messages';
+  base_url: string;
+  default_model: string;
+  requires_api_key: boolean;
+}
+
+export interface SetupDetectedCliDto {
+  id: 'codex' | 'grok' | 'dsh' | 'pi';
+  installed: boolean;
+  version: string | null;
+  command: string;
+}
+
+export interface SetupStatusDto {
+  needs_setup: boolean;
+  dismissed: boolean;
+  active_source: 'web' | 'env' | 'explicit' | 'none';
+  onboarding: {
+    completed_at: string | null;
+    dismissed_at: string | null;
+  };
+  ai: {
+    backend: SetupAiBackendKindDto | null;
+    preset_id: string | null;
+    provider: string | null;
+    model_id: string | null;
+    base_url: string | null;
+    protocol: string | null;
+    command: string | null;
+    args: string[];
+    has_api_key: boolean;
+    updated_at: string | null;
+  };
+  detected: {
+    has_any_env_ai: boolean;
+    preferred_backend_env: string | null;
+    has_model_token: boolean;
+    has_openai_key: boolean;
+    has_anthropic_key: boolean;
+    has_deepseek_key: boolean;
+    has_gemini_key: boolean;
+    model_base_url: string | null;
+    model_id: string | null;
+    clis: SetupDetectedCliDto[];
+  };
+  presets: readonly AiProviderPresetDto[];
+  optional_integrations: {
+    workspace_dir: string | null;
+    workspace_doc_count: number;
+    github_delivery_configured: boolean;
+    feishu_configured: boolean;
+  };
+}
+
+export interface SetupSaveAiInputDto {
+  backend: SetupAiBackendKindDto;
+  preset_id?: string | null;
+  provider?: string;
+  model_id?: string;
+  base_url?: string | null;
+  protocol?: string | null;
+  command?: string | null;
+  args?: string[];
+  api_key?: string | null;
+  clear_api_key?: boolean;
+}
+
+export interface SetupTestAiResultDto {
+  ok: boolean;
+  status: 'ok' | 'invalid_key' | 'quota_exceeded' | 'unreachable' | 'invalid_config';
+  provider: string;
+  model: string;
+  latency_ms: number;
+  detail: string;
+}
+
 type QueryValues = Record<string, string | number | boolean | undefined>;
 type RequestOptions = { signal?: AbortSignal };
 type Intent = { client_request_id: string; expected_revision: number | null; payload: Json };
@@ -638,6 +721,36 @@ export class ApiClient {
       this.buildQueryUrl('/api/v1/spend', { limit: query.limit }),
       options,
     );
+  }
+
+  async readSetupStatus(options?: RequestOptions): Promise<SetupStatusDto> {
+    return this.requestJson('GET', '/api/v1/setup/status', options);
+  }
+
+  async testSetupAi(
+    input: Partial<SetupSaveAiInputDto>,
+    options?: RequestOptions,
+  ): Promise<SetupTestAiResultDto> {
+    return this.requestJson('POST', '/api/v1/setup/test-ai', options, input);
+  }
+
+  async saveSetupAi(
+    input: SetupSaveAiInputDto,
+    options?: RequestOptions,
+  ): Promise<SetupStatusDto> {
+    return this.requestJson('PUT', '/api/v1/setup/ai', options, input);
+  }
+
+  async clearSetupAi(options?: RequestOptions): Promise<SetupStatusDto> {
+    return this.requestJson('DELETE', '/api/v1/setup/ai', options);
+  }
+
+  async dismissSetup(options?: RequestOptions): Promise<SetupStatusDto> {
+    return this.requestJson('POST', '/api/v1/setup/dismiss', options, {});
+  }
+
+  async adoptEnvSetup(options?: RequestOptions): Promise<SetupStatusDto> {
+    return this.requestJson('POST', '/api/v1/setup/adopt-env', options, {});
   }
 }
 

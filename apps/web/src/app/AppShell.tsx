@@ -5,6 +5,7 @@ import { asClientError, useScopedSnapshot, useService, useSnapshotEvents } from 
 import { Icon } from '../components/icons.js';
 import { ServiceLogo } from '../components/ServiceLogo.js';
 import { Dialog, LocalizedError, StatusEvidence } from '../components/shared.js';
+import { SetupOnboardingBanner } from '../components/SetupOnboardingBanner.js';
 import { LocaleProvider, useLocale } from '../i18n/LocaleProvider.js';
 import type { LocaleMode, MessageKey } from '../i18n/locale.js';
 import { ConsultationPanel } from '../features/consultation/ConsultationPanel.js';
@@ -93,6 +94,7 @@ function Shell() {
       </header>
       <main id="main-content" className="page" tabIndex={-1} lang={locale === 'zh' ? 'zh-CN' : 'en'}>
         {isDemo && <p className="demo-banner">{t('app.demo')}</p>}
+        {!isDemo && !!scope && pathname !== '/setup' && <SetupOnboardingBanner />}
         {scope && accessError && <LocalizedError code={accessError.code} />}
         <Outlet context={{ health, healthStatus, connected, projectionCurrent, verifiedAsOf } satisfies ShellHealthContext} />
       </main>

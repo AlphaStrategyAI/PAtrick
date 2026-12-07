@@ -13,10 +13,11 @@ import { DecisionsPage } from '../features/decisions/DecisionsPage.js';
 import { WorkPage as LiveWorkPage } from '../features/work/WorkPage.js';
 import { WorkDetail } from '../features/work/WorkDetail.js';
 import { safeResource } from '../features/work/contracts.js';
-import { Link, Navigate, useOutletContext, useParams } from 'react-router';
+import { Link, Navigate, useNavigate, useOutletContext, useParams } from 'react-router';
 import type { RouteObject } from 'react-router';
 import type { ReactNode } from 'react';
 import { useService, asClientError } from '../api/query.js';
+import { AiSetupCard } from '../components/AiSetupCard.js';
 import { LocalizedError, SafeMarkdown, ScopePreview, StatusEvidence } from '../components/shared.js';
 import { KnowledgePage } from '../features/knowledge/KnowledgePage.js';
 import { StandardsPage } from '../features/standards/StandardsPage.js';
@@ -150,6 +151,56 @@ function PreferencesPage() {
   </Authenticated></PageFrame>;
 }
 
+function SetupPage() {
+  const { locale } = useLocale();
+  const navigate = useNavigate();
+  const isZh = locale === 'zh';
+  return (
+    <>
+      <div className="page-title">
+        <h1>{isZh ? 'PAtrick 初始引导' : 'PAtrick Initial Setup'}</h1>
+        <p>
+          {isZh
+            ? '服务与本地工作区已在运行；此处仅引导必要的 AI 模型配置，其余可选配置均已后置到设置页。'
+            : 'Service and local workspace are already running. Configure only the AI backend here; all optional integrations live under Settings.'}
+        </p>
+      </div>
+      <Authenticated>
+        <AiSetupCard
+          mode="onboarding"
+          onCompleted={() => { void navigate('/knowledge'); }}
+          onDismissed={() => { void navigate('/knowledge'); }}
+        />
+        <section className="card">
+          <h3>{isZh ? '非必要配置（随时在设置页按需填入）' : 'Optional Settings (Configure Later Anytime)'}</h3>
+          <div className="setup-optional-grid">
+            <div className="setup-optional-item">
+              <strong>{isZh ? 'Markdown 工作区' : 'Markdown Workspace'}</strong>
+              <p>{isZh ? '无需 Obsidian，立即创建、检索与比对本地 .md 文件。' : 'No Obsidian required. Edit, search, and diff local .md files immediately.'}</p>
+              <Link to="/knowledge">{isZh ? '打开知识库' : 'Open Knowledge'}</Link>
+            </div>
+            <div className="setup-optional-item">
+              <strong>{isZh ? '工程目录与数据源' : 'Folders & Sources'}</strong>
+              <p>{isZh ? '添加代码库、本地目录、RSS 或 GitHub 监听源。' : 'Register repositories, folders, RSS feeds, or web sources.'}</p>
+              <Link to="/settings/collection">{isZh ? '前往采集设置' : 'Settings → Collection'}</Link>
+            </div>
+            <div className="setup-optional-item">
+              <strong>{isZh ? 'GitHub PR 与备份' : 'GitHub PR & Backup'}</strong>
+              <p>{isZh ? '填入 GitHub PAT 实现自动提 PR 交付，或查看主机状态。' : 'Add a GitHub PAT for PR delivery or inspect local backups.'}</p>
+              <Link to="/settings/operation">{isZh ? '前往运维设置' : 'Settings → Operation'}</Link>
+            </div>
+            <div className="setup-optional-item">
+              <strong>{isZh ? '飞书 / Lark 交互' : 'Feishu / Lark'}</strong>
+              <p>{isZh ? '可选绑定飞书机器人接收卡片问答与通知。' : 'Optionally connect Feishu for interactive decision cards.'}</p>
+              <Link to="/settings/interaction">{isZh ? '前往交互设置' : 'Settings → Interaction'}</Link>
+            </div>
+          </div>
+        </section>
+      </Authenticated>
+    </>
+  );
+}
+
 function NotFound() {
   const { t } = useLocale();
   return <div className="page-title"><h1>{t('page.notFound')}</h1><Link to="/work">{t('button.backWork')}</Link></div>;
@@ -158,6 +209,7 @@ function NotFound() {
 export const appRoutes: RouteObject[] = [{
   path: '/', element: <AppShell />, children: [
     { index: true, element: <Navigate to="/decisions" replace /> },
+    { path: '/setup', element: isDemo ? <Navigate to="/decisions" replace /> : <SetupPage /> },
     { path: '/decisions', element: isDemo ? <UnconnectedPage item={navigation[0]} empty="empty.decisions" />
       : <PageFrame item={navigation[0]}><Authenticated><DecisionsPage /></Authenticated></PageFrame> },
     { path: '/work', element: <WorkPage /> },
