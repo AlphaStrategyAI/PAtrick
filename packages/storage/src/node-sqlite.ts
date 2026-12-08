@@ -474,7 +474,7 @@ export function openNodeSqliteDatabase(
   return new NodeSqliteDatabase(path, options) as unknown as BetterSqlite3.Database;
 }
 
-const require = createRequire(import.meta.url);
+declare const PATRICK_STANDALONE: boolean;
 
 export function activeSqliteDriver(env: NodeJS.ProcessEnv = process.env): SqliteDriverName {
   return env.PATRICK_SQLITE_DRIVER?.trim() === 'better-sqlite3' ? 'better-sqlite3' : 'node:sqlite';
@@ -486,7 +486,19 @@ export function openSqliteConnection(
   env: NodeJS.ProcessEnv = process.env,
 ): BetterSqlite3.Database {
   if (activeSqliteDriver(env) === 'better-sqlite3') {
-    const BetterDatabase = require('better-sqlite3') as typeof BetterSqlite3;
+    let BetterDatabase: typeof BetterSqlite3;
+    try {
+      // A free require lets the standalone build substitute its legacy-driver stub.
+      BetterDatabase = (typeof PATRICK_STANDALONE !== 'undefined' && PATRICK_STANDALONE
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        ? require('better-sqlite3')
+        : createRequire(import.meta.url)('better-sqlite3')) as typeof BetterSqlite3;
+    } catch (cause) {
+      throw Object.assign(
+        new Error('LEGACY_SQLITE_UNAVAILABLE: better-sqlite3 not available; built-in node:sqlite is supported', { cause }),
+        { code: 'LEGACY_SQLITE_UNAVAILABLE' },
+      );
+    }
     return new BetterDatabase(filename, options);
   }
   return openNodeSqliteDatabase(filename, options);

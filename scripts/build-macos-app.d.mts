@@ -3,6 +3,7 @@ export type BuildMacosAppArgs = {
   version: string;
   arch: string;
   bundleRuntime: boolean;
+  standalone: boolean;
   includeNodeModules: boolean;
   nodeBin: string;
   createDmg: boolean;
@@ -17,6 +18,7 @@ export type BuildMacosAppOptions = {
   arch?: string;
   repoRoot?: string;
   bundleRuntime?: boolean;
+  standalone?: boolean;
   includeNodeModules?: boolean;
   nodeBin?: string;
   createDmg?: boolean;

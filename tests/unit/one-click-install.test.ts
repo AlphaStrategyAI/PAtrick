@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test } from 'vitest';
 import { startLocalServer } from '../../apps/service/src/server.js';
@@ -21,7 +21,7 @@ const INSTALL_SH = join(REPO_ROOT, 'scripts', 'install.sh');
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
 }
@@ -33,60 +33,105 @@ afterEach(() => {
 });
 
 describe('Phase 1 one-click installation, CLI, packager, and auto port fallback', () => {
-  test('install.sh passes bash syntax check, --help, --dry-run, and isolated --from-local install', () => {
-    const syntax = spawnSync('bash', ['-n', INSTALL_SH], { encoding: 'utf8' });
-    expect(syntax.status).toBe(0);
+  test('installer and platform launchers retain their portable syntax and file formats', () => {
+    const dash = spawnSync('sh', ['-c', 'command -v dash'], { encoding: 'utf8' });
+    expect(dash.error).toBeUndefined();
+    for (const shell of ['sh', 'bash', ...(dash.status === 0 ? ['dash'] : [])]) {
+      const syntax = spawnSync(shell, ['-n', INSTALL_SH], { encoding: 'utf8' });
+      expect(syntax.status, `${shell}: ${syntax.stderr}`).toBe(0);
+    }
+    const script = readFileSync(INSTALL_SH, 'utf8');
+    // Match the `local` command, not the --from-local option or prose.
+    expect(script).not.toMatch(/declare\s+-a|\[\[|\bpipefail\b|\$RANDOM\b|(?:^|[;({&|])[ \t]*local[ \t]/m);
+    const command = join(REPO_ROOT, 'scripts/start-patrick.command');
+    expect(statSync(command).mode & 0o777).toBe(0o755);
+    const syntax = spawnSync('sh', ['-n', command], { encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
+    expect(readFileSync(join(REPO_ROOT, 'scripts/start-patrick.bat'), 'utf8')).toMatch(/^setlocal DisableDelayedExpansion\s*$/mi);
+    expect(readFileSync(join(REPO_ROOT, 'scripts/install.ps1')).subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+  });
 
-    const help = spawnSync('bash', [INSTALL_SH, '--help'], { encoding: 'utf8' });
-    expect(help.status).toBe(0);
-    expect(help.stdout).toContain('One-click installer for PAtrick');
-
-    const dryRun = spawnSync('bash', [
-      INSTALL_SH,
-      '--dry-run',
-      '--dir', '/tmp/p-app',
-      '--data-dir', '/tmp/p-data',
-      '--bin-dir', '/tmp/p-bin',
-      '--with-cli', 'codex,dsh',
-    ], { encoding: 'utf8' });
-    expect(dryRun.status).toBe(0);
-    expect(dryRun.stdout).toContain('install_dir: /tmp/p-app');
-    expect(dryRun.stdout).toContain('data_dir:    /tmp/p-data');
-    expect(dryRun.stdout).toContain('with_cli:    codex,dsh');
-
-    // Synthetic lightweight source tree to test end-to-end offline --from-local staging without copying full node_modules
+  function installerSandbox() {
     const sandbox = makeTempDir('patrick-install-sandbox-');
-    const fakeSrc = join(sandbox, 'src-repo');
+    const home = join(sandbox, 'home');
+    const src = join(sandbox, 'src-repo');
     const installDir = join(sandbox, 'app');
     const dataDir = join(sandbox, 'data');
-    const binDir = join(sandbox, 'bin');
-    mkdirSync(join(fakeSrc, 'scripts'), { recursive: true });
-    mkdirSync(join(fakeSrc, 'apps', 'web', 'dist'), { recursive: true });
-    mkdirSync(join(fakeSrc, 'deploy', 'lib'), { recursive: true });
-    writeFileSync(join(fakeSrc, 'package.json'), readFileSync(join(REPO_ROOT, 'package.json')));
-    writeFileSync(join(fakeSrc, 'upstream.lock.json'), readFileSync(join(REPO_ROOT, 'upstream.lock.json')));
-    writeFileSync(join(fakeSrc, 'apps', 'web', 'dist', 'index.html'), '<html>ok</html>\n');
-    writeFileSync(join(fakeSrc, 'scripts', 'install-deps.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'install-deps.mjs')));
-    writeFileSync(join(fakeSrc, 'scripts', 'patrick-cli.mjs'), readFileSync(join(REPO_ROOT, 'scripts', 'patrick-cli.mjs')));
-    writeFileSync(join(fakeSrc, 'deploy', 'lib', 'deployment-templates.mjs'), readFileSync(join(REPO_ROOT, 'deploy/lib/deployment-templates.mjs')));
+    const binDir = join(sandbox, 'custom bin');
+    const webIndex = 'apps/web/dist/index.html';
+    mkdirSync(home);
+    mkdirSync(join(src, dirname(webIndex)), { recursive: true });
+    writeFileSync(join(src, webIndex), '<html>original</html>\n');
+    for (const file of ['package.json', 'upstream.lock.json', 'scripts/install-deps.mjs',
+      'scripts/patrick-cli.mjs', 'deploy/lib/deployment-templates.mjs']) {
+      mkdirSync(dirname(join(src, file)), { recursive: true });
+      writeFileSync(join(src, file), readFileSync(join(REPO_ROOT, file)));
+    }
+    const env = { HOME: home, SHELL: '/bin/bash', TMPDIR: sandbox, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
+    const run = (extra: string[] = [], target = installDir) => spawnSync('sh', [
+      INSTALL_SH, '--from-local', src, '--dir', target, '--data-dir', dataDir, '--bin-dir', binDir,
+      '--skip-npm', '--no-start', '--no-open', ...extra,
+    ], { cwd: sandbox, env, encoding: 'utf8', timeout: 15_000 });
+    return { sandbox, home, src, installDir, dataDir, binDir, webIndex, env, run };
+  }
 
-    const installRun = spawnSync('bash', [
-      INSTALL_SH,
-      '--from-local', fakeSrc,
-      '--dir', installDir,
-      '--data-dir', dataDir,
-      '--bin-dir', binDir,
-      '--skip-npm',
-      '--no-start',
-      '--no-open',
-    ], { encoding: 'utf8' });
-    expect(installRun.status).toBe(0);
+  test('two POSIX --from-local installs update the web build and add an exact PATH block only once', () => {
+    const { home, src, installDir, binDir, webIndex, env, run } = installerSandbox();
+    const rc = join(home, '.bashrc');
+    writeFileSync(rc, '# existing settings\n');
+    const original = run();
+    expect(original.status, original.stderr).toBe(0);
+    expect(readFileSync(join(installDir, webIndex), 'utf8')).toBe('<html>original</html>\n');
+    const firstRc = readFileSync(rc, 'utf8');
+    expect(firstRc).toContain('# existing settings\n');
+
+    writeFileSync(join(src, webIndex), '<html>updated</html>\n');
+    const updated = run();
+    expect(updated.status, updated.stderr).toBe(0);
+    expect(readFileSync(join(installDir, webIndex), 'utf8')).toBe('<html>updated</html>\n');
+    const secondRc = readFileSync(rc, 'utf8');
+    expect(secondRc).toBe(firstRc);
+    expect(secondRc.match(/^# >>> PAtrick PATH >>>$/gm)).toHaveLength(1);
+    expect(secondRc.match(/^# <<< PAtrick PATH <<<$/gm)).toHaveLength(1);
+    expect(secondRc).toContain(`export PATH='${binDir}':"$PATH"`);
+    const version = spawnSync(join(binDir, 'patrick'), ['--version'], { env, encoding: 'utf8', timeout: 10_000 });
+    expect(version.status, version.stderr).toBe(0);
+    expect(version.stdout).toContain('patrick ');
+  });
+
+  test('help, --dry-run and --no-modify-path do not write any sandbox shell rc file', () => {
+    const { sandbox, home, installDir, dataDir, binDir, env, run } = installerSandbox();
+    const help = spawnSync('sh', [INSTALL_SH, '--help'], { cwd: sandbox, env, encoding: 'utf8' });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain('One-click installer for PAtrick');
+    const before = readdirSync(sandbox).sort();
+    const dry = run(['--dry-run', '--with-cli', 'codex,dsh']);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(`install_dir: ${installDir}`);
+    expect(dry.stdout).toContain(`data_dir:    ${dataDir}`);
+    expect(dry.stdout).toContain('with_cli:    codex,dsh');
+    expect(readdirSync(sandbox).sort()).toEqual(before);
+    expect(readdirSync(home)).toEqual([]);
+
+    const install = run(['--no-modify-path']);
+    expect(install.status, install.stderr).toBe(0);
     expect(existsSync(join(binDir, 'patrick'))).toBe(true);
-    expect(existsSync(join(installDir, 'scripts', 'patrick-cli.mjs'))).toBe(true);
+    expect(readdirSync(home)).toEqual([]);
+  });
 
-    const verRun = spawnSync(join(binDir, 'patrick'), ['--version'], { encoding: 'utf8' });
-    expect(verRun.status).toBe(0);
-    expect(verRun.stdout).toContain('patrick ');
+  test('refuses install targets equal to HOME or the data directory without touching either', () => {
+    const { home, dataDir, binDir, run } = installerSandbox();
+    mkdirSync(dataDir);
+    for (const [target, reason] of [[home, 'contains HOME'], [dataDir, `overlaps ${dataDir}`]] as const) {
+      const sentinel = join(target, 'keep-me');
+      writeFileSync(sentinel, 'do not overwrite');
+      const denied = run([], target);
+      expect(denied.status).toBe(1);
+      expect(denied.stderr).toContain(`Unsafe install directory: ${reason}`);
+      expect(readdirSync(target)).toEqual(['keep-me']);
+      expect(readFileSync(sentinel, 'utf8')).toBe('do not overwrite');
+    }
+    expect(existsSync(binDir)).toBe(false);
   });
 
   test('patrick CLI helpers parse flags, build Linux systemd unit, find free port, and map browser openers', async () => {

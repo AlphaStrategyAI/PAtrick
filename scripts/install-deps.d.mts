@@ -5,6 +5,7 @@ export interface ParsedInstallDepsOptions {
   skipWebBuild: boolean;
   skipHub: boolean;
   rebuild: boolean;
+  repair: boolean;
   withCli: string[];
   withFeishu: boolean;
   offline: boolean;
@@ -47,6 +48,15 @@ export interface RunDependencyInstallSummary {
   results: InstallDepsCheckResult[];
 }
 
+export const CLOUD_SYNC_ADVICE: string;
+export function detectCloudSyncPath(targetPath: string): boolean;
+export function resolveWebIndex(repoRoot: string, env?: NodeJS.ProcessEnv): string;
+export function inspectWorkspaceDeps(repoRoot: string, options?: { needWebBuild?: boolean }): {
+  ok: boolean;
+  problems: string[];
+  viteBinPath: string | null;
+};
+export function reportDependencyProblems(summary: RunDependencyInstallSummary): void;
 export function resolveManagedToolsBin(dataDir: string): string;
 export function parseInstallDepsArgs(argv?: string[]): ParsedInstallDepsOptions;
 export function verifyAutoloopHubDirectory(
@@ -84,6 +94,10 @@ export function runDependencyInstall(options?: {
   skipWebBuild?: boolean;
   skipHub?: boolean;
   rebuild?: boolean;
+  repair?: boolean;
+  forceWorkspaceInstall?: boolean;
+  forceWebBuild?: boolean;
+  requireLegacySqlite?: boolean;
   withCli?: string[];
   withFeishu?: boolean;
   offline?: boolean;

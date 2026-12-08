@@ -1,150 +1,413 @@
 import Cocoa
 import Foundation
 
+private enum ServiceEvent {
+  case starting
+  case ready(String)
+  case open(String, String)
+  case failed(String, String, String)
+}
+
+private final class ManagedService {
+  private let lifecycleQueue = DispatchQueue(label: "ai.alphastrategy.patrick.lifecycle", qos: .userInitiated)
+  private let publish: (Int, ServiceEvent) -> Void
+  // Only the lifecycle queue reads or writes these fields.
+  private var serverProcess: Process?
+  private var launchGeneration = 0
+  private var intentionalStop = false
+  private var terminationDeadline: DispatchTime?
+  private var alertShownForGeneration: Set<Int> = []
+  private var nodeDiagnostics: [String] = []
+
+  init(publish: @escaping (Int, ServiceEvent) -> Void) {
+    self.publish = publish
+  }
+
+  private var env: [String: String] { ProcessInfo.processInfo.environment }
+
+  private func environmentPath(_ key: String) -> String? {
+    guard let path = env[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else { return nil }
+    return NSString(string: path).expandingTildeInPath
+  }
+
+  private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+  var dataDir: String { environmentPath("PATRICK_DATA_DIR") ?? home.appendingPathComponent(".patrick/local").path }
+  var workspaceDir: String { environmentPath("PATRICK_WORKSPACE_DIR") ?? "\(dataDir)/workspace" }
+  var logsDir: String { home.appendingPathComponent("Library/Logs/PAtrick").path }
+  var launchAgentPlistPath: String {
+    home.appendingPathComponent("Library/LaunchAgents/ai.alphastrategy.patrick.local.plist").path
+  }
+
+  private struct RuntimeLayout {
+    let directory: String
+    let arguments: [String]
+    let standalone: Bool
+  }
+
+  private func resolveAppDir() -> RuntimeLayout? {
+    let candidates = [environmentPath("PATRICK_APP_DIR"), Bundle.main.resourceURL?.appendingPathComponent("app").path,
+                      home.appendingPathComponent(".patrick/app").path].compactMap { $0 }
+    let fm = FileManager.default
+    for dir in candidates where fm.isReadableFile(atPath: "\(dir)/server.mjs") {
+      return RuntimeLayout(directory: dir, arguments: ["\(dir)/server.mjs"], standalone: true)
+    }
+    for dir in candidates {
+      let server = "\(dir)/apps/service/src/server.ts"
+      let loader = "\(dir)/scripts/ts-loader.mjs"
+      if fm.isReadableFile(atPath: server), fm.isReadableFile(atPath: loader) {
+        return RuntimeLayout(directory: dir, arguments: ["--import", loader, server], standalone: false)
+      }
+    }
+    return nil
+  }
+
+  private func resolveNodeBin() -> (path: String?, details: [String]) {
+    let fm = FileManager.default
+    var candidates = [Bundle.main.resourceURL?.appendingPathComponent("node/bin/node").path,
+                      home.appendingPathComponent(".patrick/runtime/node/bin/node").path,
+                      environmentPath("PATRICK_NODE_BIN")].compactMap { $0 }
+    candidates += ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+    let nvmVersions = "\(environmentPath("NVM_DIR") ?? home.appendingPathComponent(".nvm").path)/versions/node"
+    let versions = (try? fm.contentsOfDirectory(atPath: nvmVersions)) ?? []
+    candidates += versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+      .map { "\(nvmVersions)/\($0)/bin/node" }
+    candidates += (env["PATH"] ?? "").split(separator: ":").map { "\($0)/node" }
+
+    var visited: Set<String> = []
+    var details: [String] = []
+    for bin in candidates where visited.insert(bin).inserted {
+      guard fm.isExecutableFile(atPath: bin) else {
+        details.append("\(bin): not executable or missing")
+        continue
+      }
+      let probe = Process()
+      probe.executableURL = URL(fileURLWithPath: bin)
+      probe.arguments = ["-e", "const [maj,min]=process.versions.node.split('.').map(Number); if (maj<22 || (maj===22 && min<13)) process.exit(2); require('node:sqlite');"]
+      probe.standardOutput = FileHandle.nullDevice
+      probe.standardError = FileHandle.nullDevice
+      let done = DispatchSemaphore(value: 0)
+      probe.terminationHandler = { _ in done.signal() }
+      do {
+        try probe.run()
+        if done.wait(timeout: .now() + 2) == .timedOut {
+          if probe.isRunning { probe.terminate() }
+          details.append("\(bin): probe timed out")
+        } else if probe.terminationReason == .exit && probe.terminationStatus == 0 {
+          details.append("\(bin): passed Node >= 22.13 and node:sqlite checks")
+          return (bin, details)
+        } else {
+          details.append("\(bin): version/SQLite probe failed (status \(probe.terminationStatus))")
+        }
+      } catch {
+        details.append("\(bin): \(error.localizedDescription)")
+      }
+    }
+    return (nil, details)
+  }
+
+  private struct RuntimeMetadata: Decodable {
+    let pid: Int32
+    let url: String
+  }
+
+  func readRuntimeUrl(matchingPid: Int32) -> String? {
+    let location = URL(fileURLWithPath: dataDir).appendingPathComponent("runtime.json")
+    guard let data = try? Data(contentsOf: location),
+          let metadata = try? JSONDecoder().decode(RuntimeMetadata.self, from: data),
+          metadata.pid == matchingPid, let url = URL(string: metadata.url),
+          url.scheme == "http", url.host != nil else { return nil }
+    return metadata.url.hasSuffix("/") ? String(metadata.url.dropLast()) : metadata.url
+  }
+
+  func start(generation: Int, openOnReady: Bool) {
+    lifecycleQueue.async {
+      self.launchGeneration = generation
+      self.alertShownForGeneration.removeAll()
+      self.nodeDiagnostics = []
+      self.emit(.starting)
+      guard self.stopManagedService() else {
+        self.fail("旧服务未能停止。", "The previous service did not stop.")
+        return
+      }
+      self.intentionalStop = false
+      guard let layout = self.resolveAppDir() else {
+        self.fail("未找到 PAtrick 运行包。", "The PAtrick runtime is missing.")
+        return
+      }
+      // Probes can be slow for broken Node installations; let Quit invalidate them immediately.
+      DispatchQueue.global(qos: .userInitiated).async {
+        let probe = self.resolveNodeBin()
+        self.lifecycleQueue.async {
+          guard self.launchGeneration == generation, !self.intentionalStop else { return }
+          self.nodeDiagnostics = probe.details
+          guard let node = probe.path else {
+            self.fail("未找到支持 SQLite 的 Node.js（需 22.13 或更新版本）。",
+                      "No compatible Node.js found (22.13 or newer with node:sqlite required).")
+            return
+          }
+          self.launch(layout: layout, node: node, generation: generation, openOnReady: openOnReady)
+        }
+      }
+    }
+  }
+
+  private func launch(layout: RuntimeLayout, node: String, generation: Int, openOnReady: Bool) {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: node)
+    child.currentDirectoryURL = URL(fileURLWithPath: layout.directory)
+    child.arguments = layout.standalone ? layout.arguments : ["--env-file-if-exists=\(layout.directory)/.env"] + layout.arguments
+    var childEnv = env
+    let nodeDir = URL(fileURLWithPath: node).deletingLastPathComponent().path
+    childEnv["PATH"] = "\(nodeDir):\(childEnv["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")"
+    childEnv["PATRICK_PROFILE"] = "local"
+    childEnv["PATRICK_HOST"] = childEnv["PATRICK_HOST"] ?? "127.0.0.1"
+    childEnv["PATRICK_PORT"] = childEnv["PATRICK_PORT"] ?? "7777"
+    childEnv["PATRICK_AUTO_PORT"] = "1"
+    childEnv["PATRICK_DATA_DIR"] = dataDir
+    childEnv["PATRICK_WORKSPACE_DIR"] = workspaceDir
+    child.environment = childEnv
+
+    child.terminationHandler = { [weak self] stopped in
+      guard let self = self else { return }
+      self.lifecycleQueue.async {
+        guard self.serverProcess === stopped else { return }
+        self.serverProcess = nil
+        guard self.launchGeneration == generation, !self.intentionalStop else { return }
+        self.fail("服务异常退出，请查看日志。", "The service exited unexpectedly. See the logs.",
+                  exit: "\(stopped.terminationStatus) (\(stopped.terminationReason == .exit ? "exit" : "signal"))")
+      }
+    }
+
+    do {
+      let fm = FileManager.default
+      for dir in [dataDir, workspaceDir, logsDir] {
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: nil)
+      }
+      let logPath = "\(logsDir)/menubar.log"
+      if !fm.fileExists(atPath: logPath) { _ = fm.createFile(atPath: logPath, contents: nil) }
+      let log = try FileHandle(forWritingTo: URL(fileURLWithPath: logPath))
+      defer { try? log.close() }
+      _ = try log.seekToEnd()
+      child.standardOutput = log
+      child.standardError = log
+      try child.run()
+      serverProcess = child
+      terminationDeadline = nil
+      pollHealth(child, generation: generation, deadline: .now() + 30, openOnReady: openOnReady)
+    } catch {
+      nodeDiagnostics.append("Launch error: \(error.localizedDescription)")
+      fail("无法启动 PAtrick 服务。", "Could not start the PAtrick service.")
+    }
+  }
+
+  private func isCurrent(_ child: Process, generation: Int) -> Bool {
+    launchGeneration == generation && !intentionalStop && serverProcess === child && child.isRunning
+  }
+
+  private func pollHealth(_ child: Process, generation: Int, deadline: DispatchTime, openOnReady: Bool) {
+    guard isCurrent(child, generation: generation) else { return }
+    if DispatchTime.now() >= deadline {
+      fail("服务健康检查超时，请查看日志。", "The service did not pass its health check in time. See the logs.")
+      _ = stopManagedService()
+      return
+    }
+    let retry = {
+      self.lifecycleQueue.asyncAfter(deadline: .now() + .milliseconds(200)) {
+        self.pollHealth(child, generation: generation, deadline: deadline, openOnReady: openOnReady)
+      }
+    }
+    guard let url = readRuntimeUrl(matchingPid: child.processIdentifier),
+          let health = URL(string: "\(url)/healthz") else {
+      retry()
+      return
+    }
+    URLSession.shared.dataTask(with: URLRequest(url: health, timeoutInterval: 1.5)) { _, response, error in
+      self.lifecycleQueue.async {
+        guard self.isCurrent(child, generation: generation) else { return }
+        guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
+              DispatchTime.now() < deadline, self.readRuntimeUrl(matchingPid: child.processIdentifier) == url else {
+          retry()
+          return
+        }
+        self.emit(.ready(url))
+        if openOnReady {
+          self.detectNeedsSetup(baseUrl: url) { needsSetup in
+            self.lifecycleQueue.async {
+              guard self.isCurrent(child, generation: generation) else { return }
+              self.emit(.open(url, needsSetup ? "/setup" : "/"))
+            }
+          }
+        }
+      }
+    }.resume()
+  }
+
+  private func detectNeedsSetup(baseUrl: String, completion: @escaping (Bool) -> Void) {
+    guard let sessionUrl = URL(string: "\(baseUrl)/api/v1/session/local"),
+          let statusUrl = URL(string: "\(baseUrl)/api/v1/setup/status") else {
+      completion(false)
+      return
+    }
+    var sessionRequest = URLRequest(url: sessionUrl, timeoutInterval: 2.5)
+    sessionRequest.httpMethod = "POST"
+    sessionRequest.setValue(baseUrl, forHTTPHeaderField: "Origin")
+    sessionRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    sessionRequest.httpBody = Data("{}".utf8)
+    URLSession.shared.dataTask(with: sessionRequest) { _, response, _ in
+      var statusRequest = URLRequest(url: statusUrl, timeoutInterval: 2.5)
+      if let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie"),
+         let range = header.range(of: "patrick_session=") {
+        let cookie = header[range.lowerBound...].prefix { $0 != ";" && $0 != "," }
+        statusRequest.setValue(String(cookie), forHTTPHeaderField: "Cookie")
+      }
+      URLSession.shared.dataTask(with: statusRequest) { data, response, error in
+        guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+          completion(false)
+          return
+        }
+        completion(json["needs_setup"] as? Bool == true && json["dismissed"] as? Bool != true)
+      }.resume()
+    }.resume()
+  }
+
+  @discardableResult
+  private func stopManagedService() -> Bool {
+    intentionalStop = true
+    guard let child = serverProcess, child.isRunning else {
+      serverProcess = nil
+      return true
+    }
+    let deadline = terminationDeadline ?? (DispatchTime.now() + 2)
+    if terminationDeadline == nil {
+      terminationDeadline = deadline
+      child.terminate()
+    }
+    while child.isRunning, DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+    if child.isRunning { return false }
+    serverProcess = nil
+    return true
+  }
+
+  func stop(completion: @escaping () -> Void) {
+    lifecycleQueue.async {
+      self.stopManagedService()
+      DispatchQueue.main.async { completion() }
+    }
+  }
+
+  private func emit(_ event: ServiceEvent) {
+    let generation = launchGeneration
+    DispatchQueue.main.async { self.publish(generation, event) }
+  }
+
+  private func lastLogLines() -> String {
+    guard let log = try? FileHandle(forReadingFrom: URL(fileURLWithPath: "\(logsDir)/menubar.log")) else {
+      return "(no log yet)"
+    }
+    defer { try? log.close() }
+    do {
+      let end = try log.seekToEnd()
+      let limit: UInt64 = 64 * 1024
+      try log.seek(toOffset: end > limit ? end - limit : 0)
+      let tail = String(decoding: try log.read(upToCount: Int(limit)) ?? Data(), as: UTF8.self)
+      var lines = tail.components(separatedBy: .newlines)
+      if lines.last == "" { lines.removeLast() }
+      return lines.suffix(30).joined(separator: "\n")
+    } catch {
+      return "(could not read log: \(error.localizedDescription))"
+    }
+  }
+
+  private func fail(_ zh: String, _ en: String, exit: String = "not available") {
+    guard alertShownForGeneration.insert(launchGeneration).inserted else { return }
+    #if arch(arm64)
+    let architecture = "arm64"
+    #else
+    let architecture = "x64"
+    #endif
+    let node = nodeDiagnostics.isEmpty ? "(not probed)" : nodeDiagnostics.joined(separator: "\n")
+    emit(.failed(zh, en, """
+      \(zh) / \(en)
+      OS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+      Arch: \(architecture)
+      Exit status: \(exit)
+      Node probes:
+      \(node)
+      Last 30 log lines (up to 64 KiB):
+      \(lastLogLines())
+      """))
+  }
+
+  func toggleLaunchAtLogin(completion: @escaping (Bool) -> Void) {
+    DispatchQueue.global(qos: .utility).async {
+      let fm = FileManager.default
+      if let layout = self.resolveAppDir(), let node = self.resolveNodeBin().path {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: node)
+        proc.currentDirectoryURL = URL(fileURLWithPath: layout.directory)
+        let flag = fm.fileExists(atPath: self.launchAgentPlistPath) ? "--uninstall" : "--install"
+        var args = ["\(layout.directory)/scripts/install-launchagent.mjs", flag, "--data-dir", self.dataDir, "--node", node]
+        let bundlePath = Bundle.main.bundlePath
+        if bundlePath.hasSuffix(".app") {
+          args += ["--app-bundle", bundlePath]
+        } else if layout.standalone {
+          args += ["--standalone"]
+        }
+        proc.arguments = args
+        do {
+          try proc.run()
+          proc.waitUntilExit()
+        } catch {
+          NSLog("PAtrick Start at Login: %@", error.localizedDescription)
+        }
+      }
+      let enabled = fm.fileExists(atPath: self.launchAgentPlistPath)
+      DispatchQueue.main.async { completion(enabled) }
+    }
+  }
+}
+
 final class PAtrickMenuBarDelegate: NSObject, NSApplicationDelegate {
   private var statusItem: NSStatusItem!
   private var statusMenuItem: NSMenuItem!
   private var launchAtLoginItem: NSMenuItem!
-
-  private let stateLock = NSLock()
-  private var serverProcess: Process?
-  private var activeUrl: String = "http://127.0.0.1:7777"
-  private var isRestarting = false
-
-  private lazy var isChinese: Bool = {
-    Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
-  }()
+  private var activeUrl: String?
+  private var generation = 0
+  private var quitting = false
+  private var shutdownComplete = false
+  private var togglingLogin = false
+  private lazy var service = ManagedService { [weak self] generation, event in
+    guard let self = self, generation == self.generation, !self.quitting else { return }
+    self.present(event)
+  }
 
   private func t(_ zh: String, _ en: String) -> String {
-    return isChinese ? zh : en
-  }
-
-  private var env: [String: String] {
-    return ProcessInfo.processInfo.environment
-  }
-
-  private var dataDir: String {
-    if let custom = env["PATRICK_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-      return NSString(string: custom).expandingTildeInPath
-    }
-    return FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".patrick/local").path
-  }
-
-  private var workspaceDir: String {
-    if let custom = env["PATRICK_WORKSPACE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-      return NSString(string: custom).expandingTildeInPath
-    }
-    return URL(fileURLWithPath: dataDir).appendingPathComponent("workspace").path
-  }
-
-  private var logsDir: String {
-    return FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Logs/PAtrick").path
-  }
-
-  private var launchAgentPlistPath: String {
-    return FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/LaunchAgents/ai.alphastrategy.patrick.local.plist").path
-  }
-
-  private func resolveAppDir() -> String? {
-    let fm = FileManager.default
-    var candidates: [String] = []
-    if let custom = env["PATRICK_APP_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-      candidates.append(NSString(string: custom).expandingTildeInPath)
-    }
-    if let resUrl = Bundle.main.resourceURL {
-      candidates.append(resUrl.appendingPathComponent("app").path)
-    }
-    candidates.append(fm.homeDirectoryForCurrentUser.appendingPathComponent(".patrick/app").path)
-    for dir in candidates {
-      let entry = URL(fileURLWithPath: dir).appendingPathComponent("apps/service/src/server.ts").path
-      if fm.fileExists(atPath: entry) {
-        return dir
-      }
-    }
-    return nil
-  }
-
-  private func resolveNodeBin() -> String? {
-    let fm = FileManager.default
-    var candidates: [String] = []
-    if let custom = env["PATRICK_NODE_BIN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-      candidates.append(NSString(string: custom).expandingTildeInPath)
-    }
-    if let resUrl = Bundle.main.resourceURL {
-      candidates.append(resUrl.appendingPathComponent("node/bin/node").path)
-    }
-    candidates.append(fm.homeDirectoryForCurrentUser.appendingPathComponent(".patrick/runtime/node/bin/node").path)
-    candidates.append("/opt/homebrew/bin/node")
-    candidates.append("/usr/local/bin/node")
-    candidates.append("/usr/bin/node")
-    for bin in candidates {
-      if fm.isExecutableFile(atPath: bin) {
-        return bin
-      }
-    }
-    let whichProc = Process()
-    whichProc.executableURL = URL(fileURLWithPath: "/usr/bin/which")
-    whichProc.arguments = ["node"]
-    let pipe = Pipe()
-    whichProc.standardOutput = pipe
-    do {
-      try whichProc.run()
-      whichProc.waitUntilExit()
-      if whichProc.terminationStatus == 0 {
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        if let found = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !found.isEmpty, fm.isExecutableFile(atPath: found) {
-          return found
-        }
-      }
-    } catch {
-      // Ignore fallback lookup failure.
-    }
-    return nil
-  }
-
-  private func readRuntimeUrl(matchingPid: Int32? = nil) -> String? {
-    let metaPath = URL(fileURLWithPath: dataDir).appendingPathComponent("runtime.json").path
-    guard let data = FileManager.default.contents(atPath: metaPath),
-          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let url = obj["url"] as? String else {
-      return nil
-    }
-    if let expected = matchingPid, let pidNum = obj["pid"] as? NSNumber {
-      if pidNum.int32Value != expected {
-        return nil
-      }
-    }
-    return url
+    Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true ? zh : en
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let bundleId = Bundle.main.bundleIdentifier ?? "ai.alphastrategy.patrick.menubar"
     let myPid = ProcessInfo.processInfo.processIdentifier
-    let otherInstances = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
-      .filter { $0.processIdentifier != myPid }
-    if !otherInstances.isEmpty {
-      let existingUrl = readRuntimeUrl() ?? "http://127.0.0.1:7777/"
-      if let target = URL(string: existingUrl) {
-        NSWorkspace.shared.open(target)
-      }
+    if Bundle.main.bundleIdentifier != nil,
+       NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).contains(where: { $0.processIdentifier != myPid }) {
       NSApp.terminate(nil)
       return
     }
-
     setupStatusMenu()
-    DispatchQueue.global(qos: .userInitiated).async {
-      self.startManagedService(openOnReady: true)
-    }
+    start(openOnReady: true)
   }
 
-  func applicationWillTerminate(_ notification: Notification) {
-    stopManagedService()
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !quitting, let url = activeUrl { openBrowser(base: url, path: "/") }
+    return false
   }
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if shutdownComplete { return .terminateNow }
+    if !quitting { beginQuit { sender.reply(toApplicationShouldTerminate: true) } }
+    return .terminateLater
+  }
   private func setupStatusMenu() {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     if let button = statusItem.button {
@@ -194,7 +457,7 @@ final class PAtrickMenuBarDelegate: NSObject, NSApplicationDelegate {
       keyEquivalent: ""
     )
     launchAtLoginItem.target = self
-    launchAtLoginItem.state = FileManager.default.fileExists(atPath: launchAgentPlistPath) ? .on : .off
+    launchAtLoginItem.state = FileManager.default.fileExists(atPath: service.launchAgentPlistPath) ? .on : .off
     menu.addItem(launchAtLoginItem)
 
     let openWorkspaceItem = NSMenuItem(
@@ -226,273 +489,112 @@ final class PAtrickMenuBarDelegate: NSObject, NSApplicationDelegate {
     statusItem.menu = menu
   }
 
-  private func updateStatusText(_ text: String) {
-    DispatchQueue.main.async {
-      self.statusMenuItem?.title = text
+  private func start(openOnReady: Bool) {
+    guard !quitting else { return }
+    generation += 1
+    activeUrl = nil
+    service.start(generation: generation, openOnReady: openOnReady)
+  }
+
+  private func setStatus(symbol: String, title: String, detail: String) {
+    statusMenuItem.title = detail
+    guard let button = statusItem.button else { return }
+    button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: detail)
+    button.imagePosition = button.image == nil ? .noImage : .imageLeading
+    button.title = "PAtrick · \(title)"
+    button.toolTip = detail
+    button.setAccessibilityLabel("PAtrick — \(detail)")
+  }
+
+  private func present(_ event: ServiceEvent) {
+    switch event {
+    case .starting:
+      setStatus(symbol: "arrow.triangle.2.circlepath", title: t("启动中", "Starting"), detail: "正在启动 / Starting")
+    case let .ready(url):
+      activeUrl = url
+      setStatus(symbol: "circle.fill", title: t("运行中", "Running"), detail: "运行中 / Running: \(url)")
+    case let .open(url, path):
+      openBrowser(base: url, path: path)
+    case let .failed(zh, en, diagnostics):
+      activeUrl = nil
+      setStatus(symbol: "exclamationmark.triangle.fill", title: t("错误", "Error"), detail: "\(zh) / \(en)")
+      let alertGeneration = generation
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "PAtrick 服务不可用 / PAtrick service unavailable"
+      alert.informativeText = "\(zh)\n\(en)"
+      _ = alert.addButton(withTitle: "重试 / Retry")
+      _ = alert.addButton(withTitle: "打开日志 / Open Logs")
+      _ = alert.addButton(withTitle: "复制诊断信息 / Copy Diagnostics")
+      if #available(macOS 14.0, *) {
+        NSApp.activate()
+      } else {
+        NSApp.activate(ignoringOtherApps: true)
+      }
+      let response = alert.runModal()
+      guard !quitting, generation == alertGeneration else { return }
+      switch response {
+      case .alertFirstButtonReturn: start(openOnReady: true)
+      case .alertSecondButtonReturn: handleOpenLogs(nil)
+      case .alertThirdButtonReturn:
+        _ = NSPasteboard.general.clearContents()
+        _ = NSPasteboard.general.setString(diagnostics, forType: .string)
+      default: break
+      }
     }
   }
 
-  private func openBrowser(pathSuffix: String) {
-    stateLock.lock()
-    let base = activeUrl.hasSuffix("/") ? String(activeUrl.dropLast()) : activeUrl
-    stateLock.unlock()
-    let normalizedSuffix = pathSuffix.hasPrefix("/") ? pathSuffix : "/\(pathSuffix)"
-    if let url = URL(string: "\(base)\(normalizedSuffix)") {
-      DispatchQueue.main.async {
-        NSWorkspace.shared.open(url)
-      }
-    }
-  }
-
-  private func httpGetOk(urlString: String) -> Bool {
-    guard let url = URL(string: urlString) else { return false }
-    let sem = DispatchSemaphore(value: 0)
-    var ok = false
-    var req = URLRequest(url: url, timeoutInterval: 1.5)
-    req.httpMethod = "GET"
-    let task = URLSession.shared.dataTask(with: req) { _, resp, err in
-      if err == nil, let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-        ok = true
-      }
-      sem.signal()
-    }
-    task.resume()
-    _ = sem.wait(timeout: .now() + 2.0)
-    return ok
-  }
-
-  private func detectNeedsSetup(baseUrl: String) -> Bool {
-    guard let sessionUrl = URL(string: "\(baseUrl)/api/v1/session/local") else { return false }
-    let sem1 = DispatchSemaphore(value: 0)
-    var sessionCookie: String?
-    var sessionReq = URLRequest(url: sessionUrl, timeoutInterval: 2.5)
-    sessionReq.httpMethod = "POST"
-    sessionReq.setValue(baseUrl, forHTTPHeaderField: "Origin")
-    sessionReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    sessionReq.httpBody = "{}".data(using: .utf8)
-    URLSession.shared.dataTask(with: sessionReq) { _, resp, err in
-      if err == nil, let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-        for (rawKey, rawVal) in http.allHeaderFields {
-          if let key = rawKey as? String, key.lowercased() == "set-cookie",
-             let headerVal = rawVal as? String,
-             let tokenStart = headerVal.range(of: "patrick_session=") {
-            let tail = headerVal[tokenStart.lowerBound...]
-            let endIdx = tail.firstIndex(where: { $0 == ";" || $0 == "," }) ?? tail.endIndex
-            sessionCookie = String(tail[..<endIdx]).trimmingCharacters(in: .whitespaces)
-            break
-          }
-        }
-      }
-      sem1.signal()
-    }.resume()
-    _ = sem1.wait(timeout: .now() + 3.0)
-
-    guard let statusUrl = URL(string: "\(baseUrl)/api/v1/setup/status") else { return false }
-    let sem2 = DispatchSemaphore(value: 0)
-    var needsSetup = false
-    var statusReq = URLRequest(url: statusUrl, timeoutInterval: 2.5)
-    statusReq.httpMethod = "GET"
-    if let cookie = sessionCookie, !cookie.isEmpty {
-      statusReq.setValue(cookie, forHTTPHeaderField: "Cookie")
-    }
-    URLSession.shared.dataTask(with: statusReq) { data, resp, err in
-      if err == nil,
-         let http = resp as? HTTPURLResponse,
-         (200...299).contains(http.statusCode),
-         let payload = data,
-         let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] {
-        let needed = (json["needs_setup"] as? Bool) ?? false
-        let dismissed = (json["dismissed"] as? Bool) ?? false
-        needsSetup = needed && !dismissed
-      }
-      sem2.signal()
-    }.resume()
-    _ = sem2.wait(timeout: .now() + 3.0)
-    return needsSetup
-  }
-
-  private func openAppendLogHandle() -> FileHandle? {
-    let fm = FileManager.default
-    try? fm.createDirectory(atPath: logsDir, withIntermediateDirectories: true, attributes: nil)
-    let logFile = URL(fileURLWithPath: logsDir).appendingPathComponent("menubar.log").path
-    if !fm.fileExists(atPath: logFile) {
-      fm.createFile(atPath: logFile, contents: nil, attributes: nil)
-    }
-    guard let handle = FileHandle(forWritingAtPath: logFile) else { return nil }
-    handle.seekToEndOfFile()
-    return handle
-  }
-
-  private func startManagedService(openOnReady: Bool) {
-    guard let appDir = resolveAppDir() else {
-      updateStatusText(t("错误：未找到 PAtrick 应用目录", "Error: PAtrick app directory not found"))
-      return
-    }
-    guard let nodeBin = resolveNodeBin() else {
-      updateStatusText(t("错误：未找到 Node.js (>= 22.13)", "Error: Node.js (>= 22.13) not found"))
-      return
-    }
-
-    stopManagedService()
-    updateStatusText(t("状态：正在启动...", "Status: Starting..."))
-
-    let fm = FileManager.default
-    try? fm.createDirectory(atPath: dataDir, withIntermediateDirectories: true, attributes: nil)
-    try? fm.createDirectory(atPath: workspaceDir, withIntermediateDirectories: true, attributes: nil)
-
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: nodeBin)
-    process.currentDirectoryURL = URL(fileURLWithPath: appDir)
-    process.arguments = [
-      "--env-file-if-exists=\(appDir)/.env",
-      "--import",
-      "\(appDir)/scripts/ts-loader.mjs",
-      "\(appDir)/apps/service/src/server.ts",
-    ]
-
-    var childEnv = env
-    let nodeDir = URL(fileURLWithPath: nodeBin).deletingLastPathComponent().path
-    let existingPath = childEnv["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-    childEnv["PATH"] = "\(nodeDir):\(existingPath)"
-    childEnv["PATRICK_PROFILE"] = "local"
-    childEnv["PATRICK_HOST"] = childEnv["PATRICK_HOST"] ?? "127.0.0.1"
-    childEnv["PATRICK_PORT"] = childEnv["PATRICK_PORT"] ?? "7777"
-    childEnv["PATRICK_AUTO_PORT"] = "1"
-    childEnv["PATRICK_DATA_DIR"] = dataDir
-    process.environment = childEnv
-
-    if let logHandle = openAppendLogHandle() {
-      process.standardOutput = logHandle
-      process.standardError = logHandle
-    }
-
-    process.terminationHandler = { [weak self] _ in
-      guard let self = self else { return }
-      self.stateLock.lock()
-      let restarting = self.isRestarting
-      self.stateLock.unlock()
-      if !restarting {
-        self.updateStatusText(self.t("状态：已停止", "Status: Stopped"))
-      }
-    }
-
-    do {
-      try process.run()
-    } catch {
-      updateStatusText(t("错误：服务启动失败", "Error: Failed to start service"))
-      return
-    }
-
-    let childPid = process.processIdentifier
-    stateLock.lock()
-    serverProcess = process
-    stateLock.unlock()
-
-    var readyUrl: String?
-    for _ in 0..<120 {
-      if !process.isRunning {
-        updateStatusText(t("错误：服务异常退出，请查看日志", "Error: Service exited unexpectedly (see logs)"))
-        return
-      }
-      let candidate = readRuntimeUrl(matchingPid: childPid) ?? "http://127.0.0.1:7777"
-      if httpGetOk(urlString: "\(candidate)/healthz") {
-        readyUrl = candidate
-        break
-      }
-      Thread.sleep(forTimeInterval: 0.2)
-    }
-
-    guard let healthyUrl = readyUrl else {
-      updateStatusText(t("错误：服务启动超时，请查看日志", "Error: Service health timeout (see logs)"))
-      return
-    }
-
-    stateLock.lock()
-    activeUrl = healthyUrl
-    stateLock.unlock()
-    updateStatusText(t("运行中：\(healthyUrl)", "Running: \(healthyUrl)"))
-
-    if openOnReady {
-      let targetPath = detectNeedsSetup(baseUrl: healthyUrl) ? "/setup" : "/"
-      openBrowser(pathSuffix: targetPath)
-    }
-  }
-
-  private func stopManagedService() {
-    stateLock.lock()
-    let proc = serverProcess
-    serverProcess = nil
-    stateLock.unlock()
-
-    guard let running = proc, running.isRunning else { return }
-    running.terminate()
-    for _ in 0..<30 {
-      if !running.isRunning { break }
-      Thread.sleep(forTimeInterval: 0.1)
-    }
+  private func openBrowser(base: String, path: String) {
+    if let target = URL(string: "\(base)\(path)") { _ = NSWorkspace.shared.open(target) }
   }
 
   @objc private func handleOpenWorkbench(_ sender: Any?) {
-    openBrowser(pathSuffix: "/")
+    if let url = activeUrl { openBrowser(base: url, path: "/") }
   }
 
   @objc private func handleOpenSetup(_ sender: Any?) {
-    openBrowser(pathSuffix: "/setup")
+    if let url = activeUrl { openBrowser(base: url, path: "/setup") }
   }
 
-  @objc private func handleRestartService(_ sender: Any?) {
-    stateLock.lock()
-    isRestarting = true
-    stateLock.unlock()
-    DispatchQueue.global(qos: .userInitiated).async {
-      self.startManagedService(openOnReady: false)
-      self.stateLock.lock()
-      self.isRestarting = false
-      self.stateLock.unlock()
-    }
-  }
+  @objc private func handleRestartService(_ sender: Any?) { start(openOnReady: false) }
 
   @objc private func handleToggleLaunchAtLogin(_ sender: Any?) {
-    guard let appDir = resolveAppDir(), let nodeBin = resolveNodeBin() else { return }
-    let enabled = FileManager.default.fileExists(atPath: launchAgentPlistPath)
-    let flag = enabled ? "--uninstall" : "--install"
-    DispatchQueue.global(qos: .userInitiated).async {
-      let proc = Process()
-      proc.executableURL = URL(fileURLWithPath: nodeBin)
-      proc.currentDirectoryURL = URL(fileURLWithPath: appDir)
-      proc.arguments = [
-        "\(appDir)/scripts/install-launchagent.mjs",
-        flag,
-        "--data-dir", self.dataDir,
-        "--node", nodeBin,
-      ]
-      try? proc.run()
-      proc.waitUntilExit()
-      let nowEnabled = FileManager.default.fileExists(atPath: self.launchAgentPlistPath)
-      DispatchQueue.main.async {
-        self.launchAtLoginItem?.state = nowEnabled ? .on : .off
-      }
+    guard !quitting, !togglingLogin else { return }
+    togglingLogin = true
+    service.toggleLaunchAtLogin { enabled in
+      self.togglingLogin = false
+      self.launchAtLoginItem.state = enabled ? .on : .off
     }
   }
 
   @objc private func handleOpenWorkspace(_ sender: Any?) {
-    try? FileManager.default.createDirectory(atPath: workspaceDir, withIntermediateDirectories: true, attributes: nil)
-    NSWorkspace.shared.open(URL(fileURLWithPath: workspaceDir))
+    let path = service.workspaceDir
+    try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+    _ = NSWorkspace.shared.open(URL(fileURLWithPath: path))
   }
 
   @objc private func handleOpenLogs(_ sender: Any?) {
-    try? FileManager.default.createDirectory(atPath: logsDir, withIntermediateDirectories: true, attributes: nil)
-    NSWorkspace.shared.open(URL(fileURLWithPath: logsDir))
+    let path = service.logsDir
+    try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+    _ = NSWorkspace.shared.open(URL(fileURLWithPath: path))
+  }
+
+  private func beginQuit(completion: @escaping () -> Void) {
+    quitting = true
+    service.stop {
+      self.shutdownComplete = true
+      completion()
+    }
   }
 
   @objc private func handleQuit(_ sender: Any?) {
-    stopManagedService()
-    NSApp.terminate(nil)
+    guard !quitting else { return }
+    beginQuit { NSApp.terminate(nil) }
   }
 }
 
 let app = NSApplication.shared
 let delegate = PAtrickMenuBarDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.accessory)
+_ = app.setActivationPolicy(.accessory)
 app.run()

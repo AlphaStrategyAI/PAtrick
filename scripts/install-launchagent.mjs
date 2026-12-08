@@ -2,11 +2,12 @@
 // User-level macOS LaunchAgent for the local PAtrick service. No root, no system domain.
 // Default: print the plist. --install writes ~/Library/LaunchAgents/<label>.plist and loads it.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const defaultLabel = 'ai.alphastrategy.patrick.local';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -34,7 +35,22 @@ if (flag('--help') || flag('-h')) {
   process.exit(0);
 }
 
-const label = option('--label') ?? 'ai.alphastrategy.patrick.local';
+const standalone = flag('--standalone');
+const appValue = option('--app-bundle');
+const appMode = flag('--app-bundle') || appValue !== undefined;
+const appPath = appMode && appValue ? resolve(appValue) : undefined;
+if (standalone && appMode) {
+  process.stderr.write('--standalone and --app-bundle are mutually exclusive.\n');
+  process.exit(2);
+}
+if (appMode && (!appPath?.endsWith('.app')
+  || !statSync(appPath, { throwIfNoEntry: false })?.isDirectory()
+  || !statSync(join(appPath, 'Contents/MacOS/PAtrickMenuBar'), { throwIfNoEntry: false })?.isFile())) {
+  process.stderr.write('--app-bundle requires a .app directory containing Contents/MacOS/PAtrickMenuBar.\n');
+  process.exit(2);
+}
+
+const label = option('--label') ?? defaultLabel;
 if (!/^[A-Za-z0-9._-]+$/.test(label)) {
   process.stderr.write(`Invalid --label: ${label}\n`);
   process.exit(2);
@@ -60,10 +76,13 @@ function buildPlist() {
     PATRICK_PROFILE: 'local',
     PATRICK_HOST: host,
     PATRICK_PORT: port,
+    PATRICK_AUTO_PORT: '1',
     PATH: `${dirname(nodeBinary)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
     ...(dataDir ? { PATRICK_DATA_DIR: dataDir } : {}),
   };
-  const programArguments = [
+  const programArguments = appPath ? ['/usr/bin/open', '-a', appPath] : standalone ? [
+    nodeBinary, join(root, 'server.mjs'),
+  ] : [
     nodeBinary,
     `--env-file-if-exists=${join(root, '.env')}`,
     '--import', join(root, 'scripts/ts-loader.mjs'),
@@ -79,17 +98,19 @@ function buildPlist() {
     '  <array>',
     ...programArguments.map((a) => `    ${str(a)}`),
     '  </array>',
-    `  <key>WorkingDirectory</key>${str(root)}`,
-    '  <key>EnvironmentVariables</key>',
-    '  <dict>',
-    ...Object.entries(env).flatMap(([k, v]) => [`    <key>${xml(k)}</key>`, `    ${str(v)}`]),
-    '  </dict>',
-    '  <key>RunAtLoad</key><true/>',
-    '  <key>KeepAlive</key>',
-    '  <dict><key>SuccessfulExit</key><false/></dict>',
-    '  <key>ThrottleInterval</key><integer>10</integer>',
-    `  <key>StandardOutPath</key>${str(join(logDir, 'patrick.out.log'))}`,
-    `  <key>StandardErrorPath</key>${str(join(logDir, 'patrick.err.log'))}`,
+    ...(appPath ? ['  <key>RunAtLoad</key><true/>'] : [
+      `  <key>WorkingDirectory</key>${str(root)}`,
+      '  <key>EnvironmentVariables</key>',
+      '  <dict>',
+      ...Object.entries(env).flatMap(([k, v]) => [`    <key>${xml(k)}</key>`, `    ${str(v)}`]),
+      '  </dict>',
+      '  <key>RunAtLoad</key><true/>',
+      '  <key>KeepAlive</key>',
+      '  <dict><key>SuccessfulExit</key><false/></dict>',
+      '  <key>ThrottleInterval</key><integer>10</integer>',
+      `  <key>StandardOutPath</key>${str(join(logDir, 'patrick.out.log'))}`,
+      `  <key>StandardErrorPath</key>${str(join(logDir, 'patrick.err.log'))}`,
+    ]),
     '</dict>',
     '</plist>',
     '',
@@ -98,6 +119,16 @@ function buildPlist() {
 
 function launchctl(...argv) {
   return execFileSync('launchctl', argv, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+}
+
+function unload(domain, agentLabel) {
+  const service = `${domain}/${agentLabel}`;
+  try {
+    launchctl('bootout', service);
+  } catch (error) {
+    try { launchctl('print', service); } catch { return; } // Not loaded.
+    throw error;
+  }
 }
 
 if (process.getuid?.() === 0 && (flag('--install') || flag('--uninstall'))) {
@@ -118,17 +149,20 @@ if (flag('--uninstall')) {
     process.stderr.write('launchctl is only available on macOS. Use --print, or --install --no-load to just write the file.\n');
     process.exit(2);
   }
+  const domain = load ? `gui/${process.getuid()}` : undefined;
+  if (domain) {
+    for (const agentLabel of new Set([label, defaultLabel])) unload(domain, agentLabel);
+  }
   mkdirSync(agentsDir, { recursive: true });
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
   writeFileSync(plistPath, buildPlist(), { mode: 0o644 });
   chmodSync(plistPath, 0o644);
   process.stdout.write(`Wrote ${plistPath}\n`);
-  if (load) {
-    const domain = `gui/${process.getuid()}`;
-    try { launchctl('bootout', `${domain}/${label}`); } catch { /* not loaded yet */ }
+  if (domain) {
     try {
       launchctl('bootstrap', domain, plistPath);
-      process.stdout.write(`Loaded ${label} in ${domain}. Workbench: http://${host}:${port}\n`);
+      if (label !== defaultLabel) rmSync(join(agentsDir, `${defaultLabel}.plist`), { force: true });
+      process.stdout.write(`Loaded ${label} in ${domain}.${appMode ? '' : ` Workbench: http://${host}:${port}`}\n`);
     } catch (error) {
       process.stderr.write(`launchctl bootstrap failed: ${error instanceof Error ? error.message : String(error)}\n`);
       process.exitCode = 1;

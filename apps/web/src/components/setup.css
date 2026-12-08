@@ -96,3 +96,18 @@
   border-radius: 0.5rem;
   padding: 0.75rem;
 }
+
+.setup-provider-guide {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.setup-form-grid summary {
+  cursor: pointer;
+}
+
+.setup-advanced-fields {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 0.65rem;
+}

@@ -1,0 +1,239 @@
+name: Desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Optional version label (e.g. v1.2.3); builds the selected workflow ref'
+        type: string
+        required: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    outputs:
+      node_version: ${{ steps.versions.outputs.node_version }}
+      version: ${{ steps.versions.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve versions from the lock and release ref
+        id: versions
+        env:
+          REQUESTED_TAG: ${{ inputs.version_tag }}
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const read = path => JSON.parse(fs.readFileSync(path, 'utf8'));
+          const nodeVersion = read('upstream.lock.json').platform.node.probeHostVersion.replace(/^v/, '');
+          const tag = process.env.REQUESTED_TAG || (process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '');
+          const version = tag ? tag.replace(/^v/, '') : read('package.json').version;
+          if (!/^\d+\.\d+\.\d+$/.test(nodeVersion) || !/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version)) {
+            throw new Error(`Invalid desktop build versions: Node ${nodeVersion}, PAtrick ${version}`);
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `node_version=${nodeVersion}\nversion=${version}\n`);
+          JS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.versions.outputs.node_version }}
+          cache: npm
+      - run: npm ci
+      - name: Build standalone archive
+        env:
+          PATRICK_VERSION: ${{ steps.versions.outputs.version }}
+        run: npm run build -w @patrick/web && npm run build:standalone
+      - name: Smoke-test outside the repository, without node_modules
+        env:
+          PATRICK_VERSION: ${{ steps.versions.outputs.version }}
+        run: |
+          mkdir /tmp/out-of-repo-smoke
+          tar -xzf "dist/standalone/patrick-standalone-$PATRICK_VERSION.tar.gz" -C /tmp/out-of-repo-smoke
+          cd /tmp/out-of-repo-smoke
+          test -z "$(find . -name node_modules -print -quit)"
+          export PATRICK_PROFILE=local PATRICK_HOST=127.0.0.1 PATRICK_PORT=0 PATRICK_DATA_DIR="$PWD/data"
+          unset NODE_PATH NODE_OPTIONS
+          node server.mjs > server.log 2>&1 &
+          pid=$!
+          trap 'rc=$?; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; if (( rc != 0 )); then cat server.log; fi' EXIT
+          for _ in {1..60}; do
+            kill -0 "$pid"
+            url=$(node -e 'try { const meta = require("./data/runtime.json"); if (meta.pid === Number(process.argv[1])) console.log(meta.url); } catch {}' "$pid")
+            if [[ -n "$url" ]] && curl -fsS --max-time 2 "$url/healthz" && curl -fsS --max-time 2 "$url/" > index.html; then
+              cmp web/dist/index.html index.html
+              exit 0
+            fi
+            sleep 0.5
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-standalone
+          path: dist/standalone/patrick-standalone-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    needs: standalone
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            mach_arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+            mach_arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      NODE_VERSION: ${{ needs.standalone.outputs.node_version }}
+      PATRICK_VERSION: ${{ needs.standalone.outputs.version }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      MACH_ARCH: ${{ matrix.mach_arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - name: Verify native runner architecture
+        run: |
+          test "$(uname -m)" = "$MACH_ARCH"
+          test "$(node -p process.arch)" = "$TARGET_ARCH"
+      - run: npm ci
+      - run: npm run build -w @patrick/web
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/node-release/node-v${{ env.NODE_VERSION }}-darwin-${{ matrix.arch }}.tar.gz
+          key: desktop-node-v${{ env.NODE_VERSION }}-darwin-${{ matrix.arch }}
+      - name: Verify and extract official portable Node
+        run: |
+          work="$RUNNER_TEMP/node-release"
+          mkdir -p "$work"
+          cd "$work"
+          name="node-v$NODE_VERSION-darwin-$TARGET_ARCH"
+          archive="$name.tar.gz"
+          base="https://nodejs.org/dist/v$NODE_VERSION"
+          if [[ ! -f "$archive" ]]; then
+            curl --fail --silent --show-error --location --retry 3 "$base/$archive" -o "$archive"
+          fi
+          curl --fail --silent --show-error --location --retry 3 "$base/SHASUMS256.txt" -o SHASUMS256.txt
+          awk -v name="$archive" '$2 == name {print; ++found} END {if (found != 1) exit 1}' SHASUMS256.txt > node.sha256
+          shasum -a 256 -c node.sha256
+          tar -xzf "$archive"
+          node_bin="$work/$name/bin/node"
+          description=$(file -b "$node_bin")
+          echo "$description"
+          [[ "$description" == *Mach-O* && "$description" == *"$MACH_ARCH"* ]]
+          test "$("$node_bin" -p process.arch)" = "$TARGET_ARCH"
+          printf 'PORTABLE_NODE=%s\n' "$node_bin" >> "$GITHUB_ENV"
+      - name: Build the ad-hoc signed DMG (not notarized)
+        run: |
+          node scripts/build-macos-app.mjs --standalone --dmg --arch "$TARGET_ARCH" --node-bin "$PORTABLE_NODE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-${{ matrix.arch }}
+          path: dist/macos/PAtrick-*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    needs: standalone
+    runs-on: ubuntu-latest
+    env:
+      NODE_VERSION: ${{ needs.standalone.outputs.node_version }}
+      PATRICK_VERSION: ${{ needs.standalone.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-standalone
+          path: dist/standalone
+      - name: Verify official portable Node and package the Windows ZIP
+        run: |
+          name="node-v$NODE_VERSION-win-x64"
+          archive="$name.zip"
+          base="https://nodejs.org/dist/v$NODE_VERSION"
+          work="$RUNNER_TEMP/windows-desktop"
+          stage="$work/PAtrick"
+          mkdir -p "$stage/node" dist/windows
+          cd "$work"
+          curl --fail --silent --show-error --location --retry 3 "$base/$archive" -o "$archive"
+          curl --fail --silent --show-error --location --retry 3 "$base/SHASUMS256.txt" -o SHASUMS256.txt
+          awk -v name="$archive" '$2 == name {print; ++found} END {if (found != 1) exit 1}' SHASUMS256.txt > node.sha256
+          sha256sum -c node.sha256
+          tar -xzf "$GITHUB_WORKSPACE/dist/standalone/patrick-standalone-$PATRICK_VERSION.tar.gz" -C "$stage"
+          unzip -p "$archive" "$name/node.exe" > "$stage/node/node.exe"
+          if [[ -f "$GITHUB_WORKSPACE/scripts/start-patrick.bat" ]]; then
+            cp "$GITHUB_WORKSPACE/scripts/start-patrick.bat" "$stage/start-patrick.bat"
+          else
+            # The current checkout has no tracked batch launcher. Generate it only in the ZIP staging tree.
+            sed 's/$/\r/' > "$stage/start-patrick.bat" <<'BAT'
+          @echo off
+          setlocal
+          cd /d "%~dp0" || exit /b 1
+          set "PATRICK_PROFILE=local"
+          set "PATRICK_AUTO_PORT=1"
+          "%~dp0node\node.exe" "%~dp0server.mjs"
+          set "PATRICK_EXIT_CODE=%ERRORLEVEL%"
+          if not "%PATRICK_EXIT_CODE%"=="0" pause
+          exit /b %PATRICK_EXIT_CODE%
+          BAT
+          fi
+          zip -qr "$GITHUB_WORKSPACE/dist/windows/PAtrick-$PATRICK_VERSION-windows-x64.zip" PAtrick
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          path: dist/windows/PAtrick-*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release-checksums:
+    needs: [standalone, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: desktop-release
+      - name: Generate and verify checksums
+        working-directory: desktop-release
+        run: |
+          shopt -s failglob
+          sha256sum patrick-standalone-*.tar.gz PAtrick-*-macos-arm64.dmg PAtrick-*-macos-x64.dmg PAtrick-*-windows-x64.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release
+          path: desktop-release/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Attach desktop assets to the tag's GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        working-directory: desktop-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view -- "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME"
+          fi
+          gh release upload --clobber -- "$GITHUB_REF_NAME" patrick-standalone-*.tar.gz PAtrick-*.dmg PAtrick-*.zip SHA256SUMS.txt

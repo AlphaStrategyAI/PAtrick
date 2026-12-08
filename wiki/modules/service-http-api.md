@@ -22,7 +22,7 @@ tags: [service, hono, routes, api, sse]
 
 1. [server.ts](../../apps/service/src/server.ts)（`startLocalServer`）：
    - 默认以 `PATRICK_PROFILE=local`、`PATRICK_HOST=127.0.0.1`、`PATRICK_PORT=7777`（`PATRICK_AUTO_PORT=1` 时向 `+20` 探测空闲端口）监听回环口。
-   - 初始化 `<dataDir>`（`patrick.db`、`workspace/`、`credentials/`、`artifacts/`、`receipts/`、`ledger/`）；启用默认嵌入式 Hub（`createEmbeddedHub`）并托管 `apps/web/dist` 静态产物。
+   - 初始化 `<dataDir>`（`patrick.db`、`workspace/`、`credentials/`、`artifacts/`、`receipts/`、`ledger/`）；启用默认嵌入式 Hub（`createEmbeddedHub`）。`defaultWebDistDir()` 自动兼容 standalone 布局（`./web/dist`）与源码工作区（`../../web/dist`），`resolveStaticRoot()` 以四态机（`disabled | missing | invalid | ready`）托管静态前端并在仅缺前端资源的本机浏览器 HTML 导航时返回中文修复自检页（`serveWebRepairPage`）。同源运行时路径亦自适应解析 `./harness`、`./assets/vault-kit` 与 `./fixtures/evaluation/product/manifest.json`。
    - 作为独立主入口（`isDirectMain` 采用 `realpathSync` 判断以兼容 macOS `/var` 符号链接）运行时自动维护 `<dataDir>/runtime.json`。
 2. [factory.ts](../../apps/service/src/factory.ts)（`createApp` / `createServiceRuntime`）：
    - 挂载通用核心路由及按需本地托管路由；维护任务/Worker 生命周期及优雅关停 (`drain`)。

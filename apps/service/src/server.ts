@@ -2,7 +2,7 @@ import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, realp
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { homedir } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -108,7 +108,11 @@ export function isLoopbackBindHost(host: string): boolean {
 }
 
 function defaultWebDistDir(): string {
-  return resolve(fileURLToPath(new URL('../../web/dist', import.meta.url)));
+  const standalone = fileURLToPath(new URL('./web/dist', import.meta.url));
+  if (existsSync(join(standalone, 'index.html')) || basename(fileURLToPath(import.meta.url)) === 'server.mjs') {
+    return standalone;
+  }
+  return fileURLToPath(new URL('../../web/dist', import.meta.url));
 }
 
 function isHubHandle(value: LocalServerOptions['hub']): value is LocalHubHandle {
@@ -124,15 +128,66 @@ function parsePort(value: string | undefined, fallback: number): number {
   return parsed;
 }
 
-function resolveStaticRoot(webDistDir: string | null | undefined): { root: string; indexPath: string } | null {
-  if (webDistDir === null) return null;
+type StaticState =
+  | { kind: 'disabled' }
+  | { kind: 'missing'; expectedIndexPath: string }
+  | { kind: 'invalid' }
+  | { kind: 'ready'; root: string; indexPath: string };
+
+function resolveStaticRoot(webDistDir: string | null | undefined): StaticState {
+  if (webDistDir === null) return { kind: 'disabled' };
   const target = resolve(webDistDir ?? defaultWebDistDir());
-  const indexCandidate = join(target, 'index.html');
-  if (!existsSync(indexCandidate)) return null;
-  const root = realpathSync(target);
-  const indexPath = realpathSync(indexCandidate);
-  if (!indexPath.startsWith(root + sep)) return null;
-  return { root, indexPath };
+  const expectedIndexPath = join(target, 'index.html');
+  try {
+    // lstat distinguishes an absent entry from a dangling symlink. Only absence
+    // is eligible for the repair page; resolution failures are not.
+    if (!lstatSync(target, { throwIfNoEntry: false })) return { kind: 'missing', expectedIndexPath };
+    const root = realpathSync(target);
+    if (!lstatSync(root).isDirectory()) return { kind: 'invalid' };
+    if (!lstatSync(expectedIndexPath, { throwIfNoEntry: false })) return { kind: 'missing', expectedIndexPath };
+    const indexPath = realpathSync(expectedIndexPath);
+    if (!indexPath.startsWith(root + sep) || !lstatSync(indexPath).isFile()) {
+      return { kind: 'invalid' };
+    }
+    return { kind: 'ready', root, indexPath };
+  } catch {
+    return { kind: 'invalid' };
+  }
+}
+
+function isHtmlNavigation(request: IncomingMessage): boolean {
+  const { accept, 'sec-fetch-mode': mode, 'sec-fetch-dest': dest } = request.headers;
+  if (request.method !== 'GET' || (mode !== undefined && mode !== 'navigate')
+    || (dest !== undefined && dest !== 'document')) return false;
+
+  // Quoted media parameters may contain commas or semicolons; they aren't delimiters.
+  const ranges = accept?.replace(/"(?:[^"\\]|\\.)*"/g, '\0');
+  if (!ranges || ranges.includes('"')) return false;
+  return ranges.split(',').some((range) => {
+    const [type, ...params] = range.split(';');
+    if (type?.trim().toLowerCase() !== 'text/html') return false;
+    const weights = params.filter((param) => /^\s*q(?:\s*=|\s*$)/i.test(param));
+    if (weights.length === 0) return true;
+    const q = /^\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\s*$/i.exec(weights[0] ?? '');
+    return weights.length === 1 && q !== null && Number(q[1]) > 0;
+  });
+}
+
+function serveWebRepairPage(response: ServerResponse): void {
+  response.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Vary: 'Accept, Sec-Fetch-Mode, Sec-Fetch-Dest',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  response.end(`<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>PAtrick 安装自检</title>
+<h1>PAtrick 网页组件缺失</h1>
+<p>源码安装可在终端运行 <code>npm run setup -- --repair</code> 修复，然后重启 PAtrick。</p>
+<p><a href="/healthz">检查服务状态</a></p>
+</html>`);
 }
 
 async function serveStatic(
@@ -265,7 +320,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
-  const staticRoot = resolveStaticRoot(options.webDistDir !== undefined ? options.webDistDir : env.PATRICK_WEB_DIST);
+  const staticState = resolveStaticRoot(options.webDistDir !== undefined ? options.webDistDir : env.PATRICK_WEB_DIST);
   let admitting = false;
   let runtime: ReturnType<typeof createServiceRuntime> | undefined;
   let listenerUrl = '';
@@ -300,8 +355,13 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
           return;
         }
         const url = new URL(target, listenerUrl);
-        if (staticRoot && !isApiPath(url.pathname)) {
-          if (await serveStatic(request, response, staticRoot, url.pathname)) return;
+        if (staticState.kind === 'ready' && !isApiPath(url.pathname)) {
+          if (await serveStatic(request, response, staticState, url.pathname)) return;
+        }
+        if (options.webDistDir !== null && staticState.kind === 'missing' && localControlTrust === true
+          && (url.pathname === '/' || url.pathname === '/setup') && isHtmlNavigation(request)) {
+          serveWebRepairPage(response);
+          return;
         }
         const result = await activeRuntime.app.fetch(honoRequest(request, url, controller.signal));
         await writeResponse(result, response, controller.signal);

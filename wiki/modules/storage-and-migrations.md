@@ -15,7 +15,7 @@ tags: [sqlite, node-sqlite, migrations, storage, wal]
 
 # SQLite 存储、node:sqlite 与迁移体系
 
-`@patrick/storage` 以零 C++ 编译依赖的内置 **`node:sqlite`** 为默认数据库驱动（仅当显式传入 `PATRICK_SQLITE_DRIVER=better-sqlite3` 时切换旧版兼容性驱动）。
+`@patrick/storage` 以零 C++ 编译依赖的内置 **`node:sqlite`** 为默认数据库驱动（仅当显式传入 `PATRICK_SQLITE_DRIVER=better-sqlite3` 时按需加载旧版兼容性驱动；在 zero-`node_modules` standalone 包中加载失败时明确抛出 `LEGACY_SQLITE_UNAVAILABLE`）。
 
 ## 1. `node:sqlite` 兼容适配关键细节（`node-sqlite.ts`）
 
@@ -26,6 +26,7 @@ tags: [sqlite, node-sqlite, migrations, storage, wal]
 3. **`WAL_REQUIRED` 强校验**：`openDatabase(path)` 强制开启 `foreign_keys = ON` 与 `journal_mode = WAL`。**禁止向 `openDatabase` 或 `createServiceRuntime` 传入 `:memory:`**，因为内存库不支持 `WAL` 会立即抛出 `WAL_REQUIRED`。所有测试须使用临时文件路径。
 4. **`DQS=0` 单引号 SQL 规范**：`node:sqlite` 禁用双引号作为字符串字面量（Double-Quoted String literals），所有 SQL 查询与新迁移脚本中的字符串常量**必须使用单引号 `'...'`**。
 5. **在线热备份与错误码映射**：支持原生 `sqlite.backup()`（与 `VACUUM INTO` 同为零原生扩展依赖）；将 `errcode` 映射为标准 `SQLITE_BUSY` / `SQLITE_CONSTRAINT_*`。
+6. **双布局迁移目录解析（`resolveMigrationsDir`）**：[database.ts](../../packages/storage/src/database.ts) 优先校对显式 `migrationsDir` 与 `PATRICK_MIGRATIONS_DIR`（若显式设定但目录/清单无效直接报错不降级），未指定时依次探测 `./migrations/`（standalone）→ `../migrations/`（源码包）→ `../../packages/storage/migrations/`。
 
 ## 2. 迁移链（当前 29 个文件：`0002`–`0034`）
 

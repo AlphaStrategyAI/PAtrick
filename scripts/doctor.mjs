@@ -7,10 +7,11 @@ import { accessSync, constants, existsSync, lstatSync, readFileSync } from 'node
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { CLOUD_SYNC_ADVICE, detectCloudSyncPath } from './install-deps.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const require = createRequire(import.meta.url);
+const standalone = existsSync(join(root, 'server.mjs'));
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -54,6 +55,7 @@ function describeEnv(name, value) {
 
 // 0. Runtime mode (zero Docker / zero Lima)
 add('ok', 'runtime mode', 'native host (no Docker or Lima required)');
+if (detectCloudSyncPath(root)) add('warn', 'cloud sync path', CLOUD_SYNC_ADVICE);
 
 // 1. Node
 const [major, minor] = process.versions.node.split('.').map(Number);
@@ -74,20 +76,27 @@ try {
   add('fail', 'node:sqlite', `built-in node:sqlite failed: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
 }
 
-// 2b. Optional better-sqlite3 native module (legacy admission/recovery compatibility)
-try {
-  const Database = require('better-sqlite3');
-  const db = new Database(':memory:');
-  const version = db.prepare('select sqlite_version() as v').get().v;
-  db.close();
-  add('ok', 'better-sqlite3', `legacy compat module loads (SQLite ${version})`);
-} catch (error) {
-  add('warn', 'better-sqlite3', `optional legacy module unavailable (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); node:sqlite remains active`);
+// 2b. The standalone server does not use workspace npm dependencies.
+if (standalone) {
+  add('ok', 'npm deps', 'standalone runtime bundle ready');
+} else {
+  try {
+    const Database = createRequire(import.meta.url)('better-sqlite3');
+    const db = new Database(':memory:');
+    const version = db.prepare('select sqlite_version() as v').get().v;
+    db.close();
+    add('ok', 'better-sqlite3', `legacy compat module loads (SQLite ${version})`);
+  } catch (error) {
+    add('warn', 'better-sqlite3', `optional legacy module unavailable (${error instanceof Error ? error.message.split('\n')[0] : String(error)}); node:sqlite remains active`);
+  }
 }
 
 // 3. Built web workbench
-const webIndex = process.env.PATRICK_WEB_DIST ? join(resolve(process.env.PATRICK_WEB_DIST), 'index.html') : join(root, 'apps/web/dist/index.html');
+const webIndex = process.env.PATRICK_WEB_DIST
+  ? join(resolve(process.env.PATRICK_WEB_DIST), 'index.html')
+  : join(root, standalone ? 'web/dist/index.html' : 'apps/web/dist/index.html');
 if (existsSync(webIndex)) add('ok', 'web build', webIndex);
+else if (standalone) add('fail', 'web build', `standalone web index missing: ${webIndex}`);
 else add('warn', 'web build', 'not built; run npm run setup (or npm start builds it on first run)');
 
 // 4. Data directory writable
@@ -111,7 +120,7 @@ const dataDir = resolve(option('--data-dir') ?? process.env.PATRICK_DATA_DIR ?? 
 try {
   const lock = JSON.parse(readFileSync(join(root, 'upstream.lock.json'), 'utf8'));
   const pinned = lock.repos?.['agent-autoloop']?.commit;
-  const templates = await import(new URL('../deploy/lib/deployment-templates.mjs', import.meta.url).href);
+  const templates = await import(pathToFileURL(join(root, 'deploy/lib/deployment-templates.mjs')).href);
   const hub = templates.autoloopHub;
   if (!pinned || !hub?.commit) add('fail', 'hub pin', 'upstream.lock.json or deploy/lib/deployment-templates.mjs has no agent-autoloop pin');
   else if (pinned !== hub.commit) add('fail', 'hub pin', `upstream.lock.json (${pinned.slice(0, 12)}) and deployment templates (${hub.commit.slice(0, 12)}) disagree`);

@@ -8,6 +8,7 @@ sources:
   - apps/web/src/app/AppShell.tsx
   - apps/web/src/api/client.ts
   - apps/web/src/components/AiSetupCard.tsx
+  - apps/web/src/components/setup.css
   - apps/web/src/components/SetupOnboardingBanner.tsx
   - apps/web/src/components/MarkdownWorkspacePanel.tsx
   - apps/web/src/components/ThreeWayDiffViewer.tsx
@@ -33,7 +34,7 @@ tags: [web, react, navigation, ui, i18n, onboarding]
 
 | 组件 / 文件 | 挂载位置 | 功能说明 |
 |---|---|---|
-| [AiSetupCard.tsx](../../apps/web/src/components/AiSetupCard.tsx) | `/setup`（`mode="onboarding"`）与 [SettingsGroup.tsx](../../apps/web/src/features/settings/SettingsGroup.tsx) `group === 'execution'`（`mode="settings"`） | 统一双模热配置卡：一键沿用探测环境、云端预设（OpenAI / Anthropic / DeepSeek / Gemini / 自定义兼容）、本机 CLI / `pi-rpc` / `acp`、实时测试与保存即热生效 |
+| [AiSetupCard.tsx](../../apps/web/src/components/AiSetupCard.tsx) & [setup.css](../../apps/web/src/components/setup.css) | `/setup`（`mode="onboarding"`）与 [SettingsGroup.tsx](../../apps/web/src/features/settings/SettingsGroup.tsx) `group === 'execution'`（`mode="settings"`） | 统一双模热配置卡：服务商小白提示、渐进折叠 `<details data-testid="setup-advanced-options">`（`onboarding` 非 `custom` 默认收起模型/地址/协议/引擎）、一键沿用探测环境、云端预设（OpenAI / Anthropic / DeepSeek / Gemini / 自定义兼容）、本机 CLI / `pi-rpc` / `acp`，以及 **「测试并开始使用 / Test & Start」**（`runTestAndSaveAi` 确保先测试成功再保存热生效） |
 | [SetupOnboardingBanner.tsx](../../apps/web/src/components/SetupOnboardingBanner.tsx) | [AppShell.tsx](../../apps/web/src/app/AppShell.tsx) 主视图顶部 | 仅当 `needs_setup && !dismissed && pathname !== '/setup'` 时展示，可直跳 `/setup` 或一键暂时跳过 |
 | [MarkdownWorkspacePanel.tsx](../../apps/web/src/components/MarkdownWorkspacePanel.tsx) & [ThreeWayDiffViewer.tsx](../../apps/web/src/components/ThreeWayDiffViewer.tsx) | `KnowledgePage` 与 `StandardsPage` | 无需 Obsidian 直接新建/编辑 `.md` 原稿、全文检索、提示 SHA-256 `409` 并发冲突并执行三方 Diff 比对与合并 |
 | [WorkWhySection.tsx](../../apps/web/src/components/WorkWhySection.tsx) | `WorkDetail` | 展示 `/api/v1/work/:id/why` 因果推演时间线与 `QUOTA_EXCEEDED` 配额告警 |

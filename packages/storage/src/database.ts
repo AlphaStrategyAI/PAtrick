@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
 import { activeSqliteDriver, openSqliteConnection, type SqliteDriverName } from './node-sqlite.js';
@@ -17,7 +17,32 @@ export type OpenDatabaseOptions = {
   driver?: SqliteDriverName;
 };
 
-const packagedMigrationsDir = fileURLToPath(new URL('../migrations/', import.meta.url));
+export function resolveMigrationsDir(override?: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (override) {
+    const directory = resolve(override);
+    if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Invalid migrations directory: ${directory}`);
+    }
+    return directory;
+  }
+  const configured = env.PATRICK_MIGRATIONS_DIR?.trim();
+  if (configured) {
+    const directory = resolve(configured);
+    if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()
+      || !statSync(join(directory, 'manifest.json'), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`Invalid PATRICK_MIGRATIONS_DIR: expected a directory with manifest.json at ${directory}`);
+    }
+    return directory;
+  }
+
+  const standalone = fileURLToPath(new URL('./migrations/', import.meta.url));
+  // Do not fall back to another tree when the standalone manifest is missing.
+  if (basename(fileURLToPath(import.meta.url)) === 'server.mjs'
+    || statSync(join(standalone, 'manifest.json'), { throwIfNoEntry: false })?.isFile()) return standalone;
+  const source = fileURLToPath(new URL('../migrations/', import.meta.url));
+  if (statSync(source, { throwIfNoEntry: false })?.isDirectory()) return source;
+  return fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
+}
 
 export function pendingMigrations(applied: readonly MigrationEntry[], manifest: readonly MigrationEntry[]) {
   for (const [index, entry] of applied.entries()) {
@@ -73,7 +98,7 @@ function configure(db: SqliteDatabase): void {
 }
 
 function migrate(db: SqliteDatabase, options?: OpenDatabaseOptions): void {
-  const directory = options?.migrationsDir ?? packagedMigrationsDir;
+  const directory = resolveMigrationsDir(options?.migrationsDir);
   const manifest = options?.manifest ?? readManifest(join(directory, 'manifest.json'));
   const applied = readApplied(db);
   const pending = pendingMigrations(applied, manifest);

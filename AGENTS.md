@@ -80,11 +80,13 @@ PAtrick 是一个本地优先、单进程运行的个人智能工作台（Node.j
 
 ```sh
 npm run setup                     # 本机宿主机依赖检查、安装与构建 Web（CLI 模式默认跳过旧 Hub）
+npm run setup -- --repair         # 强制修复依赖与重新构建 Web（受限 --ignore-scripts 降级 + 能力实测，或用 patrick repair）
 npm start                         # 零阻塞启动本地服务（自动顺延端口并打开 /setup 或 /）
 npm run lint:wiki                 # 校验 wiki/ 与 AGENTS.md（Sources 存在性、无坏链、无孤儿页）
 npm run lint                      # ESLint 10 静态检查
 npm run typecheck                 # TypeScript 严格类型检查（含 @patrick/web）
 npm run build -w @patrick/web     # 构建前端工作台产物
+npm run build:standalone          # 打包零 node_modules 自包含服务端归档与 manifest.json
 npm run test:t00                  # T00 锁定设计输入与 registered-mac 合同校验
 npm run test:unit                 # Vitest 单元测试
 npm run test:contract             # 协议契约测试
