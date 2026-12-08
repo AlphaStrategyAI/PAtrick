@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export type StandardRule = {
@@ -50,7 +50,10 @@ export type ProductFixture = {
   cases: ProductCase[];
 };
 
-const FIXTURE_PATH = fileURLToPath(new URL('../../../fixtures/evaluation/product/manifest.json', import.meta.url));
+const standaloneFixturePath = fileURLToPath(new URL('./fixtures/evaluation/product/manifest.json', import.meta.url));
+const FIXTURE_PATH = existsSync(standaloneFixturePath)
+  ? standaloneFixturePath
+  : fileURLToPath(new URL('../../../fixtures/evaluation/product/manifest.json', import.meta.url));
 
 export function readProductFixture(): ProductFixture {
   return JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as ProductFixture;

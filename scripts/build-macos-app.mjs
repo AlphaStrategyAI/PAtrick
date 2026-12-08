@@ -2,13 +2,18 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  accessSync,
   chmodSync,
+  closeSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -38,6 +43,7 @@ export function parseBuildMacosAppArgs(argv = process.argv.slice(2)) {
     version: process.env.PATRICK_VERSION?.trim() || pkg.version || '0.0.0',
     arch: process.arch,
     bundleRuntime: false,
+    standalone: false,
     includeNodeModules: false,
     nodeBin: '',
     createDmg: false,
@@ -50,6 +56,10 @@ export function parseBuildMacosAppArgs(argv = process.argv.slice(2)) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
     else if (arg === '--bundle-runtime') out.bundleRuntime = true;
+    else if (arg === '--standalone') {
+      out.standalone = true;
+      out.bundleRuntime = true;
+    }
     else if (arg === '--include-node-modules') out.includeNodeModules = true;
     else if (arg === '--dmg') out.createDmg = true;
     else if (arg === '--ad-hoc-sign') out.adHocSign = true;
@@ -75,6 +85,7 @@ export function parseBuildMacosAppArgs(argv = process.argv.slice(2)) {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
+  assertTargetArchitecture(out.arch);
   return out;
 }
 
@@ -144,18 +155,86 @@ function resolveNodeSourceFile(nodeBinInput) {
   return candidate;
 }
 
+function assertTargetArchitecture(arch) {
+  if (arch !== 'arm64' && arch !== 'x64') {
+    throw new Error(`Unsupported macOS architecture: ${arch} (expected arm64 or x64)`);
+  }
+}
+
+function machArchitecture(cpu) {
+  if (cpu === 0x0100000c) return 'arm64';
+  if (cpu === 0x01000007) return 'x64';
+  return `Mach-O CPU 0x${cpu.toString(16)}`;
+}
+
+function inspectNodeHeader(header) {
+  if (header.length < 4) return null;
+  const magic = header.readUInt32BE(0);
+  if (magic === 0xfeedfacf || magic === 0xcffaedfe) {
+    if (header.length < 32) throw new Error('truncated Mach-O 64-bit header');
+    const cpu = magic === 0xfeedfacf ? header.readUInt32BE(4) : header.readUInt32LE(4);
+    return { format: 'Mach-O', architectures: [machArchitecture(cpu)] };
+  }
+  if ([0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca].includes(magic)) {
+    const littleEndian = magic === 0xbebafeca || magic === 0xbfbafeca;
+    const stride = magic === 0xcafebabf || magic === 0xbfbafeca ? 32 : 20;
+    const read = (at) => littleEndian ? header.readUInt32LE(at) : header.readUInt32BE(at);
+    const count = header.length >= 8 ? read(4) : 0;
+    if (count === 0 || 8 + stride * count > header.length) {
+      throw new Error('invalid Mach-O universal slice table');
+    }
+    const architectures = Array.from({ length: count }, (_, i) => machArchitecture(read(8 + stride * i)));
+    return { format: 'Mach-O', architectures };
+  }
+  if (magic === 0x7f454c46) {
+    if (header.length < 20 || ![1, 2].includes(header[5])) throw new Error('invalid ELF header');
+    const machine = header[5] === 1 ? header.readUInt16LE(18) : header.readUInt16BE(18);
+    const arch = machine === 0xb7 ? 'arm64' : machine === 0x3e ? 'x64' : `ELF machine 0x${machine.toString(16)}`;
+    return { format: 'ELF', architectures: [arch] };
+  }
+  return null;
+}
+
+function assertNodeBinaryArchitecture(file, arch, skipCompile) {
+  if (!statSync(file).isFile()) throw new Error(`Node binary is not a regular file: ${file}`);
+  const header = Buffer.alloc(4096);
+  const fd = openSync(file, 'r');
+  let size;
+  try {
+    size = readSync(fd, header, 0, header.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  let detected;
+  try {
+    detected = inspectNodeHeader(header.subarray(0, size));
+  } catch (error) {
+    throw new Error(`Invalid Node binary ${file}: ${error.message}`, { cause: error });
+  }
+  if (detected && !detected.architectures.includes(arch)) {
+    throw new Error(`Node binary architecture mismatch: expected ${arch}, found ${detected.architectures.join(', ')} (${detected.format}) in ${file}`);
+  }
+  if (!skipCompile && detected?.format !== 'Mach-O') {
+    throw new Error(`Node binary must be Mach-O for a macOS build; found ${detected?.format ?? 'an unknown format'} in ${file}`);
+  }
+  if (!detected) accessSync(file, constants.R_OK | constants.X_OK);
+}
+
 export function buildMacosApp(options = {}) {
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const outDir = resolve(options.outDir ?? join(REPO_ROOT, 'dist', 'macos'));
   const version = options.version ?? pkg.version ?? '0.0.0';
   const arch = options.arch ?? process.arch;
+  assertTargetArchitecture(arch);
   const repoRoot = resolve(options.repoRoot ?? REPO_ROOT);
-  const bundleRuntime = Boolean(options.bundleRuntime);
+  const standalone = Boolean(options.standalone);
+  const bundleRuntime = options.bundleRuntime ?? standalone;
   const includeNodeModules = Boolean(options.includeNodeModules);
   const skipCompile = Boolean(options.skipCompile);
   const adHocSign = options.adHocSign !== false;
   const createDmg = Boolean(options.createDmg);
   const nodeSource = resolveNodeSourceFile(options.nodeBin);
+  if (nodeSource) assertNodeBinaryArchitecture(nodeSource, arch, skipCompile);
 
   const swiftSource = join(repoRoot, 'desktop', 'macos', 'PAtrickMenuBar.swift');
   if (!existsSync(swiftSource)) {
@@ -186,7 +265,9 @@ export function buildMacosApp(options = {}) {
     execFileSync('/usr/bin/swiftc', [
       '-swift-version',
       '5',
+      '-target', `${arch === 'x64' ? 'x86_64' : 'arm64'}-apple-macos13.0`,
       '-O',
+      '-warnings-as-errors',
       '-framework',
       'Cocoa',
       swiftSource,
@@ -199,11 +280,16 @@ export function buildMacosApp(options = {}) {
 
   let runtimeBundled = false;
   if (bundleRuntime) {
-    stagePortableRuntimeTree({
-      repoRoot,
-      stageDir: join(resourcesDir, 'app'),
-      includeNodeModules,
-    });
+    const appResourcesDir = join(resourcesDir, 'app');
+    if (standalone) {
+      execFileSync(process.execPath, [
+        join(repoRoot, 'scripts', 'build-standalone.mjs'),
+        '--stage-dir', appResourcesDir,
+        ...(existsSync(join(repoRoot, 'apps', 'web', 'dist', 'index.html')) ? ['--skip-web-build'] : []),
+      ], { cwd: repoRoot, stdio: 'inherit' });
+    } else {
+      stagePortableRuntimeTree({ repoRoot, stageDir: appResourcesDir, includeNodeModules });
+    }
     runtimeBundled = true;
   }
 
@@ -271,8 +357,9 @@ function printHelp() {
     'Options:',
     '  --out <dir>               Output directory (default: dist/macos)',
     '  --version <ver>           Bundle version (default: package.json version)',
-    '  --arch <arch>             Target arch tag for DMG name (default: host arch)',
+    '  --arch <arch>             Target architecture: arm64 or x64 (default: host arch)',
     '  --bundle-runtime          Embed portable PAtrick runtime into Contents/Resources/app',
+    '  --standalone              Embed the closed standalone runtime (no node_modules)',
     '  --include-node-modules    Include node_modules inside Contents/Resources/app',
     '  --node-bin <path>         Embed Node binary into Contents/Resources/node/bin/node',
     '  --dmg                     Create draggable .dmg + .sha256 (macOS only)',

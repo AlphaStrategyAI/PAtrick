@@ -6,9 +6,12 @@ sources:
   - apps/service/src/server.ts
   - apps/service/src/factory.ts
   - apps/service/src/local-runtime.ts
+  - scripts/build-standalone.mjs
   - docs/plans/PAtrick轻量化架构演进-技术设计.md
   - docs/plans/PAtrick一键安装与Web引导配置-技术设计.md
   - docs/plans/PAtrick无虚拟机与安装阶段依赖管理-技术设计.md
+  - docs/requirements/PAtrick零门槛安装与自愈体验优化-产品设计.md
+  - docs/plans/PAtrick零门槛安装与自愈体验优化-技术设计.md
 tags: [overview, architecture, v2-lite, onboarding]
 ---
 
@@ -24,21 +27,22 @@ PAtrick 是一个以**本机回环单进程、文件真源（Markdown First）�
 
 ```mermaid
 flowchart TB
-    subgraph Launchers["阶段一 / 阶段二入口层 (Zero-Block Launch)"]
-        InstallSh["scripts/install.sh (免 sudo 便携 Node + 一键安装)"]
-        PatrickCli["scripts/patrick-cli.mjs (start/stop/status/doctor/autostart)"]
-        MacApp["desktop/macos/PAtrickMenuBar.swift (.app / .dmg)"]
+    subgraph Launchers["零门槛入口与自包含运行时层 (Zero-Block Launch)"]
+        InstallSh["scripts/install.sh (POSIX sh 原子安装/回滚) & install.ps1"]
+        Standalone["build-standalone.mjs -> server.mjs + 闭合侧挂物料 (zero node_modules)"]
+        PatrickCli["scripts/patrick-cli.mjs (start/repair/stop/status/doctor/autostart)"]
+        MacApp["desktop/macos/PAtrickMenuBar.swift (.app / .dmg + 原生诊断)"]
     end
 
     subgraph Web["前端工作台 (@patrick/web)"]
-        SetupUI["/setup 首屏 1 步 AI 引导 (可跳过)"]
+        SetupUI["/setup 首屏 1 步 AI 引导 (折叠高级选项 + Test & Start / 可跳过)"]
         WorkspaceUI["Knowledge / Standards / 3-Way Diff"]
         WorkUI["Decisions / Work (Why 因果时间线) / Stats (spend_logs)"]
         SettingsUI["/settings/* (含 /settings/execution 热修改 AI)"]
     end
 
     subgraph Service["本地控制与调度面 (@patrick/service)"]
-        HttpServer["server.ts (autoPortFallback + runtime.json + static dist)"]
+        HttpServer["server.ts (autoPortFallback + runtime.json + 4态静态自检页)"]
         Routes["routes/* (setup / workspace-docs / work / spend / settings / events)"]
         SetupDyn["local-setup.ts (动态热解析 AI + 探活 + 0600 凭据隔离)"]
         PassesEngine["local-passes.ts + local-engine.ts (同库单飞泵 + N+1 优先准入 + 8 跳熔断)"]
@@ -86,6 +90,7 @@ flowchart TB
    - **新本机路径不再强制不可变撤回链、不设执行前硬预算预留** → 改用内嵌单库同步引擎 `Passes`（`N+1` 优先槽）、直连执行 + `QUOTA_EXCEEDED` 即时分类 + `spend_logs` 事后记账 + `/why` 因果时间线；
    - **默认 SQLite 切换为 Node 原生 `node:sqlite`**，免除日常运行期的 C++ 编译耦合。详情见 [v2-lite 轻量化演进架构](./concepts/v2-lite-architecture.md)。
 4. **一键安装、Web 零阻断引导与 macOS 菜单栏桌面壳（`0034_local_setup_config.sql`）**：服务启动零阻塞（无 `.env`/API Key 亦秒级就绪）、端口自动顺延、Web `/setup` 1 步配置实时热生效、可选集成后置 `/settings/*`，以及阶段一 CLI / 阶段二原生 Swift `PAtrick.app`。详情见 [零阻断启动、Web 引导与热生效配置](./concepts/zero-block-onboarding.md)。
+5. **零门槛安装与自愈体验优化（P0/P1/P2）**：[build-standalone.mjs](../scripts/build-standalone.mjs) 生成零 `node_modules` 的自包含单文件运行时与闭合侧挂物料，配合 `--standalone` `.app`/`.dmg`、Windows `install.ps1` ZIP 入口、双平台双击启动器与 GitHub Release 流水线（[release-desktop.yml](../.github/workflows/release-desktop.yml)）；源码模式下 `install-deps.mjs` 具备深层能力探测、直接驱动 `vite/bin/vite.js`、受限 `--ignore-scripts` 降级与 `patrick repair` 自愈。详情见 [一键安装、CLI 与 macOS 菜单栏启动器](./modules/installer-cli-and-macos-app.md)。
 
 ---
 

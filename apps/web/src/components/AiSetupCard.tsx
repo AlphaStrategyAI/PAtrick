@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { ClientError } from '../api/client.js';
 import type {
   AiProviderPresetDto,
   SetupAiBackendKindDto,
@@ -70,12 +71,41 @@ const DEFAULT_PRESETS: readonly AiProviderPresetDto[] = [
   },
 ];
 
+const PRESET_GUIDES: Record<string, { zh: string; en: string; url?: string }> = {
+  openai: {
+    zh: '想用 GPT？登录 OpenAI 的开发者平台创建 API Key。',
+    en: 'Want to use GPT? Sign in to the OpenAI developer platform to create an API key.',
+    url: 'https://platform.openai.com/api-keys',
+  },
+  anthropic: {
+    zh: '想用 Claude？在 Anthropic 控制台创建 API Key。',
+    en: 'Want to use Claude? Create an API key in the Anthropic console.',
+    url: 'https://console.anthropic.com/settings/keys',
+  },
+  deepseek: {
+    zh: '想直接使用 DeepSeek？登录 DeepSeek 开放平台创建 API Key。',
+    en: 'Want to use DeepSeek directly? Sign in to the DeepSeek platform to create an API key.',
+    url: 'https://platform.deepseek.com/api_keys',
+  },
+  gemini: {
+    zh: '想用 Google 的 Gemini？在 Google AI Studio 创建 API Key。',
+    en: 'Want to use Google Gemini? Create an API key in Google AI Studio.',
+    url: 'https://aistudio.google.com/apikey',
+  },
+  custom: {
+    zh: '连接自己运行的 AI 或硅基流动等 OpenAI 兼容服务：从服务的说明复制地址和模型名称，如需密钥请到该服务的控制台获取。',
+    en: 'Connect your own local AI or an OpenAI-compatible service such as SiliconFlow. Copy the address and model name from its instructions and get a key from its console if needed.',
+  },
+};
+
+const ADVANCED_FIELD = /\b(?:base[ _-]?url|model[ _-]?id|protocol|backend|execution engine|invalid model|model.{0,40}(?:not found|does not exist|not supported))\b/i;
+
 const COPY = {
   zh: {
     onboardingTitle: '第 1 步（唯一必要配置）：连接 AI 模型或本地执行器',
-    onboardingDesc: '服务与本地 Markdown 工作区已无阻塞就绪。填入任一模型 API Key 或选用已安装本地 CLI，保存后无需重启立即生效。',
+    onboardingDesc: '不连 AI 也能先用工作台。想试 AI，就选一家服务，粘贴从官网拿到的密钥，再点「测试并开始使用」。',
     settingsTitle: 'AI 执行模型与后端配置（热生效）',
-    settingsDesc: '在此随时调整模型商、API Key 或切换至本地 Coding Agent CLI；所有密钥通过 0600 独立文件隔离存储。',
+    settingsDesc: '在这里换一家 AI 服务、更新密钥，或使用电脑上已安装的 AI 工具。修改后不用重启。',
     detectedEnvTitle: '已在本机环境探测到可用模型配置',
     adoptEnvBtn: '一键沿用环境配置',
     modeApi: 'API 模型预设 / 自定义端点',
@@ -91,6 +121,9 @@ const COPY = {
     cliSelectLabel: '本机命令 / 协议模式',
     commandLabel: '执行命令路径',
     argsLabel: '附加参数（空格分隔）',
+    advancedOptions: '高级参数（模型 / 接口地址 / 引擎）',
+    providerConsole: '打开官方控制台',
+    testAndStart: '测试并开始使用',
     testBtn: '测试连接',
     testingBtn: '连接检测中...',
     saveBtn: '保存并立即生效',
@@ -113,9 +146,9 @@ const COPY = {
   },
   en: {
     onboardingTitle: 'Step 1 (Only Required Config): Connect an AI Model or Local Agent',
-    onboardingDesc: 'The service and local Markdown workspace are already running without blocking. Enter an API key or select an installed local CLI — changes apply immediately without restarting.',
+    onboardingDesc: 'You can use the workspace without AI. To try AI, choose a provider, paste the key from its website, and click Test & Start.',
     settingsTitle: 'AI Model & Execution Backend (Hot-Reload)',
-    settingsDesc: 'Switch providers, update API keys, or use a local Coding Agent CLI anytime. API keys are sealed in mode 0600 credential files outside SQLite.',
+    settingsDesc: 'Switch AI providers, update your key, or use an AI tool already installed on your computer. No restart needed.',
     detectedEnvTitle: 'Existing AI configuration detected in your local environment',
     adoptEnvBtn: 'Use Detected Config',
     modeApi: 'API Provider / Custom Endpoint',
@@ -131,6 +164,9 @@ const COPY = {
     cliSelectLabel: 'Local Agent / Protocol Mode',
     commandLabel: 'Executable Command',
     argsLabel: 'Extra Arguments (space-separated)',
+    advancedOptions: 'Advanced Options',
+    providerConsole: 'Open official console',
+    testAndStart: 'Test & Start',
     testBtn: 'Test Connection',
     testingBtn: 'Testing...',
     saveBtn: 'Save & Activate Now',
@@ -153,6 +189,22 @@ const COPY = {
   },
 } as const;
 
+export async function runTestAndSaveAi({
+  payload, testSetupAi, saveSetupAi, onTestResult, onCompleted,
+}: {
+  payload: SetupSaveAiInputDto;
+  testSetupAi: (input: SetupSaveAiInputDto) => Promise<SetupTestAiResultDto>;
+  saveSetupAi: (input: SetupSaveAiInputDto) => Promise<SetupStatusDto>;
+  onTestResult?: (result: SetupTestAiResultDto) => void;
+  onCompleted?: (status: SetupStatusDto) => void;
+}): Promise<void> {
+  const result = await testSetupAi(payload);
+  onTestResult?.(result);
+  if (result.ok !== true) return;
+  const savedStatus = await saveSetupAi(payload);
+  onCompleted?.(savedStatus);
+}
+
 export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: AiSetupCardProps) {
   const { locale } = useLocale();
   const copy = COPY[locale];
@@ -168,6 +220,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     return b === 'codex' || b === 'grok' || b === 'dsh' || b === 'pi-rpc' || b === 'acp' ? 'cli' : 'api';
   });
   const [presetId, setPresetId] = useState<string>(() => initialStatus?.ai.preset_id ?? 'openai');
+  const [advancedOpen, setAdvancedOpen] = useState(() => mode === 'settings' || presetId === 'custom');
   const [backendKind, setBackendKind] = useState<SetupAiBackendKindDto>(() => initialStatus?.ai.backend ?? 'pi');
   const [provider, setProvider] = useState(() => initialStatus?.ai.provider ?? 'openai');
   const [modelId, setModelId] = useState(() => initialStatus?.ai.model_id ?? 'gpt-4o-mini');
@@ -218,9 +271,14 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     };
   }, [api, hydrateFromStatus]);
 
+  useEffect(() => {
+    setAdvancedOpen(mode === 'settings' || presetId === 'custom');
+  }, [mode, presetId, tab]);
+
   function selectPreset(preset: AiProviderPresetDto) {
     setTab('api');
     setPresetId(preset.id);
+    setAdvancedOpen(mode === 'settings' || preset.id === 'custom');
     setBackendKind(preset.backend);
     setProvider(preset.provider);
     setBaseUrl(preset.base_url);
@@ -252,24 +310,80 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     };
   }
 
+  function showTestResult(res: SetupTestAiResultDto, payload: SetupSaveAiInputDto) {
+    setTestResult(res);
+    if (tab !== 'api' || res.ok === true || res.status === 'invalid_key' || res.status === 'quota_exceeded') return;
+    // The service groups missing model/address/key in one response. Don't open this for a missing key alone.
+    const missingFields = res.detail === 'Base URL, model id, and API key are required for connection test';
+    if (missingFields ? !payload.base_url || !modelId.trim() : ADVANCED_FIELD.test(res.detail)) {
+      setAdvancedOpen(true);
+    }
+  }
+
+  function showError(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = error instanceof ClientError ? error.reason : undefined;
+    if (tab === 'api' && ADVANCED_FIELD.test(reason ?? message)) setAdvancedOpen(true);
+    setErrorMessage(reason ? `${message}: ${reason}` : message);
+  }
+
   async function handleTest() {
-    if (!api || typeof api.testSetupAi !== 'function') return;
+    if (busy || testing || !api || typeof api.testSetupAi !== 'function') return;
     setTesting(true);
     setErrorMessage(null);
     setTestResult(null);
     try {
-      const res = await api.testSetupAi(buildPayload());
-      setTestResult(res);
+      const payload = buildPayload();
+      const res = await api.testSetupAi(payload);
+      showTestResult(res, payload);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      showError(error);
     } finally {
       setTesting(false);
     }
   }
 
-  async function handleSave(event: FormEvent) {
+  async function handleTestAndSave() {
+    if (busy || testing || !api || typeof api.testSetupAi !== 'function' || typeof api.saveSetupAi !== 'function') return;
+    const payload = buildPayload();
+    setTesting(true);
+    setErrorMessage(null);
+    setTestResult(null);
+    setFeedback(null);
+    try {
+      await runTestAndSaveAi({
+        payload,
+        testSetupAi: (input) => api.testSetupAi(input),
+        saveSetupAi: (input) => {
+          setBusy(true);
+          setTesting(false);
+          return api.saveSetupAi(input);
+        },
+        onTestResult: (result) => showTestResult(result, payload),
+        onCompleted: (next) => {
+          setApiKey('');
+          hydrateFromStatus(next);
+          setFeedback(copy.savedOk);
+          onCompleted?.(next);
+        },
+      });
+    } catch (error) {
+      showError(error);
+    } finally {
+      setTesting(false);
+      setBusy(false);
+    }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!api || typeof api.saveSetupAi !== 'function') return;
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    if (submitter instanceof HTMLButtonElement && submitter.value === 'save-only') void handleSave();
+    else void handleTestAndSave();
+  }
+
+  async function handleSave() {
+    if (busy || testing || !api || typeof api.saveSetupAi !== 'function') return;
     setBusy(true);
     setErrorMessage(null);
     setFeedback(null);
@@ -280,7 +394,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
       setFeedback(copy.savedOk);
       onCompleted?.(next);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      showError(error);
     } finally {
       setBusy(false);
     }
@@ -333,6 +447,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     }
   }
 
+  const guide = PRESET_GUIDES[presetId];
   const activeText = status?.active_source === 'web'
     ? copy.statusActiveWeb
     : status?.active_source === 'env'
@@ -357,7 +472,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
             </div>
           </div>
           {hasApi && (
-            <button type="button" disabled={busy} onClick={() => void handleAdoptEnv()}>
+            <button type="button" data-testid="setup-use-env-btn" disabled={busy || testing} onClick={() => void handleAdoptEnv()}>
               {copy.adoptEnvBtn}
             </button>
           )}
@@ -392,7 +507,13 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
         </button>
       </div>
 
-      <form className="setup-form-grid" onSubmit={(e) => void handleSave(e)}>
+      <form
+        className="setup-form-grid"
+        onSubmit={handleSubmit}
+        onInvalidCapture={(event) => {
+          if ((event.target as HTMLElement).closest('details')) setAdvancedOpen(true);
+        }}
+      >
         {tab === 'api' ? (
           <>
             <div>
@@ -403,6 +524,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
                     key={p.id}
                     type="button"
                     className="setup-preset-btn"
+                    data-testid={`setup-preset-${p.id}`}
                     aria-pressed={presetId === p.id}
                     onClick={() => selectPreset(p)}
                   >
@@ -412,47 +534,12 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
               </div>
             </div>
 
-            <label>
-              {copy.backendLabel}
-              <select
-                value={backendKind === 'http-llm' ? 'http-llm' : 'pi'}
-                onChange={(e) => setBackendKind(e.target.value as SetupAiBackendKindDto)}
-              >
-                <option value="pi">pi-agent-core (Tool-capable Multi-Model Agent)</option>
-                <option value="http-llm">http-llm (Direct HTTP Endpoint)</option>
-              </select>
-            </label>
-
-            <label>
-              {copy.protocolLabel}
-              <select value={protocol} onChange={(e) => setProtocol(e.target.value)}>
-                <option value="openai-chat">openai-chat (/chat/completions)</option>
-                <option value="openai-responses">openai-responses (/responses)</option>
-                <option value="anthropic-messages">anthropic-messages (/messages)</option>
-              </select>
-            </label>
-
-            <label>
-              {copy.baseUrlLabel}
-              <input
-                type="url"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.openai.com/v1"
-                spellCheck={false}
-              />
-            </label>
-
-            <label>
-              {copy.modelIdLabel}
-              <input
-                value={modelId}
-                onChange={(e) => setModelId(e.target.value)}
-                placeholder="gpt-4o-mini"
-                required
-                spellCheck={false}
-              />
-            </label>
+            {guide && (
+              <p className="setup-provider-guide">
+                {guide[locale]}{' '}
+                {guide.url && <a href={guide.url} target="_blank" rel="noopener noreferrer">{copy.providerConsole}</a>}
+              </p>
+            )}
 
             <label>
               {copy.apiKeyLabel}
@@ -464,6 +551,56 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
                 placeholder={status?.ai.has_api_key ? copy.apiKeyPlaceholderSaved : copy.apiKeyPlaceholderNew}
               />
             </label>
+            <details
+              data-testid="setup-advanced-options"
+              open={advancedOpen}
+              onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+            >
+              <summary>{copy.advancedOptions}</summary>
+              <div className="setup-advanced-fields">
+                <label>
+                  {copy.backendLabel}
+                  <select
+                    value={backendKind === 'http-llm' ? 'http-llm' : 'pi'}
+                    onChange={(e) => setBackendKind(e.target.value as SetupAiBackendKindDto)}
+                  >
+                    <option value="pi">pi-agent-core (Tool-capable Multi-Model Agent)</option>
+                    <option value="http-llm">http-llm (Direct HTTP Endpoint)</option>
+                  </select>
+                </label>
+
+                <label>
+                  {copy.protocolLabel}
+                  <select value={protocol} onChange={(e) => setProtocol(e.target.value)}>
+                    <option value="openai-chat">openai-chat (/chat/completions)</option>
+                    <option value="openai-responses">openai-responses (/responses)</option>
+                    <option value="anthropic-messages">anthropic-messages (/messages)</option>
+                  </select>
+                </label>
+
+                <label>
+                  {copy.baseUrlLabel}
+                  <input
+                    type="url"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://api.openai.com/v1"
+                    spellCheck={false}
+                  />
+                </label>
+
+                <label>
+                  {copy.modelIdLabel}
+                  <input
+                    value={modelId}
+                    onChange={(e) => setModelId(e.target.value)}
+                    placeholder="gpt-4o-mini"
+                    required
+                    spellCheck={false}
+                  />
+                </label>
+              </div>
+            </details>
           </>
         ) : (
           <>
@@ -528,30 +665,40 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
 
         {testResult && (
           <div
-            className={`setup-test-result ${testResult.ok ? 'setup-test-ok' : 'setup-test-error'}`}
+            className={`setup-test-result ${testResult.ok === true ? 'setup-test-ok' : 'setup-test-error'}`}
             role="status"
             data-testid="ai-setup-test-result"
           >
-            <strong>{copy.testStatusLabels[testResult.status]}</strong> ({testResult.latency_ms} ms): {testResult.detail}
+            <span data-testid="setup-test-result">
+              <strong>{copy.testStatusLabels[testResult.status]}</strong> ({testResult.latency_ms} ms): {testResult.detail}
+            </span>
           </div>
         )}
 
         {feedback && <p role="status" data-testid="ai-setup-saved">{feedback}</p>}
 
         <div className="actions">
+          <button
+            className="primary"
+            data-testid="setup-test-and-start-btn"
+            type="submit"
+            disabled={testing || busy || !hasApi || typeof api?.testSetupAi !== 'function'}
+          >
+            {testing ? copy.testingBtn : busy ? copy.savingBtn : copy.testAndStart}
+          </button>
           <button type="button" disabled={testing || busy || !hasApi} onClick={() => void handleTest()}>
             {testing ? copy.testingBtn : copy.testBtn}
           </button>
-          <button className="primary" type="submit" disabled={busy || !hasApi}>
+          <button type="submit" value="save-only" disabled={busy || testing || !hasApi}>
             {busy ? copy.savingBtn : copy.saveBtn}
           </button>
           {mode === 'onboarding' && (
-            <button type="button" disabled={busy || !hasApi} onClick={() => void handleDismiss()}>
+            <button type="button" disabled={busy || testing || !hasApi} onClick={() => void handleDismiss()}>
               {copy.skipBtn}
             </button>
           )}
           {mode === 'settings' && status?.active_source === 'web' && (
-            <button type="button" disabled={busy || !hasApi} onClick={() => void handleClear()}>
+            <button type="button" disabled={busy || testing || !hasApi} onClick={() => void handleClear()}>
               {copy.clearBtn}
             </button>
           )}

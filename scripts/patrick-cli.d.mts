@@ -9,6 +9,7 @@ export interface PatrickRuntimeMetadata {
 }
 
 export interface ParsedPatrickCliArgs {
+  /** Command name, including `repair`; unrecognized names are left for CLI dispatch to reject. */
   command: string;
   rawArgs: string[];
   background?: boolean;

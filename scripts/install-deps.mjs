@@ -13,8 +13,10 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -43,6 +45,7 @@ export function parseInstallDepsArgs(argv = process.argv.slice(2)) {
     skipWebBuild: false,
     skipHub: true,
     rebuild: false,
+    repair: false,
     withCli: [],
     withFeishu: false,
     offline: false,
@@ -61,6 +64,7 @@ export function parseInstallDepsArgs(argv = process.argv.slice(2)) {
     else if (arg === '--skip-web-build') options.skipWebBuild = true;
     else if (arg === '--skip-hub') options.skipHub = true;
     else if (arg === '--with-hub') options.skipHub = false;
+    else if (arg === '--repair') options.repair = true;
     else if (arg === '--rebuild') options.rebuild = true;
     else if (arg === '--with-feishu') options.withFeishu = true;
     else if (arg === '--offline') options.offline = true;
@@ -94,6 +98,7 @@ export function parseInstallDepsArgs(argv = process.argv.slice(2)) {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
+  if (options.repair && options.skipNpm) throw new Error('--repair cannot be combined with --skip-npm');
   for (const cli of options.withCli) {
     if (!KNOWN_CLIS.has(cli)) {
       throw new Error(`Unknown CLI in --with-cli: ${cli} (expected codex, grok, or dsh)`);
@@ -160,8 +165,7 @@ function runCommand(cmd, args, options = {}) {
     throw new Error(`${cmd} ${args.join(' ')} failed to spawn: ${res.error.message}`);
   }
   if (res.status !== 0) {
-    const tail = `${res.stderr ?? ''}\n${res.stdout ?? ''}`.trim().split('\n').slice(-10).join('\n');
-    throw new Error(`${cmd} ${args.join(' ')} exited with code ${res.status}${tail ? `: ${tail}` : ''}`);
+    throw new Error(commandFailure(cmd, args, res));
   }
   return res;
 }
@@ -652,38 +656,231 @@ export async function ensureManagedToolPackages(options = {}) {
   };
 }
 
-function testNodeSqliteFts5() {
-  const probe = spawnSync(
-    process.execPath,
-    ['-e', "const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec(\"CREATE VIRTUAL TABLE _fts_probe USING fts5(body, tokenize='trigram')\"); db.prepare('SELECT sqlite_version()').get(); db.close();"],
-    {
-      encoding: 'utf8',
-      timeout: 15_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  return {
-    ok: probe.status === 0,
-    error: `${probe.stderr ?? ''}${probe.stdout ?? ''}`.trim(),
-  };
+const WORKSPACE_DEPS = [
+  ['apps/service', 'hono'],
+  ['packages/contracts', 'zod'],
+  ['packages/executor', '@earendil-works/pi-agent-core'],
+];
+const LOCK_FINGERPRINT = 'node_modules/.patrick-lock.sha256';
+const CLOUD_SYNC_SEGMENTS = new Set([
+  '同步空间', 'mobile documents', 'com~apple~clouddocs', 'icloud', 'onedrive', 'dropbox',
+  'nutstore', '坚果云', 'synologydrive', 'google drive',
+]);
+export const CLOUD_SYNC_ADVICE = 'Install a local copy under ~/.patrick/app with: bash scripts/install.sh --from-local .';
+
+export function detectCloudSyncPath(targetPath) {
+  const matches = (path) => path.split(/[\\/]+/).some((part) => CLOUD_SYNC_SEGMENTS.has(part.toLowerCase()));
+  const normalized = resolve(targetPath);
+  if (matches(normalized)) return true;
+  try {
+    return matches(realpathSync(nearestExistingParent(normalized)));
+  } catch {
+    return false;
+  }
+}
+
+export function resolveWebIndex(repoRoot, env = process.env) {
+  const override = env.PATRICK_WEB_DIST?.trim();
+  return override ? join(resolve(override), 'index.html') : join(repoRoot, 'apps/web/dist/index.html');
+}
+
+function readableFile(path) {
+  const realPath = realpathSync(path);
+  if (!statSync(realPath).isFile()) throw new Error(`not a regular file: ${realPath}`);
+  accessSync(realPath, constants.R_OK);
+  return realPath;
+}
+
+function resolveWorkspaceModule(req, name) {
+  try {
+    return readableFile(req.resolve(name));
+  } catch (error) {
+    // pi-agent-core is ESM-only. Locate its import entry without requiring a package.json export.
+    if (error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+    const manifest = req.resolve.paths(name).map((dir) => join(dir, name, 'package.json')).find(existsSync);
+    if (!manifest) throw error;
+    const { exports } = JSON.parse(readFileSync(manifest, 'utf8'));
+    const entry = exports?.['.'] ?? exports;
+    const target = typeof entry === 'string' ? entry : entry?.import;
+    if (typeof target !== 'string' || !target.startsWith('./')) throw error;
+    return readableFile(join(dirname(manifest), target));
+  }
+}
+
+function resolveWebBuildDeps(repoRoot) {
+  const req = createRequire(join(repoRoot, 'apps/web/package.json'));
+  const viteEntry = resolveWorkspaceModule(req, 'vite');
+  // Vite need not export its package.json or CLI. Find the owning package from its real entry.
+  let dir = dirname(viteEntry);
+  while (true) {
+    const manifest = join(dir, 'package.json');
+    if (existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).name === 'vite') break;
+    if (dirname(dir) === dir) throw new Error('cannot locate the installed vite package');
+    dir = dirname(dir);
+  }
+  const viteBinPath = readableFile(join(dir, 'bin/vite.js'));
+  resolveWorkspaceModule(req, 'react');
+  return viteBinPath;
+}
+
+function readLockDigest(repoRoot) {
+  try {
+    return sha256Buffer(readFileSync(join(repoRoot, 'package-lock.json')));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
+function inspectWorkspaceModules(root, needWebBuild) {
+  const problems = [];
+  for (const [workspace, name] of WORKSPACE_DEPS) {
+    try {
+      resolveWorkspaceModule(createRequire(join(root, workspace, 'package.json')), name);
+    } catch (error) {
+      problems.push(`${workspace}: ${name} unavailable (${firstMeaningfulLine(error.message)})`);
+    }
+  }
+  let viteBinPath = null;
+  if (needWebBuild) {
+    try {
+      viteBinPath = resolveWebBuildDeps(root);
+    } catch (error) {
+      problems.push(`apps/web: ${firstMeaningfulLine(error.message)}`);
+    }
+  }
+  return { problems, viteBinPath };
+}
+
+export function inspectWorkspaceDeps(repoRoot, { needWebBuild = false } = {}) {
+  const root = resolve(repoRoot);
+  const { problems, viteBinPath } = inspectWorkspaceModules(root, needWebBuild);
+  try {
+    const digest = readLockDigest(root);
+    if (digest && readFileSync(join(root, LOCK_FINGERPRINT), 'utf8').trim() !== digest) {
+      problems.push(`${LOCK_FINGERPRINT} does not match package-lock.json`);
+    }
+  } catch (error) {
+    problems.push(`cannot verify package-lock.json fingerprint: ${firstMeaningfulLine(error.message)}`);
+  }
+  return { ok: problems.length === 0, problems, viteBinPath };
+}
+
+function firstMeaningfulLine(text) {
+  return text.split(/\r?\n/).map((line) => line.trim()).find((line) =>
+    line && !/ExperimentalWarning|--trace-warnings|^npm notice\b/i.test(line));
+}
+
+function commandOutput(result) {
+  return `${result.stderr ?? ''}\n${result.stdout ?? ''}`;
+}
+
+function commandFailure(cmd, args, result) {
+  const command = `${cmd} ${args.join(' ')}`;
+  if (result.error) return `${command} failed to spawn: ${result.error.message}`;
+  return firstMeaningfulLine(commandOutput(result)) ?? `${command} exited with code ${result.status}`;
+}
+
+function captureCommand(cmd, args, cwd, env, timeout = 300_000) {
+  return spawnSync(cmd, args, {
+    cwd, env, timeout, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function isNativeBuildFailure(output) {
+  // A deprecated native tool or a package path is not evidence that its build failed.
+  const errors = output.split(/\r?\n/).filter((line) => !/^\s*npm (?:warn|notice)\b/i.test(line)).join('\n');
+  const nonBuildFailure = /\b(EAI_AGAIN|ENOTFOUND|ENETUNREACH|ECONN\w+|ETIMEDOUT|E[45]\d\d|EINTEGRITY|ENOSPC|EDQUOT|EIO|EROFS|EACCES|EPERM|ENOTDIR|EISDIR|EMFILE|ERR_SOCKET_TIMEOUT)\b|integrity|checksum|network|timed? ?out|permission denied|no space left|read-only file system/i;
+  if (nonBuildFailure.test(errors)) return false;
+  return /\bnode-gyp\b|\bgyp (?:ERR!|error\b)|\bprebuild-install\b|\bxcrun\b|\bxcode-select\b|better-sqlite3[^\n]*(?:compilation failed|failed to build|bindings? (?:not found|failed))/i.test(errors);
+}
+
+function installWorkspace(repoRoot, env, { offline, hasLock, allowFallback, reportWarning }) {
+  const npmEnv = { ...env, NODE_ENV: 'development', npm_config_include: 'dev,optional' };
+  const args = [hasLock ? 'ci' : 'install', '--include=dev', '--include=optional', '--no-audit', '--no-fund'];
+  if (offline) args.push('--offline');
+  const result = captureCommand('npm', args, repoRoot, npmEnv);
+  if (!result.error && result.status === 0) return args;
+  const failure = commandFailure('npm', args, result);
+  if (!allowFallback || offline || result.error || !isNativeBuildFailure(commandOutput(result))) {
+    throw new Error(failure);
+  }
+  reportWarning(`Native build failed (${failure}); retrying with --ignore-scripts`);
+  const retryArgs = [...args, '--ignore-scripts'];
+  const retry = captureCommand('npm', retryArgs, repoRoot, npmEnv);
+  if (retry.error || retry.status !== 0) throw new Error(commandFailure('npm', retryArgs, retry));
+  return retryArgs;
+}
+
+function probeNode(script, repoRoot, env) {
+  const args = ['--input-type=commonjs', '-e', `try { ${script} } catch (error) { console.error(error.message); process.exitCode = 1; }`];
+  const result = captureCommand(process.execPath, args, repoRoot, env, 15_000);
+  return result.status === 0 && !result.error ? null : commandFailure(process.execPath, args, result);
+}
+
+function verifyOptionalModule(repoRoot, env, name, script) {
+  const req = createRequire(join(repoRoot, 'package.json'));
+  try {
+    req.resolve(name);
+  } catch (error) {
+    if (error.code === 'MODULE_NOT_FOUND' && !req.resolve.paths(name).some((dir) => existsSync(join(dir, name)))) return;
+    throw error;
+  }
+  const error = probeNode(script, repoRoot, env);
+  if (error) throw new Error(`${name} probe failed: ${error}`);
+}
+
+function verifyWebBuild(webIndex) {
+  const html = readFileSync(readableFile(webIndex), 'utf8');
+  if (!html.trim()) throw new Error(`${webIndex} is empty after build`);
+  const origin = 'http://patrick.local';
+  for (const [, doubleQuoted, singleQuoted, unquoted] of html.matchAll(/<(?:script|link|img|source)\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    const ref = doubleQuoted ?? singleQuoted ?? unquoted;
+    if (!ref || /^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) continue;
+    const url = new URL(ref, origin);
+    if (url.origin === origin) {
+      const dist = dirname(webIndex);
+      const asset = resolve(dist, `.${decodeURIComponent(url.pathname)}`);
+      if (!asset.startsWith(`${dist}${sep}`)) throw new Error(`invalid web asset path: ${ref}`);
+      readableFile(asset);
+    }
+  }
+}
+
+function verifyWorkspaceCapabilities(repoRoot, env) {
+  verifyOptionalModule(repoRoot, env, 'esbuild', `
+    const { code } = require('esbuild').transformSync('export const x:number=1', { loader: 'ts' });
+    if (!code?.trim()) throw new Error('esbuild produced no JS');
+  `);
+  verifyOptionalModule(repoRoot, env, 'protobufjs', `
+    const protobuf = require('protobufjs');
+    const Message = protobuf.parse('syntax = "proto3"; message Probe { string value = 1; }').root.lookupType('Probe');
+    const bytes = Message.encode({ value: 'patrick' }).finish();
+    if (Message.decode(bytes).value !== 'patrick') throw new Error('protobuf round trip failed');
+  `);
+}
+
+function writeLockFingerprint(repoRoot, digest) {
+  const fingerprint = join(repoRoot, LOCK_FINGERPRINT);
+  const nodeModules = dirname(fingerprint);
+  mkdirSync(nodeModules, { recursive: true });
+  const stage = mkdtempSync(join(nodeModules, '.patrick-lock-'));
+  try {
+    const stagedFile = join(stage, 'sha256');
+    writeFileSync(stagedFile, `${digest}\n`);
+    renameSync(stagedFile, fingerprint);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function testNodeSqliteFts5(repoRoot, env) {
+  return probeNode("const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(':memory:'); db.exec(\"CREATE VIRTUAL TABLE _fts_probe USING fts5(body, tokenize='trigram')\"); db.close();", repoRoot, env);
 }
 
 function testBetterSqlite3Subprocess(repoRoot, env) {
-  const probe = spawnSync(
-    process.execPath,
-    ['-e', "const { createRequire } = require('node:module'); const req = createRequire(process.cwd() + '/package.json'); const Database = req('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close();"],
-    {
-      cwd: repoRoot,
-      env,
-      encoding: 'utf8',
-      timeout: 15_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  return {
-    ok: probe.status === 0,
-    error: `${probe.stderr ?? ''}${probe.stdout ?? ''}`.trim(),
-  };
+  return probeNode("const { createRequire } = require('node:module'); const req = createRequire(process.cwd() + '/packages/storage/package.json'); const Database = req('better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1').get(); db.close();", repoRoot, env);
 }
 
 function nearestExistingParent(targetPath) {
@@ -709,6 +906,7 @@ export async function runDependencyInstall(options = {}) {
 
   // 1. Runtime mode declaration (zero Docker / zero Lima).
   add('ok', 'runtime mode', 'native host only (no Docker or Lima dependencies)');
+  if (detectCloudSyncPath(repoRoot)) add('warn', 'cloud sync path', CLOUD_SYNC_ADVICE);
 
   // 2. Node version check.
   const lock = readUpstreamLock(repoRoot);
@@ -723,11 +921,6 @@ export async function runDependencyInstall(options = {}) {
   } else {
     add('ok', 'node', process.versions.node);
   }
-
-  // 2b. Built-in node:sqlite + FTS5 check.
-  const nodeSqliteProbe = testNodeSqliteFts5();
-  if (nodeSqliteProbe.ok) add('ok', 'node:sqlite', 'built-in SQLite + FTS5(trigram) ready');
-  else add('fail', 'node:sqlite', `built-in SQLite unavailable (${nodeSqliteProbe.error.split('\n')[0] || 'unknown'})`);
 
   // 3. System prerequisite tools (npm, git, tar).
   const npmVersion = commandExistsAndVersion('npm', ['--version'], env);
@@ -766,70 +959,105 @@ export async function runDependencyInstall(options = {}) {
     }
   }
 
-  // 5. Workspace node_modules & optional legacy better-sqlite3 compatibility.
+  // 5. Inspect or repair the workspace, then exercise the installed capabilities.
+  const webIndex = resolveWebIndex(repoRoot, env);
+  const needWebBuild = !options.skipWebBuild && (
+    options.repair || options.forceWebBuild || options.rebuild || !existsSync(webIndex)
+  );
+  const requireLegacySqlite = options.requireLegacySqlite || env.PATRICK_SQLITE_DRIVER === 'better-sqlite3';
+  let viteBinPath;
+  let lockDigest;
   if (options.skipNpm) {
     add('info', 'npm deps', 'skipped (--skip-npm)');
   } else {
-    const nodeModulesDir = join(repoRoot, 'node_modules');
-    const sqliteModuleDir = join(nodeModulesDir, 'better-sqlite3');
-    if (options.checkOnly) {
-      if (!existsSync(nodeModulesDir)) {
-        add('fail', 'npm deps', `node_modules missing in ${repoRoot}; run npm run setup`);
+    try {
+      const inspection = inspectWorkspaceDeps(repoRoot, { needWebBuild });
+      if (options.checkOnly) {
+        if (!inspection.ok) throw new Error(`${inspection.problems.join('; ')}; run npm run setup`);
+        add('ok', 'npm deps', 'workspace dependencies ready');
       } else {
-        add('ok', 'npm deps', 'node_modules present');
-        if (existsSync(sqliteModuleDir)) {
-          const probe = testBetterSqlite3Subprocess(repoRoot, env);
-          if (probe.ok) add('ok', 'better-sqlite3', 'legacy native SQLite compat module loads cleanly');
-          else add('warn', 'better-sqlite3', `legacy compat module failed to load (${probe.error.split('\n')[0] || 'unknown'}); built-in node:sqlite remains active`);
-        }
-      }
-    } else {
-      try {
-        if (!existsSync(nodeModulesDir)) {
-          const ciArgs = options.offline
-            ? ['ci', '--offline', '--no-audit', '--no-fund']
-            : ['ci', '--no-audit', '--no-fund'];
-          runCommand('npm', ciArgs, { cwd: repoRoot, env, capture: captureOutput });
-          add('ok', 'npm deps', `installed via npm ${ciArgs.join(' ')}`);
+        const beforeInstall = readLockDigest(repoRoot);
+        const shouldInstall = options.repair || options.forceWorkspaceInstall || !inspection.ok;
+        if (beforeInstall || shouldInstall) rmSync(join(repoRoot, LOCK_FINGERPRINT), { force: true });
+        if (shouldInstall) {
+          const args = installWorkspace(repoRoot, env, {
+            offline: options.offline,
+            hasLock: beforeInstall !== null,
+            allowFallback: !requireLegacySqlite,
+            reportWarning: (detail) => add('warn', 'npm deps', detail),
+          });
+          const installed = inspectWorkspaceModules(repoRoot, needWebBuild);
+          if (installed.problems.length) throw new Error(installed.problems.join('; '));
+          viteBinPath = installed.viteBinPath;
+          add('ok', 'npm deps', `installed via npm ${args.join(' ')}`);
         } else {
-          add('ok', 'npm deps', 'node_modules present');
+          viteBinPath = inspection.viteBinPath;
+          add('ok', 'npm deps', 'workspace dependencies ready');
         }
-        if (existsSync(sqliteModuleDir)) {
-          let sqliteCheck = testBetterSqlite3Subprocess(repoRoot, env);
-          if ((!sqliteCheck.ok && env.PATRICK_SQLITE_DRIVER === 'better-sqlite3') || options.rebuild) {
-            runCommand('npm', ['rebuild', 'better-sqlite3'], { cwd: repoRoot, env, capture: captureOutput });
-            sqliteCheck = testBetterSqlite3Subprocess(repoRoot, env);
-          }
-          if (sqliteCheck.ok) add('ok', 'better-sqlite3', 'legacy native SQLite compat module loads cleanly');
-          else add('warn', 'better-sqlite3', `legacy compat module unavailable (${sqliteCheck.error.split('\n')[0] || 'unknown'}); built-in node:sqlite remains active`);
-        }
-      } catch (err) {
-        add('fail', 'npm deps', err instanceof Error ? err.message : String(err));
+        lockDigest = readLockDigest(repoRoot);
+        if (beforeInstall && lockDigest !== beforeInstall) throw new Error('package-lock.json changed during dependency installation');
+        verifyWorkspaceCapabilities(repoRoot, env);
       }
+    } catch (err) {
+      add('fail', 'npm deps', err instanceof Error ? err.message : String(err));
     }
   }
 
-  // 6. Web workbench dist.
+  // 6. Build the workbench directly with Vite, without relying on npm bin links.
   if (options.skipWebBuild) {
     add('info', 'web build', 'skipped (--skip-web-build)');
-  } else {
-    const webIndex = env.PATRICK_WEB_DIST?.trim()
-      ? join(resolve(env.PATRICK_WEB_DIST.trim()), 'index.html')
-      : join(repoRoot, 'apps/web/dist/index.html');
-    if (existsSync(webIndex) && !options.rebuild) {
-      add('ok', 'web build', webIndex);
-    } else if (options.checkOnly) {
-      add('fail', 'web build', `${webIndex} missing; run npm run setup`);
-    } else if (options.offline && !existsSync(join(repoRoot, 'node_modules'))) {
-      add('fail', 'web build', 'cannot build @patrick/web offline without node_modules');
-    } else {
-      try {
-        runCommand('npm', ['run', 'build', '-w', '@patrick/web'], { cwd: repoRoot, env, capture: captureOutput });
-        if (existsSync(webIndex)) add('ok', 'web build', `built ${webIndex}`);
-        else add('fail', 'web build', `${webIndex} still missing after build`);
-      } catch (err) {
-        add('fail', 'web build', err instanceof Error ? err.message : String(err));
+  } else if (options.checkOnly || !needWebBuild) {
+    if (existsSync(webIndex)) add('ok', 'web build', webIndex);
+    else add('fail', 'web build', `${webIndex} missing; run npm run setup`);
+  } else if (!results.some((r) => r.level === 'fail' && r.name === 'npm deps')) {
+    try {
+      // --skip-npm skips installation, not an explicitly requested web build.
+      const bin = viteBinPath ?? resolveWebBuildDeps(repoRoot);
+      const args = [bin, 'build'];
+      if (env.PATRICK_WEB_DIST?.trim()) args.push('--outDir', dirname(webIndex));
+      const result = captureCommand(process.execPath, args, join(repoRoot, 'apps/web'), env);
+      if (result.error || result.status !== 0) throw new Error(commandFailure(process.execPath, args, result));
+      verifyWebBuild(webIndex);
+      add('ok', 'web build', `built ${webIndex}`);
+    } catch (err) {
+      add('fail', 'web build', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const nodeSqliteError = testNodeSqliteFts5(repoRoot, env);
+  if (nodeSqliteError) add('fail', 'node:sqlite', `built-in SQLite unavailable (${nodeSqliteError})`);
+  else add('ok', 'node:sqlite', 'built-in SQLite + FTS5(trigram) ready');
+
+  if (!options.skipNpm) {
+    try {
+      const storageRequire = createRequire(join(repoRoot, 'packages/storage/package.json'));
+      const legacyPresent = storageRequire.resolve.paths('better-sqlite3')
+        .some((dir) => existsSync(join(dir, 'better-sqlite3')));
+      if (requireLegacySqlite || legacyPresent) {
+        let sqliteError = testBetterSqlite3Subprocess(repoRoot, env);
+        if (!options.checkOnly && ((sqliteError && requireLegacySqlite) || (legacyPresent && options.rebuild))
+            && !results.some((r) => r.level === 'fail' && r.name === 'npm deps')) {
+          const args = ['rebuild', 'better-sqlite3'];
+          if (options.offline) args.push('--offline');
+          const rebuild = captureCommand('npm', args, repoRoot, env);
+          if (rebuild.error || rebuild.status !== 0) throw new Error(commandFailure('npm', args, rebuild));
+          sqliteError = testBetterSqlite3Subprocess(repoRoot, env);
+        }
+        if (!sqliteError) add('ok', 'better-sqlite3', 'legacy native SQLite compat module loads cleanly');
+        else if (requireLegacySqlite) add('fail', 'better-sqlite3', sqliteError);
+        else add('warn', 'better-sqlite3', `legacy compat module unavailable (${sqliteError}); built-in node:sqlite remains active`);
       }
+    } catch (err) {
+      add('fail', 'better-sqlite3', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (lockDigest && results.every((r) => r.level !== 'fail')) {
+    try {
+      if (readLockDigest(repoRoot) !== lockDigest) throw new Error('package-lock.json changed during capability checks');
+      writeLockFingerprint(repoRoot, lockDigest);
+    } catch (err) {
+      add('fail', 'npm deps', err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -901,7 +1129,8 @@ function formatHelpText() {
     'Options:',
     '  --check, --check-only      Read-only dependency audit (writes nothing)',
     '  --data-dir <dir>           Target PAtrick data dir (default: PATRICK_DATA_DIR or ~/.patrick/local)',
-    '  --skip-npm                 Skip npm ci / better-sqlite3 rebuild checks',
+    '  --skip-npm                 Skip workspace npm dependencies and native addon checks',
+    '  --repair                   Reinstall workspace dependencies and rebuild the web workbench',
     '  --skip-web-build           Skip building apps/web/dist',
     '  --with-hub                 Download and verify optional legacy agent-autoloop Hub',
     '  --skip-hub                 Skip Hub download (default for embedded engine)',
@@ -916,6 +1145,14 @@ function formatHelpText() {
     '  --quiet-on-ok              Suppress output unless warnings or failures occur',
     '  --help, -h                 Show this help text',
   ].join('\n');
+}
+
+export function reportDependencyProblems(summary) {
+  for (const { level, name, detail } of summary.results) {
+    if (level === 'warn' || level === 'fail') {
+      process.stderr.write(`[${level === 'fail' ? 'FAIL' : 'warn'}] ${name}: ${detail}\n`);
+    }
+  }
 }
 
 function formatSummaryText(summary) {
@@ -949,6 +1186,8 @@ if (isEntrypoint) {
         process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
       } else if (!parsed.quietOnOk || !summary.ok) {
         process.stdout.write(`${formatSummaryText(summary)}\n`);
+      } else {
+        reportDependencyProblems(summary);
       }
       process.exitCode = summary.ok ? 0 : 1;
     }

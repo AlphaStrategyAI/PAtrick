@@ -17,7 +17,9 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { resolveManagedToolsBin, runDependencyInstall } from './install-deps.mjs';
+import {
+  inspectWorkspaceDeps, reportDependencyProblems, resolveManagedToolsBin, resolveWebIndex, runDependencyInstall,
+} from './install-deps.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -245,6 +247,20 @@ function shouldAutoOpen(parsed, env) {
   return Boolean(process.stdout.isTTY && !env.CI);
 }
 
+export function resolveServiceLaunch(appRoot, _env = process.env) {
+  const standaloneEntry = join(appRoot, 'server.mjs');
+  if (existsSync(standaloneEntry)) return { mode: 'standalone', args: [standaloneEntry] };
+  return {
+    mode: 'source',
+    args: [
+      `--env-file-if-exists=${join(appRoot, '.env')}`,
+      '--import',
+      join(appRoot, 'scripts/ts-loader.mjs'),
+      join(appRoot, 'apps/service/src/server.ts'),
+    ],
+  };
+}
+
 async function runStart(parsed, env = process.env) {
   const host = parsed.host ?? env.PATRICK_HOST ?? '127.0.0.1';
   const requestedPort = Number.parseInt(parsed.port ?? env.PATRICK_PORT ?? '7777', 10);
@@ -261,17 +277,20 @@ async function runStart(parsed, env = process.env) {
   }
 
   const hubManaged = env.PATRICK_HUB_MODE?.trim() === 'managed' && !env.PATRICK_HUB_URL?.trim();
-  if (!parsed.noAutoInstall) {
-    const needsSetup = !existsSync(join(REPO_ROOT, 'node_modules')) || !existsSync(join(REPO_ROOT, 'apps/web/dist/index.html'));
-    if (needsSetup) {
+  const launch = resolveServiceLaunch(REPO_ROOT, env);
+  const standaloneReady = launch.mode === 'standalone' && existsSync(join(REPO_ROOT, 'web/dist/index.html'));
+  if (!parsed.noAutoInstall && !standaloneReady) {
+    const needWebBuild = !existsSync(resolveWebIndex(REPO_ROOT, env));
+    const inspection = inspectWorkspaceDeps(REPO_ROOT, { needWebBuild });
+    if (!inspection.ok || needWebBuild) {
       const setup = await runDependencyInstall({
         repoRoot: REPO_ROOT,
         dataDir,
-        skipNpm: existsSync(join(REPO_ROOT, 'node_modules')),
         skipHub: !hubManaged,
         quietOnOk: true,
         env,
       });
+      reportDependencyProblems(setup);
       if (!setup.ok) return 1;
     }
   }
@@ -293,12 +312,7 @@ async function runStart(parsed, env = process.env) {
       : {}),
   };
 
-  const serverArgs = [
-    `--env-file-if-exists=${join(REPO_ROOT, '.env')}`,
-    '--import',
-    join(REPO_ROOT, 'scripts/ts-loader.mjs'),
-    join(REPO_ROOT, 'apps/service/src/server.ts'),
-  ];
+  const serverArgs = launch.args;
 
   if (parsed.background) {
     const logsDir = join(dataDir, 'logs');
@@ -408,6 +422,17 @@ async function runStop(parsed, env = process.env) {
   return 0;
 }
 
+async function runRepair(parsed, env) {
+  const dataDir = parsed.dataDir ? resolve(parsed.dataDir) : defaultDataDir(env);
+  const stopped = await runStop({ dataDir }, env);
+  if (stopped !== 0) return stopped;
+  const setup = await runDependencyInstall({ repoRoot: REPO_ROOT, dataDir, repair: true, skipHub: true, env });
+  reportDependencyProblems(setup);
+  if (!setup.ok) return 1;
+  process.stdout.write("PAtrick repair complete. Run 'patrick start' to start the workbench.\n");
+  return 0;
+}
+
 async function runStatus(parsed, env = process.env) {
   const dataDir = parsed.dataDir ? resolve(parsed.dataDir) : defaultDataDir(env);
   const meta = readRuntimeMetadata(dataDir);
@@ -495,6 +520,7 @@ function printHelp() {
     '  status      Show running status, PID, and workbench URL (--json supported)',
     '  open        Open running workbench URL in browser (pass --setup to jump to AI setup)',
     '  setup       Install/check host dependencies (defaults to embedded engine; pass --with-hub if needed)',
+    '  repair      Stop PAtrick, reinstall workspace dependencies, and rebuild the web workbench',
     '  doctor      Inspect environment health, node:sqlite, workspace, and AI backends',
     '  backup      Take online WAL snapshot of patrick.db via node:sqlite',
     '  autostart   Manage login autostart (macOS LaunchAgent / Linux systemd --user)',
@@ -522,6 +548,7 @@ export async function runPatrickCli(argv = process.argv.slice(2), env = process.
   }
   if (parsed.command === 'start') return await runStart(parsed, env);
   if (parsed.command === 'stop') return await runStop(parsed, env);
+  if (parsed.command === 'repair') return await runRepair(parsed, env);
   if (parsed.command === 'status') return await runStatus(parsed, env);
   if (parsed.command === 'open') return await runOpen(parsed, env);
   if (parsed.command === 'setup') {

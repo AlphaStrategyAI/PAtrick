@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runDependencyInstall } from './install-deps.mjs';
+import {
+  inspectWorkspaceDeps, reportDependencyProblems, resolveManagedToolsBin, resolveWebIndex, runDependencyInstall,
+} from './install-deps.mjs';
 import {
   defaultDataDir,
   detectNeedsSetup,
@@ -30,17 +32,16 @@ const serviceArgs = [
 
 if (startMode) {
   const hubManaged = process.env.PATRICK_HUB_MODE?.trim() === 'managed' && !process.env.PATRICK_HUB_URL?.trim();
-  const hasNodeModules = existsSync(resolve(root, 'node_modules'));
-  const setup = await runDependencyInstall({
-    skipNpm: hasNodeModules,
-    skipHub: !hubManaged,
-    quietOnOk: true,
-    dataDir,
-  });
-  if (!setup.ok) {
-    process.exitCode = 1;
-    process.exit(1);
+  const needWebBuild = !existsSync(resolveWebIndex(root));
+  const inspection = inspectWorkspaceDeps(root, { needWebBuild });
+  const setup = !inspection.ok || needWebBuild || hubManaged
+    ? await runDependencyInstall({ repoRoot: root, skipHub: !hubManaged, dataDir })
+    : null;
+  if (setup) {
+    reportDependencyProblems(setup);
+    if (!setup.ok) process.exit(1);
   }
+  const toolsBin = resolveManagedToolsBin(dataDir);
   const childEnv = {
     ...process.env,
     PATRICK_PROFILE: process.env.PATRICK_PROFILE ?? 'local',
@@ -49,13 +50,13 @@ if (startMode) {
     PATRICK_DATA_DIR: dataDir,
     PATRICK_AUTO_PORT: process.env.PATRICK_AUTO_PORT ?? '1',
   };
-  if (existsSync(setup.toolsBin)) {
+  if (existsSync(toolsBin)) {
     const currentPath = childEnv.PATH ?? '';
-    if (!currentPath.split(':').includes(setup.toolsBin)) {
-      childEnv.PATH = currentPath ? `${currentPath}:${setup.toolsBin}` : setup.toolsBin;
+    if (!currentPath.split(':').includes(toolsBin)) {
+      childEnv.PATH = currentPath ? `${currentPath}:${toolsBin}` : toolsBin;
     }
   }
-  if (hubManaged && setup.hubSource && !childEnv.PATRICK_AUTOLOOP_SRC?.trim()) {
+  if (hubManaged && setup?.hubSource && !childEnv.PATRICK_AUTOLOOP_SRC?.trim()) {
     childEnv.PATRICK_AUTOLOOP_SRC = setup.hubSource;
   }
   const child = spawn(process.execPath, serviceArgs, {
