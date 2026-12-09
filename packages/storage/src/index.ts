@@ -25,6 +25,7 @@ export {
   parseMarkdownDocument,
   serializeMarkdownDocument,
   WORKSPACE_STANDARD_DIRS,
+  WorkspaceDirectoryUnavailableError,
   WorkspaceDocConflictError,
   WorkspaceDocNotFoundError,
   WorkspaceDocPathError,

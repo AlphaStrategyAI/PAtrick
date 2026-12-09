@@ -15,7 +15,7 @@
 
 - [v2-lite 轻量化演进架构](./concepts/v2-lite-architecture.md) — 四大核心需求裁剪与从 `agent-autoloop`/`dsh`/`pi` 吸收的设计模式
 - [内嵌单库 Passes 调度引擎](./concepts/embedded-passes-engine.md) — `local-passes.ts` + `local-engine.ts` 单库协调、`N+1` 优先准入、8 跳防环与 `why` 因果链
-- [文件真源 Markdown 工作区与三路 Diff](./concepts/file-first-markdown-workspace.md) — `<dataDir>/workspace/` 原稿真源、`FTS5(trigram)` 检索、SHA-256 并发锁与 macOS 监听策略
+- [文件真源 Markdown 工作区与三路 Diff](./concepts/file-first-markdown-workspace.md) — 可配置的原稿目录、`FTS5(trigram)` 检索、SHA-256 并发锁与 macOS 监听策略
 - [双模 AI 执行底座与配额直报](./concepts/dual-mode-ai-execution.md) — `pi-agent-core` 工具循环、`acp`/`pi-rpc`、`git worktree`、`QUOTA_EXCEEDED` 与事后 `spend_logs`
 - [安全、信任边界与无虚拟机门禁](./concepts/security-and-trust-profiles.md) — `local` vs `hardened`、凭据 `0600` 隔离、Origin 校验与 Zero-VM 发布拦截
 - [零阻断启动、Web 引导与热生效配置](./concepts/zero-block-onboarding.md) — L0/L1/L2 分层配置、`/setup` 1 步热生效与自动端口顺延/浏览器打开

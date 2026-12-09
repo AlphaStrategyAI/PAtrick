@@ -6,6 +6,7 @@ import { asClientError, useScopedSnapshot, useService } from '../../api/query.js
 import { LocalizedError } from '../../components/shared.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { formatDate, type MessageKey } from '../../i18n/locale.js';
+import { MarkdownWorkspaceSettings } from './MarkdownWorkspaceSettings.js';
 import { SettingsChangeWizard } from './SettingsChangeWizard.js';
 
 const sourcePage = z.strictObject({ items: z.array(sourceEntrySchema), next_cursor: z.string().nullable() });
@@ -41,6 +42,7 @@ export function WorkMaterials() {
     });
   }
   return <>
+    <MarkdownWorkspaceSettings />
     <section className="card" aria-label={t('materials.workDirectory')}>
       <h2>{t('materials.workDirectory')}</h2>
       {sources.error && <LocalizedError code={asClientError(sources.error).code} onRetry={() => { void sources.refetch(); }} />}

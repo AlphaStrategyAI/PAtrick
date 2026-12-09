@@ -27,3 +27,8 @@
 ## [2026-12-07] commit-sync | Zero-Friction Install, Standalone Bundle, Hardened MenuBar & Self-Healing Onboarding
 - **Commit Scope**: `docs/requirements/PAtrick零门槛安装与自愈体验优化-产品设计.md`, `docs/plans/PAtrick零门槛安装与自愈体验优化-技术设计.md`, `scripts/{install-deps.mjs,install.sh,install.ps1,start-patrick.command,start-patrick.bat,build-standalone.mjs,build-macos-app.mjs,install-launchagent.mjs,patrick-cli.mjs,dev-local.mjs,doctor.mjs}`, `apps/service/src/server.ts`, `apps/web/src/components/{AiSetupCard.tsx,setup.css}`, `desktop/macos/{PAtrickMenuBar.swift,README.md}`, `packages/{storage,executor,integrations,domain}/**`, `.github/workflows/release-desktop.yml`, `tests/unit/{zero-friction-install,install-deps,one-click-install,desktop-macos}.test.ts`, `tests/unit/setup-ui.test.tsx`, `AGENTS.md`
 - **Wiki Updates**: Updated `wiki/overview.md`, `wiki/concepts/zero-block-onboarding.md`, `wiki/modules/{installer-cli-and-macos-app,service-http-api,storage-and-migrations,web-workbench}.md`, and `wiki/operations/testing-and-ci.md` to document `build:standalone` (zero-`node_modules` closed bundle), `install-deps` deep check + `patrick repair` + cloud-sync warning, strict POSIX `sh` `install.sh` atomic rollback, 4-state `server.ts` repair page, hardened `PAtrickMenuBar.swift` + `--standalone` `.dmg`/`.app`, `install.ps1` / double-click launchers, `AiSetupCard` progressive `<details>` & `runTestAndSaveAi`, and out-of-repo E2E tests.
+
+## [2026-12-09] commit-sync | 修复 AI 探测并支持 Markdown 保存目录
+
+- **范围** `local-setup.ts`、执行器、Markdown 存储、Web 工作资料区与 macOS 菜单栏。
+- **Wiki 更新** 记录探测与运行的协议和命令、凭据复用范围、工作区设置路由、索引切换、原稿目录前置条件及回归覆盖。

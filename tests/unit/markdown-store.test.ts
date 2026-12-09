@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -98,6 +98,20 @@ test('enforces strict path bounds and rejects symlink escape', () => {
   }
 });
 
+test('a write through an in-workspace file link replaces the link and preserves its target', () => {
+  const { db, store, workspaceDir } = tempSetup();
+  try {
+    const original = store.writeDoc({ path: 'original.md', content: '# Original' });
+    symlinkSync(join(workspaceDir, 'original.md'), join(workspaceDir, 'link.md'));
+    expect(store.syncPath('link.md')?.sha256).toBe(original.sha256);
+    store.writeDoc({ path: 'link.md', content: '# Independent file', expectedSha256: original.sha256 });
+    expect(store.readDoc('link.md').content).toBe('# Independent file');
+    expect(store.readDoc('original.md').content).toBe('# Original');
+  } finally {
+    db.close();
+  }
+});
+
 test('supports atomic write, optimistic expectedSha256 lock, FTS5 trigram and 1-2 char search, and watcher sync', async () => {
   const { db, workspaceDir, store } = tempSetup();
   try {
@@ -163,6 +177,97 @@ test('supports atomic write, optimistic expectedSha256 lock, FTS5 trigram and 1-
     });
     expect(store.searchDocs({ query: '轻量化架构' })).toEqual([]);
   } finally {
+    db.close();
+  }
+});
+
+test('switching directories fully refreshes metadata and indexes each physical file once', () => {
+  const { dir, db, store } = tempSetup();
+  try {
+    const path = 'knowledge/shared.md';
+    const content = '# Shared\n\nSearchable contents.\n';
+    const previous = store.writeDoc({ path, content });
+    const revision = store.workspaceRevision;
+    const next = join(realpathSync(dir), 'next');
+    mkdirSync(join(next, 'knowledge'), { recursive: true });
+    const nextFile = join(next, path);
+    writeFileSync(nextFile, content);
+    const mtime = new Date('2025-02-01T12:00:00Z');
+    utimesSync(nextFile, mtime, mtime);
+    symlinkSync(next, join(next, 'knowledge', 'cycle'), 'dir');
+    symlinkSync(join(next, 'knowledge'), join(next, 'alias'), 'dir');
+    symlinkSync(join(next, 'missing'), join(next, 'broken'), 'dir');
+
+    store.switchDirectory(next);
+
+    expect(store.workspaceRevision).toBe(revision + 1);
+    expect(store.listDocs()).toMatchObject([{ path, sha256: previous.sha256, mtimeMs: +mtime, updatedAt: mtime.toISOString() }]);
+    expect(store.searchDocs({ query: 'Searchable' }).map((doc) => doc.path)).toEqual([path]);
+    expect(store.syncAll()).toEqual({ synced: 0, removed: 0, total: 1 });
+  } finally {
+    db.close();
+  }
+});
+
+test('the workspace revision observes physical replacement and allows the same directory to recover', () => {
+  const { dir, db, workspaceDir, store } = tempSetup();
+  try {
+    const offline = join(dir, 'offline');
+    const replacement = join(dir, 'replacement');
+    mkdirSync(replacement);
+    const revision = store.workspaceRevision;
+
+    renameSync(workspaceDir, offline);
+    expect(store.available).toBe(false);
+    expect(store.workspaceRevision).toBe(revision);
+    renameSync(offline, workspaceDir);
+    expect(store.workspaceRevision).toBe(revision);
+
+    renameSync(workspaceDir, offline);
+    renameSync(replacement, workspaceDir);
+    expect(store.workspaceRevision).toBe(revision + 1);
+    expect(store.workspaceRevision).toBe(revision + 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('a failed settings transaction keeps the previous index, directory and watcher', async () => {
+  const { dir, db, workspaceDir, store } = tempSetup();
+  const previous = store.writeDoc({ path: 'previous.md', content: '# Previous searchable content' });
+  const next = join(realpathSync(dir), 'next');
+  mkdirSync(next);
+  writeFileSync(join(next, 'next.md'), '# Candidate searchable content');
+  const setting = 'markdown_workspace_directory';
+  const settingRow = () => db.prepare('SELECT value_json FROM local_runtime_settings WHERE setting_key = ?').get(setting);
+  const revision = store.workspaceRevision;
+  let syncEvents = 0;
+  const watcher = store.startWatcher({ debounceMs: 25, onSync: () => { syncEvents += 1; } });
+  try {
+    expect(() => store.switchDirectory(next, {
+      persist: () => {
+        expect(db.inTransaction).toBe(true);
+        db.prepare('INSERT INTO local_runtime_settings (setting_key, value_json, updated_at) VALUES (?, ?, ?)')
+          .run(setting, JSON.stringify(next), new Date().toISOString());
+        throw new Error('settings write failed');
+      },
+    })).toThrow('settings write failed');
+    expect(settingRow()).toBeUndefined();
+    expect(store.workspaceDir).toBe(workspaceDir);
+    expect(store.workspaceRevision).toBe(revision);
+    expect(store.listDocs()).toMatchObject([{ path: previous.path, sha256: previous.sha256 }]);
+    expect(store.searchDocs({ query: 'searchable' }).map((doc) => doc.path)).toEqual(['previous.md']);
+
+    writeFileSync(join(workspaceDir, 'external.md'), '# Original directory is still watched');
+    await expect.poll(() => syncEvents).toBeGreaterThan(0);
+    expect(store.listDocs().map((doc) => doc.path)).toEqual(['external.md', 'previous.md']);
+
+    store.switchDirectory(next);
+    writeFileSync(join(workspaceDir, 'stale.md'), '# Old directory change');
+    writeFileSync(join(next, 'external.md'), '# New directory is now watched');
+    await expect.poll(() => store.listDocs().map((doc) => doc.path)).toEqual(['external.md', 'next.md']);
+  } finally {
+    watcher.close();
     db.close();
   }
 });

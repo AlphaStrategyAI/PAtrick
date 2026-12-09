@@ -1,7 +1,7 @@
 ---
 title: "测试矩阵、发布证据与双平台 CI"
 category: operations
-updated: 2026-12-07
+updated: 2026-12-09
 sources:
   - .github/workflows/ci.yml
   - .github/workflows/release-desktop.yml
@@ -12,6 +12,8 @@ sources:
   - tests/unit/desktop-macos.test.ts
   - tests/unit/one-click-install.test.ts
   - tests/unit/zero-friction-install.test.ts
+  - tests/unit/local-setup.test.ts
+  - tests/integration/workspace-docs.test.ts
 tags: [testing, ci, verification, vitest, github-actions]
 ---
 
@@ -50,6 +52,7 @@ for dir in release-evidence/*/; do node scripts/check-release-evidence.mjs "$dir
 
 | 测试文件 | Linux (`ubuntu-latest`) | macOS (`macos-latest`) |
 |---|---|---|
+| [local-setup.test.ts](../../tests/unit/local-setup.test.ts) 和 [workspace-docs.test.ts](../../tests/integration/workspace-docs.test.ts) | 验证协议与密钥作用域、目录热切换、重启恢复、旧编辑器写入条件及路由门禁 | 同左，并用本机 CLI 探测和 Swift 编译验证桌面启动路径 |
 | [desktop-macos.test.ts](../../tests/unit/desktop-macos.test.ts) | 7 项跨平台 `.app` 骨架/Swift 符号/架构校验通过，1 项原生编译按 `test.skipIf(process.platform !== 'darwin')` 跳过 | 全 8 项通过，调用真实 `/usr/bin/swiftc -warnings-as-errors` 编译 `PAtrickMenuBar.swift` 并校验 Mach-O 魔数 |
 | [zero-friction-install.test.ts](../../tests/unit/zero-friction-install.test.ts) | 全量通过（含仓库外零 `node_modules` 启动 `server.mjs` 全链路、`node:sqlite` + FTS5 trigram 高亮、`server.ts` 四态诊断页边界与迁移清单篡改负例） | 全量通过（`dash -n` 按宿主机是否安装 `dash` 条件执行） |
 | `tests/recovery/T22-installed-generation.test.ts` | 按平台跳过（20 用例） | 完整编译测试原生已安装代次生命周期（20 用例） |

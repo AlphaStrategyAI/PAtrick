@@ -50,6 +50,7 @@ export type LocalConsultationMode =
     mode: 'pi-rpc' | 'acp' | 'command';
     command: string;
     args?: readonly string[];
+    env?: NodeJS.ProcessEnv;
     timeoutMs?: number;
     provider?: string;
   }
@@ -398,10 +399,10 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
         };
         try {
           const res = backend.mode === 'pi-rpc'
-            ? await runPiRpc({ command: backend.command, args: backend.args, prompt, timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial })
+            ? await runPiRpc({ command: backend.command, args: backend.args, env: backend.env, prompt, timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial })
             : backend.mode === 'acp'
-              ? await runAcpStdio({ command: backend.command, args: backend.args, prompt, cwd: process.cwd(), timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial })
-              : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], prompt, timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial });
+              ? await runAcpStdio({ command: backend.command, args: backend.args, env: backend.env, prompt, cwd: process.cwd(), timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial })
+              : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], env: backend.env, prompt, timeoutMs: backend.timeoutMs, signal: input.signal, provider: backend.provider, onPartial });
           const finalText = res.text.trim() || accumulated.trim();
           const effectiveUsage: TokenUsage = res.usage ?? {
             input: Math.max(1, Math.ceil(prompt.length / 4)),
@@ -723,10 +724,10 @@ export function createConversationResponder(options: ConversationResponderOption
           .join('\n\n');
         const prompt = `${system}\n\nConversation history:\n${transcript}\n\nProvide the next Assistant reply:`;
         const res = backend.mode === 'pi-rpc'
-          ? await runPiRpc({ command: backend.command, args: backend.args, prompt, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
+          ? await runPiRpc({ command: backend.command, args: backend.args, env: backend.env, prompt, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
           : backend.mode === 'acp'
-            ? await runAcpStdio({ command: backend.command, args: backend.args, prompt, cwd: process.cwd(), timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
-            : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], prompt, timeoutMs: backend.timeoutMs, signal, provider: backend.provider });
+            ? await runAcpStdio({ command: backend.command, args: backend.args, env: backend.env, prompt, cwd: process.cwd(), timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
+            : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], env: backend.env, prompt, timeoutMs: backend.timeoutMs, signal, provider: backend.provider });
         replyText = res.text.trim();
         safeRecordConsultationSpend(db, {
           workId: conversation.linked_work_id,

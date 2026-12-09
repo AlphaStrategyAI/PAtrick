@@ -74,6 +74,7 @@ function parseTestInput(body: unknown): Partial<SetupSaveAiInput> {
     command: typeof obj.command === 'string' || obj.command === null ? obj.command : undefined,
     args: Array.isArray(obj.args) ? obj.args.map(String) : undefined,
     api_key: typeof obj.api_key === 'string' || obj.api_key === null ? obj.api_key : undefined,
+    clear_api_key: obj.clear_api_key === true,
   };
 }
 
@@ -108,6 +109,7 @@ export function mountSetupRoutes(app: Hono, getContext: () => SetupRouteContext)
       env: ctx.env,
       dataDir: ctx.dataDir,
       fetchImpl: ctx.fetchImpl,
+      signal: c.req.raw.signal,
     });
     return c.json(result);
   }));
@@ -118,10 +120,11 @@ export function mountSetupRoutes(app: Hono, getContext: () => SetupRouteContext)
     const ctx = getContext();
     const input = parseSaveInput(await readJson(c.req.raw));
     try {
-      saveStoredAiConfig(ctx.db, ctx.credentials, input, ctx.now);
+      saveStoredAiConfig(ctx.db, ctx.credentials, input, ctx.now, ctx.env);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('INVALID_AI_CONFIG')) {
-        throw new ApiError(422, 'UNPROCESSABLE', { reason: 'ai_config', detail: error.message });
+        const reason = error.message.includes('an API key is required') ? 'ai_key_required' : 'ai_config';
+        throw new ApiError(422, 'UNPROCESSABLE', { reason, detail: error.message });
       }
       throw error;
     }

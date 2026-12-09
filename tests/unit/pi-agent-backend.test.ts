@@ -14,13 +14,39 @@ import { createHttpLlmBackend } from '@patrick/executor/http-llm';
 import { compactSessionMessages, createPiAgentBackend } from '@patrick/executor/pi-agent';
 import { classifyQuotaError, QuotaExceededError } from '@patrick/executor/quota';
 import { createMarkdownWorkspaceStore, openDatabase } from '@patrick/storage';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 
 const dirs: string[] = [];
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Pi uses the selected Chat protocol even when the catalog model defaults to Responses', async () => {
+  const apiKey = 'fixture-pi-chat';
+  const requests: Array<{ url: string; headers: Headers }> = [];
+  const chunk = (delta: Record<string, string>, finishReason: string | null) => JSON.stringify({
+    id: 'chatcmpl-fixture', object: 'chat.completion.chunk', created: 1, model: 'gpt-4o-mini',
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  });
+  const stream = `data: ${chunk({ role: 'assistant', content: 'Connected.' }, null)}\n\n`
+    + `data: ${chunk({}, 'stop')}\n\ndata: [DONE]\n\n`;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), headers: new Headers(init?.headers) });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+  });
+
+  const backend = createPiAgentBackend({
+    provider: 'openai', modelId: 'gpt-4o-mini', api: 'openai-completions',
+    baseUrl: 'https://example.invalid/gateway/v1', apiKey,
+  });
+  const result = await backend.complete({ systemPrompt: 'Answer briefly.', prompt: 'Say Connected.' });
+
+  expect(result.text).toBe('Connected.');
+  expect(requests.map((request) => request.url)).toEqual(['https://example.invalid/gateway/v1/chat/completions']);
+  expect(requests[0]?.headers.get('authorization')).toBe(`Bearer ${apiKey}`);
 });
 
 function tempDir(prefix: string): string {

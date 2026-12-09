@@ -1,7 +1,7 @@
 ---
 title: "v2-lite 轻量化演进架构"
 category: concepts
-updated: 2026-12-07
+updated: 2026-12-09
 sources:
   - docs/plans/PAtrick轻量化架构演进-技术设计.md
   - docs/requirements/PAtrick轻量化架构演进-产品设计.md
@@ -16,7 +16,7 @@ v2-lite 是 PAtrick 从“重型多进程/多库隔离/外部依赖协同”向�
 
 基于产品与工程基线收敛，v2-lite 对早期 heavy 方案作出了四项明确裁剪：
 
-1. **统一单一资料工作区（取消个人/公司硬隔离）**：个人与项目/组织资料统一以普通 `.md` 原稿存放于 `<dataDir>/workspace/`，不再强迫维护独立 Vault 或跨库隔离边界。
+1. **统一单一资料工作区（取消个人/公司硬隔离）**：个人与项目/组织资料统一以普通 `.md` 原稿保存。默认目录为 `<dataDir>/workspace/`，可在本机工作资料区设置中切换。
 2. **新本机路径不再依赖不可变撤回链**：日常协作、本地工作区与对话不再围绕重型历史撤回链展开，仅保留既有 `T22` 恢复/兼容测试所需的历史模块契约（参见 [工程不变量、锁定资产与编码红线](../operations/invariants-and-guardrails.md)）。
 3. **内置 Markdown 工作区（彻底去掉强 Obsidian 依赖）**：由 [markdown-store.ts](../../packages/storage/src/markdown-store.ts) 直接托管原稿读写、`FTS5(trigram)` 全文检索、SHA-256 并发写锁与 [ThreeWayDiffViewer](../../apps/web/src/components/ThreeWayDiffViewer.tsx) 三方对比；用户仍可随时用任意外部编辑器（含 Obsidian）打开同一目录。
 4. **取消执行前硬预算预留与结算**：执行模型之前不再锁死预算余额；采用“直接调用 + 上游 `402/429` 配额异常立即报错 `QUOTA_EXCEEDED` + 事后记录 `spend_logs`”模型（参见 [双模 AI 执行底座与配额直报](./dual-mode-ai-execution.md)）。
@@ -33,7 +33,7 @@ v2-lite 是 PAtrick 从“重型多进程/多库隔离/外部依赖协同”向�
 
 ```text
 1. 存储零编译: node:sqlite (node-sqlite.ts) 默认承载 patrick.db
-2. 知识文件化: <dataDir>/workspace/*.md 原稿 <-> docs_fts(trigram) + 3-Way Diff
+2. 知识文件化: 活动工作区的 .md 原稿 <-> docs_fts(trigram) + 3-Way Diff
 3. 调度单进程: server.ts -> local-passes.ts + local-engine.ts 同库事务推动 Runs
 4. 执行双模态: 内置 pi-agent-core 工具循环 + 外部 ACP/pi-rpc/CLI + git worktree
 5. 启动零阻塞: /setup 1步可视热配置 + /settings/* 后置扩展 + 自动顺延端口与开浏览器

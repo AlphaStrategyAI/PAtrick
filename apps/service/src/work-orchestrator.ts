@@ -71,6 +71,7 @@ export type LocalWorkBackendConfig =
     mode: 'pi-rpc' | 'acp' | 'command';
     command: string;
     args?: readonly string[];
+    env?: NodeJS.ProcessEnv;
     timeoutMs?: number;
     provider?: string;
   }
@@ -205,6 +206,7 @@ type ResolvedBackend =
     mode: 'pi-rpc' | 'acp' | 'command';
     command: string;
     args?: readonly string[];
+    env?: NodeJS.ProcessEnv;
     timeoutMs: number;
     provider: string;
   }
@@ -276,6 +278,7 @@ export function createLocalWorkOrchestrator(options: LocalWorkOrchestratorOption
         mode: spec.mode,
         command: spec.command,
         args: spec.args,
+        env: spec.env,
         timeoutMs: spec.timeoutMs ?? 120_000,
         provider: spec.provider ?? spec.mode,
       };
@@ -519,6 +522,7 @@ export function createLocalWorkOrchestrator(options: LocalWorkOrchestratorOption
           ? await runPiRpc({
             command: input.backend.command,
             args: input.backend.args,
+            env: input.backend.env,
             prompt,
             cwd: artifactsRoot,
             timeoutMs: input.backend.timeoutMs,
@@ -529,6 +533,7 @@ export function createLocalWorkOrchestrator(options: LocalWorkOrchestratorOption
             ? await runAcpStdio({
               command: input.backend.command,
               args: input.backend.args,
+              env: input.backend.env,
               prompt,
               cwd: artifactsRoot,
               timeoutMs: input.backend.timeoutMs,
@@ -538,6 +543,7 @@ export function createLocalWorkOrchestrator(options: LocalWorkOrchestratorOption
             : await runCommandTemplate({
               command: input.backend.command,
               args: input.backend.args ?? [],
+              env: input.backend.env,
               prompt,
               cwd: artifactsRoot,
               timeoutMs: input.backend.timeoutMs,
@@ -1174,10 +1180,10 @@ export function createLocalWorkOrchestrator(options: LocalWorkOrchestratorOption
         ].join('\n');
         try {
           const res = backend.mode === 'pi-rpc'
-            ? await runPiRpc({ command: backend.command, args: backend.args, prompt: acpPrompt, cwd: workspace, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
+            ? await runPiRpc({ command: backend.command, args: backend.args, env: backend.env, prompt: acpPrompt, cwd: workspace, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
             : backend.mode === 'acp'
-              ? await runAcpStdio({ command: backend.command, args: backend.args, prompt: acpPrompt, cwd: workspace, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
-              : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], prompt: acpPrompt, cwd: workspace, timeoutMs: backend.timeoutMs, signal, provider: backend.provider });
+              ? await runAcpStdio({ command: backend.command, args: backend.args, env: backend.env, prompt: acpPrompt, cwd: workspace, timeoutMs: backend.timeoutMs, signal, provider: backend.provider })
+              : await runCommandTemplate({ command: backend.command, args: backend.args ?? [], env: backend.env, prompt: acpPrompt, cwd: workspace, timeoutMs: backend.timeoutMs, signal, provider: backend.provider });
           safeRecordSpend(db, {
             workId: target.workId,
             backend: backend.mode,

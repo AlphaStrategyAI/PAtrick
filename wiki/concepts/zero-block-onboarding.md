@@ -1,7 +1,7 @@
 ---
 title: "零阻断启动、Web 引导与热生效配置"
 category: concepts
-updated: 2026-12-07
+updated: 2026-12-09
 sources:
   - apps/service/src/local-setup.ts
   - apps/service/src/routes/setup.ts
@@ -26,7 +26,7 @@ tags: [onboarding, setup, hot-reload, port-fallback, l0-l1-l2]
 |---|---|---|
 | **L0（零配置默认）** | `PATRICK_PROFILE=local`、回环端口 `7777`（占用自动顺延至 `7778..7797`）、`~/.patrick/local`、统一工作区 `workspace/`、单库 `patrick.db`、`node:sqlite`、内嵌 `Passes` 引擎 | 无需用户输入任何环境变量或手工初始化，秒级启动并写出 `<dataDir>/runtime.json` |
 | **L1（Web 首屏最小引导，可跳过）** | **AI 模型后端**：① 一键沿用已探测到的环境 Key 或本机 CLI（`codex`/`grok`/`dsh`/`pi`）；② API 预设（OpenAI / Anthropic / DeepSeek / Gemini / 自定义兼容端点 + API Key）；③ 本地 Agent CLI / `pi-rpc` / `acp` | [AiSetupCard.tsx](../../apps/web/src/components/AiSetupCard.tsx) 提供小白提示、渐进折叠 `<details data-testid="setup-advanced-options">`（`onboarding` 非 `custom` 默认收起模型/地址/协议/引擎，`custom` 与 `settings` 默认展开）及主按钮 **「测试并开始使用 / Test & Start」**（`runTestAndSaveAi` 复用同一份 payload 先 `testSetupAi` 仅当 `res.ok === true` 后才 `saveSetupAi` 并实时热生效）；点击 **“先跳过”** 可零阻断使用 Markdown 工作台 |
-| **L2（非必要配置后置 `/settings/*`）** | 采集源 (`/settings/collection`)、工作目录 (`/settings/materials`)、执行模型切换 (`/settings/execution`)、GitHub PAT & 主机 (`/settings/operation`)、飞书 (`/settings/interaction`)、偏好 (`/settings/preferences`) | 绝不在首屏安装/启动阶段阻断用户，按需在设置页补齐 |
+| **L2（非必要配置后置 `/settings/*`）** | 采集源 (`/settings/collection`)、Markdown 保存目录和工作资料 (`/settings/materials`)、执行模型切换 (`/settings/execution`)、GitHub PAT & 主机 (`/settings/operation`)、飞书 (`/settings/interaction`)、偏好 (`/settings/preferences`) | 按需在设置页补齐 |
 
 ## 2. 动态热生效解析优先级（`local-setup.ts`）
 
@@ -38,6 +38,8 @@ tags: [onboarding, setup, hot-reload, port-fallback, l0-l1-l2]
 4. **均未配置**：返回 `null`；此时服务端与工作区正常启动且 `/api/v1/setup/status` 返回 `needs_setup: true`，仅 AI 执行/咨询返回明确提示或等待配置。
 
 为支持无 `.env` 启动后在运行期热切通，[local-runtime.ts](../../apps/service/src/local-runtime.ts) **始终挂载**动态评估回调到 [local-consultation-backend.ts](../../apps/service/src/local-consultation-backend.ts) 与 [work-orchestrator.ts](../../apps/service/src/work-orchestrator.ts)。
+
+连接测试匹配表单的协议、地址和模型。API 密钥可来自表单、同一服务基址的保存配置或匹配的环境变量。CLI 成功表示配置命令通过版本检查，登录状态在执行时校验。
 
 ## 3. 自动端口顺延、元数据、诊断修复页与自动开浏览器
 

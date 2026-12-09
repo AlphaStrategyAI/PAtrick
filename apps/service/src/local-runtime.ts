@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import type { ConnectorCredentialStore, CredentialStore } from '@patrick/host';
 import { httpLlmConfigFromEnv } from '@patrick/executor/http-llm';
 import { piAgentConfigFromEnv } from '@patrick/executor/pi-agent';
@@ -83,8 +84,8 @@ export function resolveConsultationMode(
     return { kind, config, streamFn, timeoutMs, sessionDir };
   }
   if (backend?.kind === 'acp-rpc') {
-    const { kind, mode, command, args, timeoutMs, provider } = backend;
-    return { kind, mode, command, args, timeoutMs, provider };
+    const { kind, mode, command, args, env, timeoutMs, provider } = backend;
+    return { kind, mode, command, args, env, timeoutMs, provider };
   }
   if (backend?.kind === 'local-cli') {
     const { kind, backend: cli, executor, executorOptions, authMode, route, routeToken, timeoutMs } = backend;
@@ -197,7 +198,8 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       onCollected: () => notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain }),
     }));
 
-    const dynamicConsultationMode = () => resolveEffectiveConsultationMode(db, connectorCredentials, env, config.backend);
+    const backendEnv = { ...env, PATRICK_DATA_DIR: dirname(config.artifactsRoot) };
+    const dynamicConsultationMode = () => resolveEffectiveConsultationMode(db, connectorCredentials, backendEnv, config.backend);
     if (hub) {
       const orchestrator = createLocalWorkOrchestrator({
         db, now,
@@ -209,7 +211,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
         artifactsRoot: config.artifactsRoot,
         ledgerRoot: config.nativeLedgerRoot,
         backend: config.backend ?? { kind: 'auto', env },
-        resolveDynamicBackend: () => resolveEffectiveWorkBackend(db, connectorCredentials, env, config.backend),
+        resolveDynamicBackend: () => resolveEffectiveWorkBackend(db, connectorCredentials, backendEnv, config.backend),
         onStateChanged: ({ dataDomain }) => {
           notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain: dataDomain });
         },

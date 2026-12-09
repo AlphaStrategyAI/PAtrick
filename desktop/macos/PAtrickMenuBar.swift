@@ -8,9 +8,18 @@ private enum ServiceEvent {
   case failed(String, String, String)
 }
 
+private final class LocalSetupSessionDelegate: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ session: URLSession, task: URLSessionTask,
+                  willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                  completionHandler: @escaping (URLRequest?) -> Void) {
+    completionHandler(nil)
+  }
+}
+
 private final class ManagedService {
   private let lifecycleQueue = DispatchQueue(label: "ai.alphastrategy.patrick.lifecycle", qos: .userInitiated)
   private let publish: (Int, ServiceEvent) -> Void
+  private let setupSession = URLSession(configuration: .ephemeral, delegate: LocalSetupSessionDelegate(), delegateQueue: nil)
   // Only the lifecycle queue reads or writes these fields.
   private var serverProcess: Process?
   private var launchGeneration = 0
@@ -32,7 +41,6 @@ private final class ManagedService {
 
   private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
   var dataDir: String { environmentPath("PATRICK_DATA_DIR") ?? home.appendingPathComponent(".patrick/local").path }
-  var workspaceDir: String { environmentPath("PATRICK_WORKSPACE_DIR") ?? "\(dataDir)/workspace" }
   var logsDir: String { home.appendingPathComponent("Library/Logs/PAtrick").path }
   var launchAgentPlistPath: String {
     home.appendingPathComponent("Library/LaunchAgents/ai.alphastrategy.patrick.local.plist").path
@@ -108,15 +116,24 @@ private final class ManagedService {
   private struct RuntimeMetadata: Decodable {
     let pid: Int32
     let url: String
+    let origin: String?
+
+    var baseUrl: String { url.hasSuffix("/") ? String(url.dropLast()) : url }
   }
 
-  func readRuntimeUrl(matchingPid: Int32) -> String? {
+  private struct WorkspaceSettings: Decodable {
+    let directory: String
+    let available: Bool
+  }
+
+  private func readRuntime(matchingPid: Int32) -> RuntimeMetadata? {
     let location = URL(fileURLWithPath: dataDir).appendingPathComponent("runtime.json")
     guard let data = try? Data(contentsOf: location),
           let metadata = try? JSONDecoder().decode(RuntimeMetadata.self, from: data),
           metadata.pid == matchingPid, let url = URL(string: metadata.url),
-          url.scheme == "http", url.host != nil else { return nil }
-    return metadata.url.hasSuffix("/") ? String(metadata.url.dropLast()) : metadata.url
+          url.scheme == "http", url.user == nil, url.password == nil,
+          let host = url.host, ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) else { return nil }
+    return metadata
   }
 
   func start(generation: Int, openOnReady: Bool) {
@@ -164,7 +181,7 @@ private final class ManagedService {
     childEnv["PATRICK_PORT"] = childEnv["PATRICK_PORT"] ?? "7777"
     childEnv["PATRICK_AUTO_PORT"] = "1"
     childEnv["PATRICK_DATA_DIR"] = dataDir
-    childEnv["PATRICK_WORKSPACE_DIR"] = workspaceDir
+    childEnv["PATRICK_WORKSPACE_DIR"] = environmentPath("PATRICK_WORKSPACE_DIR")
     child.environment = childEnv
 
     child.terminationHandler = { [weak self] stopped in
@@ -180,7 +197,7 @@ private final class ManagedService {
 
     do {
       let fm = FileManager.default
-      for dir in [dataDir, workspaceDir, logsDir] {
+      for dir in [dataDir, logsDir] {
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: nil)
       }
       let logPath = "\(logsDir)/menubar.log"
@@ -216,22 +233,23 @@ private final class ManagedService {
         self.pollHealth(child, generation: generation, deadline: deadline, openOnReady: openOnReady)
       }
     }
-    guard let url = readRuntimeUrl(matchingPid: child.processIdentifier),
-          let health = URL(string: "\(url)/healthz") else {
+    guard let runtime = readRuntime(matchingPid: child.processIdentifier),
+          let health = URL(string: "\(runtime.baseUrl)/healthz") else {
       retry()
       return
     }
     URLSession.shared.dataTask(with: URLRequest(url: health, timeoutInterval: 1.5)) { _, response, error in
       self.lifecycleQueue.async {
         guard self.isCurrent(child, generation: generation) else { return }
+        let url = runtime.baseUrl
         guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
-              DispatchTime.now() < deadline, self.readRuntimeUrl(matchingPid: child.processIdentifier) == url else {
+              DispatchTime.now() < deadline, self.readRuntime(matchingPid: child.processIdentifier)?.baseUrl == url else {
           retry()
           return
         }
         self.emit(.ready(url))
         if openOnReady {
-          self.detectNeedsSetup(baseUrl: url) { needsSetup in
+          self.detectNeedsSetup(runtime: runtime) { needsSetup in
             self.lifecycleQueue.async {
               guard self.isCurrent(child, generation: generation) else { return }
               self.emit(.open(url, needsSetup ? "/setup" : "/"))
@@ -242,33 +260,66 @@ private final class ManagedService {
     }.resume()
   }
 
-  private func detectNeedsSetup(baseUrl: String, completion: @escaping (Bool) -> Void) {
+  private func requestLocalSetup(runtime: RuntimeMetadata, path: String, completion: @escaping (Data?) -> Void) {
+    let baseUrl = runtime.baseUrl
     guard let sessionUrl = URL(string: "\(baseUrl)/api/v1/session/local"),
-          let statusUrl = URL(string: "\(baseUrl)/api/v1/setup/status") else {
-      completion(false)
+          let setupUrl = URL(string: "\(baseUrl)\(path)") else {
+      completion(nil)
       return
     }
-    var sessionRequest = URLRequest(url: sessionUrl, timeoutInterval: 2.5)
+    var sessionRequest = URLRequest(url: sessionUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.5)
     sessionRequest.httpMethod = "POST"
-    sessionRequest.setValue(baseUrl, forHTTPHeaderField: "Origin")
+    sessionRequest.httpShouldHandleCookies = false
+    sessionRequest.setValue(runtime.origin ?? baseUrl, forHTTPHeaderField: "Origin")
     sessionRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
     sessionRequest.httpBody = Data("{}".utf8)
-    URLSession.shared.dataTask(with: sessionRequest) { _, response, _ in
-      var statusRequest = URLRequest(url: statusUrl, timeoutInterval: 2.5)
-      if let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie"),
-         let range = header.range(of: "patrick_session=") {
-        let cookie = header[range.lowerBound...].prefix { $0 != ";" && $0 != "," }
-        statusRequest.setValue(String(cookie), forHTTPHeaderField: "Cookie")
+    setupSession.dataTask(with: sessionRequest) { _, response, error in
+      guard error == nil, let response = response as? HTTPURLResponse, response.statusCode == 200,
+            let header = response.value(forHTTPHeaderField: "Set-Cookie"),
+            let cookie = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: sessionUrl)
+              .first(where: { $0.name == "patrick_session" }) else {
+        completion(nil)
+        return
       }
-      URLSession.shared.dataTask(with: statusRequest) { data, response, error in
-        guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-          completion(false)
+      var setupRequest = URLRequest(url: setupUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.5)
+      setupRequest.httpShouldHandleCookies = false
+      setupRequest.setValue("\(cookie.name)=\(cookie.value)", forHTTPHeaderField: "Cookie")
+      self.setupSession.dataTask(with: setupRequest) { data, response, error in
+        guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200 else {
+          completion(nil)
           return
         }
-        completion(json["needs_setup"] as? Bool == true && json["dismissed"] as? Bool != true)
+        completion(data)
       }.resume()
     }.resume()
+  }
+
+  private func detectNeedsSetup(runtime: RuntimeMetadata, completion: @escaping (Bool) -> Void) {
+    requestLocalSetup(runtime: runtime, path: "/api/v1/setup/status") { data in
+      guard let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        completion(false)
+        return
+      }
+      completion(json["needs_setup"] as? Bool == true && json["dismissed"] as? Bool != true)
+    }
+  }
+
+  func readWorkspaceDirectory(generation: Int, completion: @escaping (String?) -> Void) {
+    lifecycleQueue.async {
+      guard let child = self.serverProcess, self.isCurrent(child, generation: generation),
+            let runtime = self.readRuntime(matchingPid: child.processIdentifier) else {
+        completion(nil)
+        return
+      }
+      self.requestLocalSetup(runtime: runtime, path: "/api/v1/setup/workspace") { data in
+        guard let data = data, let settings = try? JSONDecoder().decode(WorkspaceSettings.self, from: data),
+              settings.available, settings.directory.hasPrefix("/") else {
+          completion(nil)
+          return
+        }
+        completion(settings.directory)
+      }
+    }
   }
 
   @discardableResult
@@ -568,9 +619,38 @@ final class PAtrickMenuBarDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func handleOpenWorkspace(_ sender: Any?) {
-    let path = service.workspaceDir
-    try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-    _ = NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    guard !quitting else { return }
+    guard activeUrl != nil else {
+      showWorkspaceUnavailable("请在 PAtrick 服务启动后重试。", "Try again once the PAtrick service is running.")
+      return
+    }
+    let currentGeneration = generation
+    service.readWorkspaceDirectory(generation: currentGeneration) { [weak self] path in
+      guard let self = self else { return }
+      DispatchQueue.main.async {
+        guard !self.quitting, self.generation == currentGeneration, self.activeUrl != nil else { return }
+        var isDirectory: ObjCBool = false
+        guard let path = path, FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              isDirectory.boolValue, NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) else {
+          self.showWorkspaceUnavailable("请在工作台的「设置 → 工作资料区」检查 Markdown 保存目录。",
+                                        "Check the Markdown save directory in Settings → Work Materials.")
+          return
+        }
+      }
+    }
+  }
+
+  private func showWorkspaceUnavailable(_ zh: String, _ en: String) {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = t("无法打开 Markdown 工作区", "Could Not Open Markdown Workspace")
+    alert.informativeText = t(zh, en)
+    if #available(macOS 14.0, *) {
+      NSApp.activate()
+    } else {
+      NSApp.activate(ignoringOtherApps: true)
+    }
+    _ = alert.runModal()
   }
 
   @objc private func handleOpenLogs(_ sender: Any?) {

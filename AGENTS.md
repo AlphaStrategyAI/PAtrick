@@ -55,7 +55,7 @@ PAtrick 是一个本地优先、单进程运行的个人智能工作台（Node.j
 4. **默认 `node:sqlite` 与不可篡改迁移链**：
    [database.ts](packages/storage/src/database.ts) 默认选用内置 [node-sqlite.ts](packages/storage/src/node-sqlite.ts)（零日常 C++ 编译需求）；强校验 `WAL_REQUIRED`（**禁止传 `:memory:`**）与 `DQS=0`（SQL 字符串**一律用单引号**）。严禁修改历史迁移 `0002`–`0034`，新增 Schema 变更只能追加新编号迁移、更新 [manifest.json](packages/storage/migrations/manifest.json) 的 SHA-256 并同步 [tests/integration/T02.test.ts](tests/integration/T02.test.ts)。
 5. **Markdown 文件真源（无需 Obsidian，不强制双域分库）**：
-   `<dataDir>/workspace/` 下的 `.md` 原稿是权威真源（`knowledge/`、`standards/`、`standards/candidates/`、`cases/` 统一存储），由 [markdown-store.ts](packages/storage/src/markdown-store.ts) 维护原子 `.tmp` 写盘、SHA-256 `409` 乐观并发锁、`FTS5(trigram)` + 短词 `LIKE` 索引、三方 Diff 与跨平台监听（macOS 递归监听 + 增量防丢扫表）。
+   活动工作区下的 `.md` 原稿是权威真源，默认位于 `<dataDir>/workspace/`。本机工作资料区可切换目录，目录设置与派生索引在同一 SQLite 事务更新，原稿保留在原目录。[markdown-store.ts](packages/storage/src/markdown-store.ts) 维护原子 `.tmp` 写盘、SHA-256 `409` 并发锁、`FTS5(trigram)` + 短词 `LIKE` 索引、三方 Diff 与跨平台监听。
 6. **单库内嵌 `Passes` 调度（`N+1` 槽位 + 8 跳防环 + 挂起零消耗）**：
    [local-passes.ts](apps/service/src/local-passes.ts) + [local-engine.ts](apps/service/src/local-engine.ts) 在同一 `patrick.db` 事务中推进状态机（通过 `local_runs.active_key` 唯一索引防重）：保留 `4` 后台槽 + `1` 人类高优槽（`priority >= 10`）、强制 `hops <= 8`，人工问答挂起时释放执行槽零资源等待。仅显式传参时兼容外部 `managed` Hub。
 7. **双模 AI 执行 + 直报配额 + 事后记账（无前置预算锁）**：

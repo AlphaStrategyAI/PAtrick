@@ -121,6 +121,7 @@ export {
   createLocalDirectExecutor,
   detectAllLocalClis,
   detectLocalCli,
+  envWithManagedToolsPath,
   LOCAL_CLI_INSTALL_GUIDES,
   LocalDirectExecutor,
   type LocalCliAuthMode,

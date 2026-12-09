@@ -115,7 +115,7 @@ const COPY = {
     baseUrlLabel: 'Base URL (API 地址)',
     modelIdLabel: 'Model ID (模型名称)',
     protocolLabel: '协议格式',
-    apiKeyLabel: 'API Key（留空且已保存过则保留原密钥）',
+    apiKeyLabel: 'API Key（同一服务地址可留空以沿用密钥）',
     apiKeyPlaceholderSaved: '已安全保存密钥；如需更换请填入新 Key',
     apiKeyPlaceholderNew: '填入 sk-...（以 0600 权限文件单独保存）',
     cliSelectLabel: '本机命令 / 协议模式',
@@ -136,12 +136,16 @@ const COPY = {
     statusNone: '当前尚未配置 AI 后端（仅影响模型调用，工作区完全可用）',
     cliInstalled: '已安装',
     cliMissing: '未检测到',
+    cliReady: 'CLI 可执行',
+    cliLoginCheck: '版本检查通过，登录状态将在运行时验证。',
+    envKeyUsed: '使用环境变量中的密钥。',
+    apiKeyRequired: '请提供新服务地址对应的 API Key。',
     testStatusLabels: {
       ok: '连接成功',
       invalid_key: '认证失败 / API Key 无效',
       quota_exceeded: '配额不足 (QUOTA_EXCEEDED)',
       unreachable: '端点不可达或命令不可用',
-      invalid_config: '配置项不完整',
+      invalid_config: '配置需要调整',
     },
   },
   en: {
@@ -158,7 +162,7 @@ const COPY = {
     baseUrlLabel: 'Base URL',
     modelIdLabel: 'Model ID',
     protocolLabel: 'Wire Protocol',
-    apiKeyLabel: 'API Key (leave blank to keep previously saved key)',
+    apiKeyLabel: 'API Key (leave blank to reuse the key for the same endpoint)',
     apiKeyPlaceholderSaved: 'Saved securely in 0600 store; enter to replace',
     apiKeyPlaceholderNew: 'sk-... (sealed in mode 0600 file)',
     cliSelectLabel: 'Local Agent / Protocol Mode',
@@ -179,12 +183,16 @@ const COPY = {
     statusNone: 'No AI backend active yet (workspace stays usable; AI calls prompt setup)',
     cliInstalled: 'installed',
     cliMissing: 'not found',
+    cliReady: 'CLI executable found',
+    cliLoginCheck: 'Version check passed. Login is verified when the CLI runs.',
+    envKeyUsed: 'Used the API key from the environment.',
+    apiKeyRequired: 'Enter an API key for the new service address.',
     testStatusLabels: {
       ok: 'Connected',
       invalid_key: 'Invalid API Key',
       quota_exceeded: 'Quota Exceeded (QUOTA_EXCEEDED)',
       unreachable: 'Unreachable / Not Found',
-      invalid_config: 'Incomplete Configuration',
+      invalid_config: 'Check Configuration',
     },
   },
 } as const;
@@ -252,7 +260,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
       if (next.ai.provider) setProvider(next.ai.provider);
       if (next.ai.model_id) setModelId(next.ai.model_id);
       if (next.ai.base_url !== null) setBaseUrl(next.ai.base_url);
-      if (next.ai.protocol) setProtocol(next.ai.protocol);
+      if (next.ai.protocol) setProtocol(next.ai.protocol === 'openai-completions' ? 'openai-chat' : next.ai.protocol);
     }
   }, []);
 
@@ -323,6 +331,10 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
   function showError(error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     const reason = error instanceof ClientError ? error.reason : undefined;
+    if (reason === 'ai_key_required') {
+      setErrorMessage(copy.apiKeyRequired);
+      return;
+    }
     if (tab === 'api' && ADVANCED_FIELD.test(reason ?? message)) setAdvancedOpen(true);
     setErrorMessage(reason ? `${message}: ${reason}` : message);
   }
@@ -453,6 +465,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     : status?.active_source === 'env'
       ? copy.statusActiveEnv
       : copy.statusNone;
+  const cliProbePassed = testResult?.ok === true && ['codex', 'grok', 'dsh', 'acp', 'pi-rpc'].includes(testResult.provider);
 
   return (
     <section className="card setup-card" data-testid="ai-setup-card" data-mode={mode}>
@@ -670,7 +683,9 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
             data-testid="ai-setup-test-result"
           >
             <span data-testid="setup-test-result">
-              <strong>{copy.testStatusLabels[testResult.status]}</strong> ({testResult.latency_ms} ms): {testResult.detail}
+              <strong>{cliProbePassed ? copy.cliReady : copy.testStatusLabels[testResult.status]}</strong> ({testResult.latency_ms} ms) {' '}
+              {cliProbePassed ? copy.cliLoginCheck : testResult.detail}
+              {testResult.credential_source === 'env' && <> {copy.envKeyUsed}</>}
             </span>
           </div>
         )}

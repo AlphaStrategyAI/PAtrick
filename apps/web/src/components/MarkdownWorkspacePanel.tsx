@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ClientError,
   type ThreeWayDiffResultDto,
   type WorkspaceDocDto,
   type WorkspaceDocKindDto,
-  type WorkspaceDocMetaDto,
+  type WorkspaceDocListDto,
   type WorkspaceSearchHitDto,
 } from '../api/client.js';
 import { useService } from '../api/query.js';
@@ -20,6 +20,11 @@ export interface MarkdownWorkspacePanelProps {
 }
 
 const KINDS: Array<'all' | WorkspaceDocKindDto> = ['all', 'knowledge', 'standard', 'candidate', 'case', 'other'];
+type KindFilter = (typeof KINDS)[number];
+type WorkspaceBinding = { workspaceDir: string; workspaceIdentity: string };
+type OpenDocument = { doc: WorkspaceDocDto; workspace: WorkspaceBinding };
+type NewDocument = { workspace: WorkspaceBinding; kind: KindFilter; path: string; title: string };
+type PanelError = { message: string; action?: 'refresh' | 'reload' };
 
 const COPY = {
   zh: {
@@ -48,12 +53,17 @@ const COPY = {
     previewMode: 'Markdown 预览',
     saveBtn: '保存原稿',
     reloadBtn: '重新读取',
+    refreshBtn: '刷新文件列表',
     deleteBtn: '删除',
     compareBtn: '三方 Diff 比对',
     runDiffBtn: '计算三方 Diff',
     baseInput: '基线版本 (Base Markdown)',
     incomingInput: '外部待合并版本 (Incoming Markdown)',
     conflictBanner: '保存失败：磁盘文件已被外部修改（SHA-256 冲突），请先查看三方 Diff 或重新读取磁盘版本。',
+    deleteConflict: '文件已在磁盘上发生变化。请重新读取后再删除。',
+    createConflict: '该路径已有文件。请输入其他路径或打开现有文件。',
+    directoryChanged: 'Markdown 目录已变更。请刷新文件列表，并在重新打开文档或新建文件前复制草稿。',
+    directoryUnavailable: 'Markdown 目录当前不可用。恢复目录访问后请刷新文件列表。',
     savedNotice: '已写入本地 Markdown 原稿并同步 SQLite 索引。',
     syncedNotice: (n: number, r: number, t: number) => `索引已同步：更新 ${n}，移除 ${r}，共 ${t} 篇文档。`,
     noService: '本地工作区服务尚未挂载。',
@@ -84,26 +94,43 @@ const COPY = {
     previewMode: 'Markdown Preview',
     saveBtn: 'Save .md',
     reloadBtn: 'Reload Disk',
+    refreshBtn: 'Refresh File List',
     deleteBtn: 'Delete',
     compareBtn: '3-Way Diff',
     runDiffBtn: 'Compute 3-Way Diff',
     baseInput: 'Base Markdown',
     incomingInput: 'Incoming Markdown',
     conflictBanner: 'Save conflicted with external disk changes (SHA-256 mismatch). Review 3-way diff or reload.',
+    deleteConflict: 'The file changed on disk. Reload it before deleting.',
+    createConflict: 'A file already exists at this path. Choose another path or open the existing file.',
+    directoryChanged: 'The Markdown directory changed. Refresh the file list and copy your draft before reopening a document or starting a new file.',
+    directoryUnavailable: 'The Markdown directory is unavailable. Restore access and refresh the file list.',
     savedNotice: 'Saved Markdown file to disk and updated SQLite FTS5 index.',
     syncedNotice: (n: number, r: number, t: number) => `Index synced: ${n} updated, ${r} removed, ${t} total.`,
     noService: 'Workspace API is not attached in this view.',
   },
 } as const;
 
-function defaultFolderFor(kind: 'all' | WorkspaceDocKindDto): string {
+function describeWorkspaceError(error: unknown, copy: (typeof COPY)[keyof typeof COPY]): PanelError {
+  if (error instanceof ClientError) {
+    if (error.code === 'WORKSPACE_DIRECTORY_CHANGED') return { message: copy.directoryChanged, action: 'refresh' };
+    if (error.code === 'WORKSPACE_DIRECTORY_UNAVAILABLE') return { message: copy.directoryUnavailable, action: 'refresh' };
+  }
+  return { message: error instanceof Error ? error.message : String(error) };
+}
+
+function sameWorkspace(binding: WorkspaceBinding, active: WorkspaceBinding | undefined): boolean {
+  return binding.workspaceDir === active?.workspaceDir && binding.workspaceIdentity === active.workspaceIdentity;
+}
+
+function defaultFolderFor(kind: KindFilter): string {
   if (kind === 'standard') return 'standards/new-standard.md';
   if (kind === 'candidate') return 'candidates/new-candidate.md';
   if (kind === 'case') return 'cases/new-case.md';
   return 'knowledge/new-note.md';
 }
 
-function buildStarterMarkdown(title: string, kind: 'all' | WorkspaceDocKindDto): string {
+function buildStarterMarkdown(title: string, kind: KindFilter): string {
   const safeKind = kind === 'all' ? 'knowledge' : kind;
   return `---\ntitle: ${title || 'Untitled Note'}\nkind: ${safeKind}\ntags: []\n---\n\n# ${title || 'Untitled Note'}\n\n`;
 }
@@ -119,182 +146,229 @@ export function MarkdownWorkspacePanel({
   const api = service?.api;
   const hasApi = Boolean(api && typeof api.listWorkspaceDocs === 'function');
 
-  const [kindFilter, setKindFilter] = useState<'all' | WorkspaceDocKindDto>(defaultKind);
-  const [workspaceDir, setWorkspaceDir] = useState('');
-  const [docs, setDocs] = useState<WorkspaceDocMetaDto[]>([]);
+  const [kindFilter, setKindFilter] = useState<KindFilter>(defaultKind);
+  const [listing, setListing] = useState<WorkspaceDocListDto>();
+  const workspaceDir = listing?.workspace_dir ?? '';
+  const activeWorkspace = listing?.workspace_identity
+    ? { workspaceDir, workspaceIdentity: listing.workspace_identity }
+    : undefined;
   const [searchText, setSearchText] = useState('');
-  const [searchHits, setSearchHits] = useState<WorkspaceSearchHitDto[] | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [selectedDoc, setSelectedDoc] = useState<WorkspaceDocDto | null>(null);
+  const [searchResult, setSearchResult] = useState<{ workspace: WorkspaceBinding; kind: KindFilter; hits: WorkspaceSearchHitDto[] } | null>(null);
+  const [editor, setEditor] = useState<OpenDocument | null>(null);
   const [draftContent, setDraftContent] = useState('');
   const [previewMode, setPreviewMode] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [documentBusy, setDocumentBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [conflictActive, setConflictActive] = useState(false);
-
-  const [creatingNew, setCreatingNew] = useState(false);
-  const [newPath, setNewPath] = useState(() => defaultFolderFor(defaultKind));
-  const [newTitle, setNewTitle] = useState('');
+  const [operationError, setOperationError] = useState<PanelError | null>(null);
+  const [listError, setListError] = useState<PanelError | null>(null);
+  const listRequest = useRef<AbortController>(null);
+  const [newDoc, setNewDoc] = useState<NewDocument | null>(null);
 
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffBase, setDiffBase] = useState('');
   const [diffIncoming, setDiffIncoming] = useState('');
   const [diffResult, setDiffResult] = useState<ThreeWayDiffResultDto | null>(null);
 
-  const loadList = useCallback(async (activeKind: 'all' | WorkspaceDocKindDto) => {
+  const loadList = useCallback(async (activeKind: KindFilter) => {
     if (!api || typeof api.listWorkspaceDocs !== 'function') return;
+    listRequest.current?.abort();
+    const request = new AbortController();
+    listRequest.current = request;
     setLoading(true);
-    setErrorMessage(null);
+    setListError(null);
     try {
-      const result = await api.listWorkspaceDocs(activeKind === 'all' ? {} : { kind: activeKind });
-      setWorkspaceDir(result.workspace_dir);
-      setDocs(result.docs);
+      const result = await api.listWorkspaceDocs(activeKind === 'all' ? {} : { kind: activeKind }, { signal: request.signal });
+      if (request.signal.aborted) return;
+      setListing(result);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      if (request.signal.aborted) return;
+      setListing(undefined);
+      setListError(describeWorkspaceError(error, copy));
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
-  }, [api]);
+  }, [api, copy]);
 
-  const openDocument = useCallback(async (docPath: string) => {
-    if (!api || typeof api.readWorkspaceDoc !== 'function') return;
-    setErrorMessage(null);
-    setConflictActive(false);
+  function showDocument(doc: WorkspaceDocDto, workspace: WorkspaceBinding) {
+    setEditor({ doc, workspace });
+    setDraftContent(doc.content);
+    setDiffBase(doc.content);
+    setDiffIncoming('');
+    setDiffResult(null);
+    setDiffOpen(false);
+  }
+
+  async function openDocument(docPath: string, workspace: WorkspaceBinding | undefined) {
+    if (!api || typeof api.readWorkspaceDoc !== 'function' || !workspace || documentBusy) return;
+    setOperationError(null);
+    setStatusMessage(null);
+    setDocumentBusy(true);
     try {
-      const doc = await api.readWorkspaceDoc(docPath);
-      setSelectedPath(doc.path);
-      setSelectedDoc(doc);
-      setDraftContent(doc.content);
-      setDiffBase(doc.content);
-      setDiffResult(null);
+      const doc = await api.readWorkspaceDoc(docPath, workspace);
+      showDocument(doc, workspace);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setOperationError(describeWorkspaceError(error, copy));
+    } finally {
+      setDocumentBusy(false);
     }
-  }, [api]);
+  }
 
   useEffect(() => {
     if (!hasApi) return;
     void loadList(kindFilter);
+    return () => listRequest.current?.abort();
   }, [hasApi, kindFilter, loadList]);
 
   async function handleSearch(event: FormEvent) {
     event.preventDefault();
-    if (!api || typeof api.searchWorkspaceDocs !== 'function') return;
+    if (!api || typeof api.searchWorkspaceDocs !== 'function' || !activeWorkspace) return;
     const trimmed = searchText.trim();
     if (!trimmed) {
-      setSearchHits(null);
+      setSearchResult(null);
       return;
     }
-    setErrorMessage(null);
+    setOperationError(null);
     try {
       const response = await api.searchWorkspaceDocs(trimmed, {
         kind: kindFilter === 'all' ? undefined : kindFilter,
         limit: 40,
       });
-      setSearchHits(response.results);
+      setSearchResult({ workspace: activeWorkspace, kind: kindFilter, hits: response.results });
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setOperationError(describeWorkspaceError(error, copy));
     }
   }
 
   async function handleSync() {
-    if (!api || typeof api.syncWorkspaceDocs !== 'function') return;
-    setErrorMessage(null);
+    if (!api || typeof api.syncWorkspaceDocs !== 'function' || documentBusy) return;
+    setOperationError(null);
+    setDocumentBusy(true);
     try {
       const res = await api.syncWorkspaceDocs();
       setStatusMessage(copy.syncedNotice(res.synced, res.removed, res.total));
+      setSearchResult(null);
       await loadList(kindFilter);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setOperationError(describeWorkspaceError(error, copy));
+    } finally {
+      setDocumentBusy(false);
     }
   }
 
   async function handleCreateDoc(event: FormEvent) {
     event.preventDefault();
-    if (!api || typeof api.saveWorkspaceDoc !== 'function') return;
-    const targetPath = newPath.trim();
+    if (!api || typeof api.saveWorkspaceDoc !== 'function' || !newDoc || documentBusy) return;
+    const targetPath = newDoc.path.trim();
     if (!targetPath) return;
-    setErrorMessage(null);
+    setOperationError(null);
+    setStatusMessage(null);
+    setDocumentBusy(true);
     try {
       const saved = await api.saveWorkspaceDoc({
         path: targetPath,
-        content: buildStarterMarkdown(newTitle.trim() || targetPath, kindFilter),
+        content: buildStarterMarkdown(newDoc.title.trim() || targetPath, newDoc.kind),
+        expected_sha256: null,
+        workspace_dir: newDoc.workspace.workspaceDir,
+        workspace_identity: newDoc.workspace.workspaceIdentity,
       });
-      setCreatingNew(false);
-      setNewTitle('');
-      setSelectedPath(saved.path);
-      setSelectedDoc(saved);
-      setDraftContent(saved.content);
-      setDiffBase(saved.content);
+      setNewDoc(null);
+      showDocument(saved, newDoc.workspace);
       setStatusMessage(copy.savedNotice);
       await loadList(kindFilter);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setOperationError(error instanceof ClientError && error.code === 'WORKSPACE_DOC_CONFLICT'
+        ? { message: copy.createConflict }
+        : describeWorkspaceError(error, copy));
+    } finally {
+      setDocumentBusy(false);
     }
   }
 
   async function handleSave() {
-    if (!api || typeof api.saveWorkspaceDoc !== 'function' || !selectedPath) return;
-    setErrorMessage(null);
-    setConflictActive(false);
+    if (!api || typeof api.saveWorkspaceDoc !== 'function' || !editor || documentBusy) return;
+    const { doc, workspace } = editor;
+    setOperationError(null);
     setStatusMessage(null);
+    setDocumentBusy(true);
     try {
       const saved = await api.saveWorkspaceDoc({
-        path: selectedPath,
+        path: doc.path,
         content: draftContent,
-        expected_sha256: selectedDoc?.sha256,
+        expected_sha256: doc.sha256,
+        workspace_dir: workspace.workspaceDir,
+        workspace_identity: workspace.workspaceIdentity,
       });
-      setSelectedDoc(saved);
-      setDraftContent(saved.content);
-      setDiffBase(saved.content);
+      showDocument(saved, workspace);
       setStatusMessage(copy.savedNotice);
       await loadList(kindFilter);
     } catch (error) {
-      if (error instanceof ClientError && (error.code === 'WORKSPACE_DOC_CONFLICT' || error.status === 409)) {
-        setConflictActive(true);
-        setErrorMessage(copy.conflictBanner);
-        if (enableThreeWayDiff && selectedDoc) {
-          setDiffOpen(true);
-          setDiffBase(selectedDoc.content);
-          setDiffIncoming(draftContent);
-        }
-        return;
+      if (error instanceof ClientError && error.code === 'WORKSPACE_DOC_CONFLICT') {
+        setOperationError({ message: copy.conflictBanner, action: 'reload' });
+        setDiffOpen(true);
+        setDiffBase(doc.content);
+        setDiffIncoming(draftContent);
+        setDiffResult(null);
+      } else {
+        setOperationError(describeWorkspaceError(error, copy));
       }
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDocumentBusy(false);
     }
   }
 
   async function handleDelete() {
-    if (!api || typeof api.deleteWorkspaceDoc !== 'function' || !selectedPath) return;
-    setErrorMessage(null);
+    if (!api || typeof api.deleteWorkspaceDoc !== 'function' || !editor || documentBusy) return;
+    const { doc, workspace } = editor;
+    setOperationError(null);
+    setStatusMessage(null);
+    setDocumentBusy(true);
     try {
-      await api.deleteWorkspaceDoc(selectedPath, selectedDoc?.sha256);
-      setSelectedPath(null);
-      setSelectedDoc(null);
+      await api.deleteWorkspaceDoc(doc.path, doc.sha256, workspace);
+      setEditor(null);
       setDraftContent('');
+      setDiffOpen(false);
       await loadList(kindFilter);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setOperationError(error instanceof ClientError && error.code === 'WORKSPACE_DOC_CONFLICT'
+        ? { message: copy.deleteConflict, action: 'reload' }
+        : describeWorkspaceError(error, copy));
+    } finally {
+      setDocumentBusy(false);
     }
   }
 
   async function handleComputeDiff() {
-    if (!api || typeof api.diffWorkspaceDoc !== 'function') return;
-    setErrorMessage(null);
+    if (!api || typeof api.diffWorkspaceDoc !== 'function' || !editor || documentBusy) return;
+    const { doc, workspace } = editor;
+    setOperationError(null);
+    setDiffResult(null);
+    setDocumentBusy(true);
     try {
+      // Use the guarded read to compare with disk in the editor's directory.
+      const current = await api.readWorkspaceDoc(doc.path, workspace)
+        .then((diskDoc) => diskDoc.content)
+        .catch((error: unknown) => {
+          if (error instanceof ClientError && error.code === 'NOT_FOUND') return '';
+          throw error;
+        });
       const res = await api.diffWorkspaceDoc({
-        path: selectedPath ?? undefined,
+        path: doc.path,
         base: diffBase,
-        current: selectedPath ? undefined : draftContent,
+        current,
         incoming: diffIncoming,
       });
       setDiffResult(res);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
+      setOperationError(describeWorkspaceError(error, copy));
+    } finally {
+      setDocumentBusy(false);
     }
   }
 
+  const error = operationError ?? listError;
+  const searchHits = searchResult && sameWorkspace(searchResult.workspace, activeWorkspace) && searchResult.kind === kindFilter
+    ? searchResult.hits : null;
   const displayedItems = searchHits
     ? searchHits.map((hit) => ({
       path: hit.path,
@@ -303,7 +377,7 @@ export function MarkdownWorkspacePanel({
       tags: hit.tags,
       snippet: hit.snippet,
     }))
-    : docs.map((doc) => ({
+    : (listing?.docs ?? []).map((doc) => ({
       path: doc.path,
       kind: doc.kind,
       title: doc.title,
@@ -321,12 +395,15 @@ export function MarkdownWorkspacePanel({
         </div>
         {hasApi && (
           <div className="actions">
-            <button type="button" onClick={() => void handleSync()}>{copy.syncBtn}</button>
+            <button type="button" disabled={documentBusy} onClick={() => void handleSync()}>{copy.syncBtn}</button>
             <button
               type="button"
+              disabled={documentBusy || !activeWorkspace}
               onClick={() => {
-                setNewPath(defaultFolderFor(kindFilter));
-                setCreatingNew((v) => !v);
+                if (!activeWorkspace) return;
+                setNewDoc((previous) => previous ? null : {
+                  workspace: activeWorkspace, kind: kindFilter, path: defaultFolderFor(kindFilter), title: '',
+                });
               }}
             >
               {copy.newDocBtn}
@@ -346,9 +423,10 @@ export function MarkdownWorkspacePanel({
                 type="button"
                 className="workspace-tab"
                 aria-pressed={kindFilter === kind}
+                disabled={documentBusy}
                 onClick={() => {
                   setKindFilter(kind);
-                  setSearchHits(null);
+                  setSearchResult(null);
                 }}
               >
                 {copy.kinds[kind]}
@@ -364,13 +442,13 @@ export function MarkdownWorkspacePanel({
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
               />
-              <button type="submit">{copy.searchBtn}</button>
+              <button type="submit" disabled={!activeWorkspace}>{copy.searchBtn}</button>
               {searchHits && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchText('');
-                    setSearchHits(null);
+                    setSearchResult(null);
                   }}
                 >
                   {copy.clearSearch}
@@ -379,28 +457,38 @@ export function MarkdownWorkspacePanel({
             </div>
           </form>
 
-          {creatingNew && (
+          {newDoc && (
             <form className="workspace-new-form" onSubmit={(e) => void handleCreateDoc(e)}>
               <label>
                 {copy.pathLabel}
-                <input value={newPath} onChange={(e) => setNewPath(e.target.value)} required />
+                <input value={newDoc.path} disabled={documentBusy} required
+                  onChange={(e) => setNewDoc({ ...newDoc, path: e.target.value })} />
               </label>
               <label>
                 {copy.docTitleLabel}
-                <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} />
+                <input value={newDoc.title} disabled={documentBusy}
+                  onChange={(e) => setNewDoc({ ...newDoc, title: e.target.value })} />
               </label>
               <div className="actions">
-                <button type="submit">{copy.createBtn}</button>
-                <button type="button" onClick={() => setCreatingNew(false)}>{copy.cancelBtn}</button>
+                <button type="submit" disabled={documentBusy}>{copy.createBtn}</button>
+                <button type="button" disabled={documentBusy} onClick={() => setNewDoc(null)}>{copy.cancelBtn}</button>
               </div>
             </form>
           )}
 
-          {errorMessage && (
+          {error && (
             <div className="quota-alert" role="alert" data-testid="workspace-error">
-              <p>{errorMessage}</p>
-              {conflictActive && selectedPath && (
-                <button type="button" onClick={() => void openDocument(selectedPath)}>{copy.reloadBtn}</button>
+              <p>{error.message}</p>
+              {error.action === 'refresh' && (
+                <button type="button" disabled={loading || documentBusy} onClick={() => {
+                  setSearchResult(null);
+                  setOperationError(null);
+                  void loadList(kindFilter);
+                }}>{copy.refreshBtn}</button>
+              )}
+              {error.action === 'reload' && editor && (
+                <button type="button" disabled={documentBusy}
+                  onClick={() => void openDocument(editor.doc.path, editor.workspace)}>{copy.reloadBtn}</button>
               )}
             </div>
           )}
@@ -411,7 +499,7 @@ export function MarkdownWorkspacePanel({
           <div className="workspace-split">
             <div>
               {displayedItems.length === 0 ? (
-                <p>{copy.empty}</p>
+                workspaceDir && !loading && <p>{copy.empty}</p>
               ) : (
                 <ul className="workspace-doc-list">
                   {displayedItems.map((item) => (
@@ -419,8 +507,9 @@ export function MarkdownWorkspacePanel({
                       <button
                         type="button"
                         className="workspace-doc-item"
-                        aria-current={selectedPath === item.path ? 'true' : undefined}
-                        onClick={() => void openDocument(item.path)}
+                        disabled={documentBusy || !activeWorkspace}
+                        aria-current={editor && sameWorkspace(editor.workspace, activeWorkspace) && editor.doc.path === item.path ? 'true' : undefined}
+                        onClick={() => void openDocument(item.path, activeWorkspace)}
                       >
                         <strong>{item.title}</strong>
                         <div className="workspace-doc-meta">
@@ -436,40 +525,43 @@ export function MarkdownWorkspacePanel({
             </div>
 
             <div>
-              {selectedDoc && (
+              {editor && (
                 <div>
                   <div className="workspace-toolbar">
-                    <code>{selectedDoc.path}</code>
-                    <span className="workspace-doc-meta">sha256: {selectedDoc.sha256.slice(0, 12)}</span>
+                    <code>{editor.doc.path}</code>
+                    <span className="workspace-doc-meta">sha256: {editor.doc.sha256.slice(0, 12)}</span>
                     <div className="actions">
                       <button type="button" onClick={() => setPreviewMode((p) => !p)}>
                         {previewMode ? copy.editMode : copy.previewMode}
                       </button>
-                      <button type="button" onClick={() => void handleSave()}>{copy.saveBtn}</button>
-                      <button type="button" onClick={() => void openDocument(selectedDoc.path)}>{copy.reloadBtn}</button>
-                      <button type="button" onClick={() => void handleDelete()}>{copy.deleteBtn}</button>
+                      <button type="button" disabled={documentBusy} onClick={() => void handleSave()}>{copy.saveBtn}</button>
+                      <button type="button" disabled={documentBusy}
+                        onClick={() => void openDocument(editor.doc.path, editor.workspace)}>{copy.reloadBtn}</button>
+                      <button type="button" disabled={documentBusy} onClick={() => void handleDelete()}>{copy.deleteBtn}</button>
                       {enableThreeWayDiff && (
                         <button type="button" onClick={() => setDiffOpen((open) => !open)}>{copy.compareBtn}</button>
                       )}
                     </div>
                   </div>
 
+                  {editor.workspace.workspaceDir !== workspaceDir && <p className="workspace-doc-meta"><code>{editor.workspace.workspaceDir}</code></p>}
                   {previewMode ? (
                     <div className="card">
                       <SafeMarkdown>{draftContent}</SafeMarkdown>
                     </div>
                   ) : (
                     <textarea
-                      aria-label={selectedDoc.path}
+                      aria-label={editor.doc.path}
                       className="workspace-editor-area"
                       value={draftContent}
+                      readOnly={documentBusy}
                       onChange={(e) => setDraftContent(e.target.value)}
                     />
                   )}
                 </div>
               )}
 
-              {enableThreeWayDiff && diffOpen && (
+              {editor && diffOpen && (
                 <div className="workspace-new-form" data-testid="three-way-diff-drawer">
                   <label>
                     {copy.baseInput}
@@ -490,12 +582,12 @@ export function MarkdownWorkspacePanel({
                     />
                   </label>
                   <div className="actions">
-                    <button type="button" onClick={() => void handleComputeDiff()}>{copy.runDiffBtn}</button>
+                    <button type="button" disabled={documentBusy} onClick={() => void handleComputeDiff()}>{copy.runDiffBtn}</button>
                   </div>
                   {diffResult && (
                     <ThreeWayDiffViewer
                       diff={diffResult}
-                      onApplyMerged={(merged) => {
+                      onApplyMerged={documentBusy ? undefined : (merged) => {
                         setDraftContent(merged);
                         setDiffOpen(false);
                       }}

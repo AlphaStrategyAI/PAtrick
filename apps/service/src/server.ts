@@ -293,6 +293,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const env = options.env ?? process.env;
   const profile = options.profile ?? (env.PATRICK_PROFILE === 'hardened' ? 'hardened' : 'local');
   const localControlTrust = options.localControlTrust ?? profile === 'local';
+  const localSetup = profile === 'local' && localControlTrust;
   const host = (options.host ?? env.PATRICK_HOST ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
   const port = options.port ?? parsePort(env.PATRICK_PORT, DEFAULT_PORT);
   const accountId = options.localOwnerAccountId ?? DEFAULT_LOCAL_ACCOUNT;
@@ -306,7 +307,9 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   }
 
   const dataDir = resolve(options.dataDir ?? env.PATRICK_DATA_DIR ?? join(homedir(), '.patrick', 'local'));
-  const workspaceDir = resolve(options.workspaceDir ?? env.PATRICK_WORKSPACE_DIR ?? join(dataDir, 'workspace'));
+  const envWorkspaceDir = env.PATRICK_WORKSPACE_DIR;
+  const workspaceOverride = options.workspaceDir ?? (envWorkspaceDir?.trim() ? envWorkspaceDir : undefined);
+  const workspaceDir = resolve(workspaceOverride ?? join(dataDir, 'workspace'));
   const databasePath = join(dataDir, 'patrick.db');
   const localAnswersPath = join(dataDir, 'answers.sqlite');
   const credentialDirectory = join(dataDir, 'credentials');
@@ -316,9 +319,10 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
   const receiptsRoot = join(dataDir, 'receipts');
   const nativeLedgerRoot = join(dataDir, 'ledger');
 
-  for (const dir of [dataDir, workspaceDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
+  for (const dir of [dataDir, credentialDirectory, sourceCredentialDirectory, feishuCredentialDirectory, artifactsRoot, receiptsRoot, nativeLedgerRoot]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  if (!localSetup) mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
 
   const staticState = resolveStaticRoot(options.webDistDir !== undefined ? options.webDistDir : env.PATRICK_WEB_DIST);
   let admitting = false;
@@ -550,7 +554,8 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
 
     const baseAppOptions: CreateAppOptions = {
       databasePath,
-      workspaceDir,
+      workspaceDir: localSetup && workspaceOverride === undefined ? undefined : workspaceDir,
+      workspaceDataDir: dataDir,
       localAnswersPath,
       credentialDirectory,
       browserAuthority,
@@ -568,7 +573,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
           onError,
         },
       } : {}),
-      ...(localControlTrust && connectorCredentials ? {
+      ...(localSetup && connectorCredentials ? {
         setup: ({ db, now: runtimeNow, workspace }: { db: import('@patrick/storage').SqliteDatabase; now: () => Date; workspace?: import('@patrick/storage').MarkdownWorkspaceStore }) => ({
           db,
           now: runtimeNow,
