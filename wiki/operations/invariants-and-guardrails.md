@@ -32,6 +32,7 @@ tags: [invariants, guardrails, nodejs26, typescript, eslint]
 | 历史 SQL 迁移 (`0002`–`0034`) | [database.ts](../../packages/storage/src/database.ts), [T02.test.ts](../../tests/integration/T02.test.ts) | 已提交迁移内容与 SHA-256 锁定不可改，新增表结构必须顺延新增编号 |
 
 Darwin 发布候选归档包含执行器辅助材料时，归档校验器核对整套文件的路径、角色与摘要，并核实清单中的工具入口对应已登记文件。
+校验器静态读取归档中构建生成的模块引用，从共用入口核对各分片的可达性，并验证静态及字面量动态引用指向已登记的文件。
 
 ## 2. 运行时与语言红线（Node 26 + ESM + SQLite + ESLint 10）
 

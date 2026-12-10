@@ -53,3 +53,46 @@ test('rejects incomplete or expanded harnesses and a manifest with different too
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const splitRuntime = {
+  'runtime/cli.mjs': 'import {\n  fake\n} from "./chunk-TEST.mjs";\nimport "./chunk-SETUP.mjs";\nimport { resolve } from "node:path";',
+  'runtime/chunk-TEST.mjs': 'export const fake = () => import("./chunk-LAZY.mjs");\nthrow Error("offline fixture was executed");',
+  'runtime/chunk-SETUP.mjs': 'import "./chunk-STATIC.mjs";',
+  'runtime/chunk-STATIC.mjs': 'export {};',
+  'runtime/chunk-LAZY.mjs': 'export const service = () => import("./service.mjs");',
+};
+
+test('verifies a signed runtime with one shared root and reachable static and lazy chunks', async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'patrick-signed-graph-'));
+  try {
+    const { path, port, expected, policy } = await offlineSignedFixture(dir, 'arm64', 'deployment-complete', 'complete', {
+      runtimeModules: splitRuntime,
+    });
+    const verified = await verifyEmittedRuntimeCandidate(path, { staging: port, expected, policy });
+    expect(verified.materials.filter(row => row.role === 'runtime-shared-chunk').map(row => row.path)).toEqual(
+      Object.keys(splitRuntime).filter(path => path.startsWith('runtime/chunk-')).sort(),
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ['missing static chunk', { 'runtime/chunk-SETUP.mjs': 'import "./chunk-MISSING.mjs";' }, 'runtime chunk graph mismatch'],
+  ['missing lazy chunk', { 'runtime/chunk-LAZY.mjs': 'import("./chunk-MISSING.mjs");' }, 'runtime chunk graph mismatch'],
+  ['unreachable chunk', {
+    'runtime/chunk-ORPHAN.mjs': 'export {};',
+    'runtime/chunk-STATIC.mjs': 'export const example = `import("./chunk-ORPHAN.mjs")`;',
+  }, 'unreachable runtime chunk'],
+  ['different shared root', { 'runtime/worker.mjs': 'import { fake } from "./chunk-SETUP.mjs";' }, 'runtime entry graph mismatch'],
+  ['unexpected wrapper import', { 'runtime/cli.mjs': splitRuntime['runtime/cli.mjs'] + '\nimport("./chunk-LAZY.mjs");' }, 'unsupported runtime entry graph'],
+] as const)('rejects a split runtime with %s', async (_name, overrides, message) => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'patrick-runtime-graph-'));
+  try {
+    await expect(offlineEmittedMaterial(dir, 'arm64', 'deployment-complete', 'complete', {
+      runtimeModules: { ...splitRuntime, ...overrides },
+    })).rejects.toThrow(message);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

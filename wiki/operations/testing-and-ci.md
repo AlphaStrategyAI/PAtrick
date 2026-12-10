@@ -50,7 +50,7 @@ for dir in release-evidence/*/; do node scripts/check-release-evidence.mjs "$dir
 - **步骤流水线**：`npm ci` → `npm run lint` → `npm run typecheck` → `T00 native contract` → `Unit tests` → 准备固定 Hub 版本 → `Contract tests` → `Integration tests` → `Recovery tests` → `Release evidence`。
 - 契约和集成套件通过 `PATRICK_AUTOLOOP_SRC` 共用经过提交与文件摘要校验的 Hub 源码。准备源码在业务用例计时之前完成。本机静态检查与 Vitest 排除 `.worktrees/` 和 `.superpowers/` 内的其他检出。
 - Linux CI 在恢复测试后安装 Chromium，运行设置端到端测试。测试启动独立的回环服务并使用临时数据目录，外部协议可使用本机供应商替身。各分组的配置动作和下游证据见[设置验收清单](../../docs/plans/PAtrick-设置端到端验收与修复.md)。
-- Darwin 发布候选作业验证执行器辅助材料随签名候选归档完整收录，并覆盖缺失文件、额外文件和入口不匹配的拒绝路径。
+- Darwin 发布候选作业验证执行器辅助材料随签名候选归档完整收录，并覆盖缺失文件、额外文件、入口不匹配以及模块分片不可达的拒绝路径。
 - **Node 26 兼容验证（额外防御）**：后端源码与测试可执行以下过滤检查确认无不可擦除语法：
   ```sh
   ./node_modules/.bin/tsc --noEmit --erasableSyntaxOnly 2>&1 | grep -v "^apps/web/" || true

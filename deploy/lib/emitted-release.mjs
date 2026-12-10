@@ -2,8 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { createPublicKey, randomUUID, verify } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, realpathSync, renameSync } from 'node:fs';
 import { chmod, chown, link, mkdir, open, opendir, rmdir, unlink } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parse as moduleImports } from 'es-module-lexer/js';
 import { matchesInstalledNode } from './installed-volume.mjs';
 import { admitReadRoot, canonicalize, readRegularFile, RELEASE_LIMITS as limits, sha256, validatePaths } from './release.mjs';
 
@@ -97,23 +99,56 @@ function role(path, profile) {
   if (/^web\/(?:assets\/[A-Za-z0-9_.-]+\.(?:js|css|woff2?)|fonts\/[A-Za-z0-9_./-]+\.(?:woff2?|txt))$/.test(path)) return 'web-asset';
   throw new Error('unsupported runtime path ' + path);
 }
+function checkRuntimeGraph(files, chunks) {
+  const knownChunks = new Set(chunks.map(row => row.path));
+  const localPath = specifier => specifier.startsWith('./') ? 'runtime/' + specifier.slice(2) : '';
+  const reachable = new Set();
+  let sharedRoot;
+  for (const path of entries) {
+    const source = files.get(path).toString('utf8');
+    const [imports] = moduleImports(source, path);
+    const remainder = [];
+    let end = 0;
+    let root;
+    for (const { n: specifier, ss, se, d } of imports) {
+      if (d === -2) continue; // Only import.meta.url survives the wrapper check below.
+      const statement = /^import (\{[\w\s,$]*\} from )?"([^"\n]+)"$/.exec(source.slice(ss, se));
+      check(d === -1 && statement && source[se] === ';', 'unsupported runtime entry graph');
+      remainder.push(source.slice(end, ss));
+      end = se + 1;
+      const named = Boolean(statement[1]);
+      if (named && /^node:(?:crypto|fs|fs\/promises|http|path|stream|stream\/promises|url)$/.test(specifier)) continue;
+      const local = localPath(specifier);
+      check(knownChunks.has(local), 'runtime entry graph mismatch');
+      reachable.add(local);
+      if (named) {
+        check(!root, 'runtime entry graph mismatch');
+        root = local;
+      }
+    }
+    const body = (remainder.join('') + source.slice(end)).replace(/\b(?:Buffer|Uint8Array|Array)\.from\(/g, 'constructorCall(');
+    check(!/\b(?:import|require|from)\b/.test(body.replaceAll('import.meta.url', '')), 'unsupported runtime entry graph');
+    check(root && (!sharedRoot || root === sharedRoot), 'runtime entry graph mismatch');
+    sharedRoot = root;
+  }
+  // Walk split modules by their static and literal lazy links. The lexer reads
+  // the emitted bytes without resolving or executing candidate code.
+  for (const path of reachable) {
+    const [imports] = moduleImports(files.get(path).toString('utf8'), path);
+    for (const { n: specifier, d } of imports) {
+      if (specifier === undefined || isBuiltin(specifier) || specifier === 'better-sqlite3') continue;
+      const local = localPath(specifier);
+      if (d >= 0 && entries.includes(local)) continue;
+      check(knownChunks.has(local), 'runtime chunk graph mismatch: ' + path);
+      reachable.add(local);
+    }
+  }
+  check(reachable.size === knownChunks.size, 'unreachable runtime chunk');
+}
 function materialGraph(files, rows) {
   const byRole = name => rows.filter(row => row.role === name);
   for (const path of fixed.keys()) check(files.has(path), 'missing runtime material ' + path);
-  const chunks = byRole('runtime-shared-chunk');
-  check(chunks.length === 1, 'expected one shared runtime graph');
-  for (const path of entries) {
-    // The v1 esbuild wrappers have named static imports and import.meta.url.
-    // Refuse unrecognized module-edge syntax instead of evaluating the wrapper.
-    const imports = [];
-    const body = files.get(path).toString('utf8').replace(/^import \{[\w\s,$]*\} from "([^"\n]+)";$/gm, (_text, specifier) => {
-      imports.push(specifier);
-      return '';
-    }).replace(/\b(?:Buffer|Uint8Array|Array)\.from\(/g, 'constructorCall(');
-    check(!/\b(?:import|require|from)\b/.test(body.replaceAll('import.meta.url', '')), 'unsupported runtime entry graph');
-    const locals = imports.filter(name => !/^node:(?:crypto|fs|fs\/promises|http|path|stream|stream\/promises|url)$/.test(name));
-    equal(locals, ['./' + chunks[0].path.slice('runtime/'.length)], 'runtime entry graph mismatch');
-  }
+  checkRuntimeGraph(files, byRole('runtime-shared-chunk'));
   const migrations = json(files.get('migrations/manifest.json'));
   check(Array.isArray(migrations) && migrations.length > 0 && migrations.length <= 128, 'invalid migration manifest');
   migrations.forEach(row => shape(row, 'file sha256', 'migration'));
