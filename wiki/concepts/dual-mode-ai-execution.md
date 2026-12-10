@@ -1,17 +1,19 @@
 ---
 title: "双模 AI 执行底座与配额直报"
 category: concepts
-updated: 2026-12-09
+updated: 2026-12-10
 sources:
   - packages/executor/src/backends/pi-agent.ts
   - packages/executor/src/backends/acp-rpc.ts
   - packages/executor/src/backends/http-llm.ts
   - packages/executor/src/backends/local-cli.ts
+  - packages/executor/harness/mcp-server.ts
   - packages/executor/src/quota.ts
   - packages/executor/src/worktree.ts
   - apps/service/src/work-orchestrator.ts
   - apps/service/src/local-consultation-backend.ts
   - apps/service/src/local-setup.ts
+  - tests/unit/local-cli-executor.test.ts
 tags: [executor, pi-agent, acp, pi-rpc, quota, worktree]
 ---
 
@@ -29,6 +31,8 @@ PAtrick 的 AI 执行层同时面向“内置轻量工具循环（纯 JS/TS 无�
 | `http-llm` | [http-llm.ts](../../packages/executor/src/backends/http-llm.ts) | 直接调用 `openai-chat` / `openai-responses` / `anthropic` REST 接口，用于直连提问、轻量咨询与连通性探活 |
 
 Web 配置选定的协议同时用于 API 连接测试和工作执行。Pi 保留模型目录的能力与定价，并在显式选择协议时使用对应的 SDK 流。一次咨询中的 Markdown 只读工具绑定目录版本，切换目录后新请求使用新目录。
+
+复用 DSH 登录时，执行器把本机 CLI 管理的 `.credentials.yaml` 复制到临时 DSH 目录，并为这次执行启用文件凭据服务。隔离配置沿用 headless 和本机全局配置中的默认模型和模型供应商。MCP 辅助进程对未实现的方法返回标准 JSON-RPC 错误，使 DSH 能完成可选功能探查。浏览器探针用版本命令核对可执行文件，咨询运行时验证凭据及模型可用性。
 
 ## 2. 仓库隔离（`git worktree`）与不可信输入边界
 

@@ -53,7 +53,7 @@ export const LOCAL_CLI_INSTALL_GUIDES: Readonly<Record<BackendId, string>> = Obj
 const LOCAL_AUTH_FILES: Readonly<Record<BackendId, readonly string[]>> = Object.freeze({
   codex: ['auth.json', '.credentials.json'],
   grok: ['auth.json', 'credentials.json', 'token.json'],
-  dsh: ['auth.json', 'credentials.json', 'session-auth.json'],
+  dsh: ['auth.json', 'credentials.json', 'session-auth.json', '.credentials.yaml'],
 });
 
 const MAX_AUTH_FILE_BYTES = 1024 * 1024;
@@ -626,7 +626,10 @@ export class LocalDirectExecutor {
         configFiles.push(join(home, 'config.toml'));
       } else {
         const overlay = installDshProfile(home);
-        installDshPatch(home, routeForConfig, rpcEndpoint, { extendedTools: input.extendedTools });
+        installDshPatch(home, routeForConfig, rpcEndpoint, {
+          extendedTools: input.extendedTools,
+          localModelHome: input.authMode === 'reuse-local-auth' ? this.resolveSourceHome('dsh') : null,
+        });
         bundleDir = dshBundleDir(home);
         configFiles.push(overlay.path, join(home, 'profiles', 'headless', 'cordis.patch.yml'));
       }

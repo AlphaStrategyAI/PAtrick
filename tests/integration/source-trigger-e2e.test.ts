@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -185,6 +185,8 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
   const watcherRegistry = createSourceRegistry(watcherDb, {
     blobs: createBlobStore(join(dataDir, 'blobs')),
   });
+  const readinessLink = '.watch-ready';
+  let nativeWatcherReady = false;
   const collectedEvents: Array<{ sourceId: string; relativePath?: string }> = [];
   const watcher = createDirectoryWatcher({
     db: watcherDb,
@@ -192,6 +194,13 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
     debounceMs: 120,
     settleMs: 60,
     resyncMs: 250,
+    watchFn: (...args: unknown[]) => {
+      const handle: ReturnType<typeof watch> = Reflect.apply(watch, undefined, args);
+      handle.on('change', (_event, filename) => {
+        if (filename?.toString() === readinessLink) nativeWatcherReady = true;
+      });
+      return handle;
+    },
     onCollected(event) {
       collectedEvents.push({ sourceId: event.sourceId, relativePath: event.relativePath });
     },
@@ -199,6 +208,7 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
   watcher.start();
 
   try {
+    expect(watcher.watchedSourceIds()).toEqual([]);
     const request: Requester = (path, init) => fetch(`${server.url}${path}`, init);
 
     const entered = await request('/api/v1/session/local', {
@@ -271,9 +281,20 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
     expect(source.connector_type).toBe('directory');
     expect(source.has_trigger_rule).toBe(true);
 
-    // Dynamically discover the newly enabled directory source and drop spec.md
+    // Discover the newly enabled source, then wait for native event delivery.
     watcher.sync();
     expect(watcher.watchedSourceIds()).toEqual([source.source_id]);
+    expect(watcher.isFallbackActive(source.source_id)).toBe(false);
+
+    // macOS can return a watch handle before the event stream is ready. Retrying
+    // a symlink gives it fresh events while keeping the probe out of collection.
+    const readinessPath = join(workDir, readinessLink);
+    await expect.poll(() => {
+      if (nativeWatcherReady) return true;
+      rmSync(readinessPath, { force: true });
+      symlinkSync('README.md', readinessPath);
+      return false;
+    }, { timeout: 5_000, message: 'native watcher delivers the readiness link event' }).toBe(true);
 
     const specBody = '# Product Spec\n\nShip real-time directory collection and work dispatch.\n';
     writeFileSync(join(workDir, 'spec.md'), specBody);
@@ -294,6 +315,7 @@ test('local directory preview -> enable with trigger -> fs.watch spec.md -> disp
     );
     expect(revision).toBeDefined();
     expect(revision!.locator).toBe('spec.md');
+    expect(watcher.isFallbackActive(source.source_id)).toBe(false);
     expect(
       collectedEvents.some(
         (event) => event.sourceId === source.source_id && (event.relativePath === 'spec.md' || event.relativePath === undefined),

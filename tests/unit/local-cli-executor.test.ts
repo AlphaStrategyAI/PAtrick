@@ -59,7 +59,8 @@ const configPath = backend === 'dsh'
   : path.join(home, 'config.toml');
 const configText = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
 
-const authPresent = fs.existsSync(path.join(home, 'auth.json'));
+const authFile = backend === 'dsh' ? '.credentials.yaml' : 'auth.json';
+const authPresent = fs.existsSync(path.join(home, authFile));
 const mcpMatch = configText.match(/"([^"]*mcp-server\\.ts)"/);
 const urlMatch = configText.match(/PATRICK_HARNESS_RPC_URL\\s*[:=]\\s*"([^"]+)"/);
 const tokenMatch = configText.match(/PATRICK_HARNESS_RPC_TOKEN\\s*[:=]\\s*"([^"]+)"/);
@@ -143,7 +144,10 @@ async function exerciseMcp(serverPath, rpcUrl, rpcToken, extendedFlag) {
     backend,
     home,
     authPresent,
-    hasRoute: /patrick-route|api_backend|llm-pi-ai/.test(configText),
+    hasRoute: /patrick-route|api_backend/.test(configText),
+    hasDshModel: configText.includes('"model":"native-fixture-model"') && configText.includes('http://127.0.0.1:43210/v1'),
+    hasDshCredentialStore: configText.includes('- id: credentials\\n  disabled: false'),
+    hasUnrelatedDshConfig: configText.includes('unrelated-fixture-config'),
     tokenPresent: Boolean(process.env.PATRICK_MODEL_TOKEN),
     promptLength: prompt.length,
     mcpSummary,
@@ -429,7 +433,38 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
       const stubDir = tempDir(`patrick-stub-${backend}-`);
       const sourceHome = join(stubDir, 'user-auth-home');
       mkdirSync(sourceHome, { recursive: true });
-      writeFileSync(join(sourceHome, 'auth.json'), '{"loggedIn":true}\n', 'utf8');
+      if (backend === 'dsh') {
+        writeFileSync(join(sourceHome, '.credentials.yaml'), 'version: 1\nrefs: {}\n', { mode: 0o600 });
+        const profile = join(sourceHome, 'profiles', 'headless');
+        mkdirSync(profile, { recursive: true });
+        writeFileSync(join(profile, 'cordis.patch.yml'), `
+- id: llm-pi-ai
+  config:
+    providers:
+      native-fixture:
+        api: openai-completions
+        baseURL: http://127.0.0.1:43210/v1
+        models:
+          - id: native-fixture-model
+          - id: headless-fixture-model
+- id: agent-default-model
+  config:
+    provider: native-fixture
+    model: headless-fixture-model
+- id: unrelated-fixture-config
+  config:
+    original: &setting true
+    copy: *setting
+`, 'utf8');
+        writeFileSync(join(sourceHome, 'cordis.patch.yml'), `
+- id: agent-default-model
+  config:
+    provider: native-fixture
+    model: native-fixture-model
+`, 'utf8');
+      } else {
+        writeFileSync(join(sourceHome, 'auth.json'), '{"loggedIn":true}\n', { mode: 0o600 });
+      }
 
       const command = `patrick-test-${backend}`;
       writeCliStub(join(stubDir, binDir), backend, `${backend} 1.0.0`, command);
@@ -481,6 +516,9 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
         home: string;
         authPresent: boolean;
         hasRoute: boolean;
+        hasDshModel: boolean;
+        hasDshCredentialStore: boolean;
+        hasUnrelatedDshConfig: boolean;
         promptLength: number;
         mcpSummary: {
           tools: string[];
@@ -494,6 +532,9 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
       expect(parsedAnswer.home).not.toBe(sourceHome);
       expect(parsedAnswer.authPresent).toBe(true);
       expect(parsedAnswer.hasRoute).toBe(false);
+      expect(parsedAnswer.hasDshModel).toBe(backend === 'dsh');
+      expect(parsedAnswer.hasDshCredentialStore).toBe(backend === 'dsh');
+      expect(parsedAnswer.hasUnrelatedDshConfig).toBe(false);
       expect(parsedAnswer.promptLength).toBeGreaterThan(10);
       expect(parsedAnswer.mcpSummary).toEqual({
         tools: [
