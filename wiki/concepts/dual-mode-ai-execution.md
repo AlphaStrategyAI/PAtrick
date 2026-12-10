@@ -1,16 +1,19 @@
 ---
 title: "双模 AI 执行底座与配额直报"
 category: concepts
-updated: 2026-12-07
+updated: 2026-12-10
 sources:
   - packages/executor/src/backends/pi-agent.ts
   - packages/executor/src/backends/acp-rpc.ts
   - packages/executor/src/backends/http-llm.ts
   - packages/executor/src/backends/local-cli.ts
+  - packages/executor/harness/mcp-server.ts
   - packages/executor/src/quota.ts
   - packages/executor/src/worktree.ts
   - apps/service/src/work-orchestrator.ts
   - apps/service/src/local-consultation-backend.ts
+  - apps/service/src/local-setup.ts
+  - tests/unit/local-cli-executor.test.ts
 tags: [executor, pi-agent, acp, pi-rpc, quota, worktree]
 ---
 
@@ -24,8 +27,12 @@ PAtrick 的 AI 执行层同时面向“内置轻量工具循环（纯 JS/TS 无�
 |---|---|---|
 | `pi` | [pi-agent.ts](../../packages/executor/src/backends/pi-agent.ts) | 默认内置模式：基于 `@earendil-works/pi-ai` + `@earendil-works/pi-agent-core` 运行多轮工具循环；持久化 `<dataDir>/sessions/<workId>.jsonl` 分支会话；提供只读工作区检索/读文档工具 |
 | `pi-rpc` / `acp` | [acp-rpc.ts](../../packages/executor/src/backends/acp-rpc.ts) | 启动外部支持 `pi --mode rpc`（严格按 `0x0A` LF 字节分帧 JSONL，避免 `U+2028`/`U+2029` 断帧）或标准 ACP `stdio` JSON-RPC 2.0（`initialize → session/new → session/prompt`）的 Agent 进程 |
-| `codex` / `grok` / `dsh` | [local-cli.ts](../../packages/executor/src/backends/local-cli.ts) + `backends/{codex,grok,dsh}.ts` | 本机 CLI 工具执行器，自动把 `<dataDir>/tools/node_modules/.bin` 注入 `PATH`，严格以参数数组运行（禁用 `shell: true`），通过受限 MCP Bridge 交互 |
+| `codex` / `grok` / `dsh` | [local-cli.ts](../../packages/executor/src/backends/local-cli.ts) + `backends/{codex,grok,dsh}.ts` | 探测和执行沿用配置的命令，优先保留现有 PATH，再搜索受管工具目录、常见用户安装位置和 Homebrew。以参数数组运行并通过受限 MCP Bridge 交互 |
 | `http-llm` | [http-llm.ts](../../packages/executor/src/backends/http-llm.ts) | 直接调用 `openai-chat` / `openai-responses` / `anthropic` REST 接口，用于直连提问、轻量咨询与连通性探活 |
+
+Web 配置选定的协议同时用于 API 连接测试和工作执行。Pi 保留模型目录的能力与定价，并在显式选择协议时使用对应的 SDK 流。一次咨询中的 Markdown 只读工具绑定目录版本，切换目录后新请求使用新目录。
+
+复用 DSH 登录时，执行器把本机 CLI 管理的 `.credentials.yaml` 复制到临时 DSH 目录，并为这次执行启用文件凭据服务。隔离配置沿用 headless 和本机全局配置中的默认模型和模型供应商。MCP 辅助进程对未实现的方法返回标准 JSON-RPC 错误，使 DSH 能完成可选功能探查。浏览器探针用版本命令核对可执行文件，咨询运行时验证凭据及模型可用性。
 
 ## 2. 仓库隔离（`git worktree`）与不可信输入边界
 

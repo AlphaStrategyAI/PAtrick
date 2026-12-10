@@ -1,5 +1,6 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { canonicalJson, evidenceSha256 } from '../hash.js';
 import { bundleMcpServer, installHarnessBundle } from '../bundle.js';
 import type { BackendCapability, TerminalParse, TokenUsage } from '../types.js';
@@ -64,6 +65,50 @@ export function installDshProfile(home: string): { path: string; configHash: str
   return overlay;
 }
 
+function modelOverridesFrom(path: string): Array<[string, Record<string, unknown>]> {
+  try {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > 1024 * 1024) return [];
+    const doc = parseDocument(readFileSync(path, 'utf8'));
+    if (doc.errors.length || !isSeq(doc.contents)) return [];
+
+    const overrides: Array<[string, Record<string, unknown>]> = [];
+    for (const entry of doc.contents.items) {
+      if (!isMap(entry)) continue;
+      const idNode = entry.get('id', true);
+      const config = entry.get('config', true);
+      if (!isScalar(idNode) || !isMap(config)) continue;
+      const id: unknown = idNode.value;
+      if (id === 'agent-default-model') {
+        const provider = config.get('provider');
+        const model = config.get('model');
+        const reasoningEffort = config.get('reasoningEffort');
+        if (typeof provider !== 'string' || typeof model !== 'string') continue;
+        overrides.push([id, { provider, model, ...(typeof reasoningEffort === 'string' && { reasoningEffort }) }]);
+      } else if (id === 'llm-pi-ai') {
+        const providers = config.get('providers', true);
+        if (!isMap(providers)) continue;
+        try {
+          const providerConfig: unknown = providers.toJS(doc, { maxAliasCount: 0 });
+          if (isRecord(providerConfig)) overrides.push([id, { providers: providerConfig }]);
+        } catch { /* Ignore providers that depend on YAML aliases. */ }
+      }
+    }
+    return overrides;
+  } catch {
+    return [];
+  }
+}
+
+function localModelOverrides(sourceHome: string): string[] {
+  // DSH applies the home patch after the headless profile patch. A later config replaces the earlier one.
+  const overrides = new Map([
+    ...modelOverridesFrom(join(sourceHome, 'profiles', 'headless', 'cordis.patch.yml')),
+    ...modelOverridesFrom(join(sourceHome, 'cordis.patch.yml')),
+  ]);
+  return [...overrides].flatMap(([id, config]) => [`- id: ${id}`, `  config: ${JSON.stringify(config)}`]);
+}
+
 /** Writes the profile patch: the model route, the default model and the bundle.
  *
  * The Harness bundle reaches the profile as an MCP server, the same transport
@@ -74,7 +119,7 @@ export function installDshPatch(
   home: string,
   route: ModelRoute | null,
   rpc: { url: string; token: string } | null,
-  options?: { extendedTools?: boolean },
+  options?: { extendedTools?: boolean; localModelHome?: string | null },
 ): void {
   const profile = join(home, 'profiles', 'headless');
   mkdirSync(profile, { recursive: true });
@@ -85,6 +130,11 @@ export function installDshPatch(
       `        baseURL: ${route.baseUrl}`, '        models:', `          - id: ${JSON.stringify(route.model)}`,
       '- id: agent-default-model', '  config:', '    provider: patrick-route',
       `    model: ${JSON.stringify(route.model)}`);
+  } else if (options?.localModelHome) {
+    lines.push(...localModelOverrides(options.localModelHome));
+    if (existsSync(join(home, '.credentials.yaml'))) {
+      lines.push('- id: credentials', '  disabled: false');
+    }
   }
   if (rpc) {
     lines.push('- insert:', '    - id: memory-patrick', '      name: "@deepseek-ai/dsh-mcp-client"',

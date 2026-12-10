@@ -1,10 +1,12 @@
 ---
 title: "安全、信任边界与无虚拟机门禁"
 category: concepts
-updated: 2026-12-07
+updated: 2026-12-10
 sources:
   - apps/service/src/auth.ts
   - apps/service/src/routes/setup.ts
+  - apps/service/src/settings/builtin.ts
+  - packages/integrations/vault/connection.ts
   - apps/service/src/routes/http.ts
   - packages/host/src/connector-credentials.ts
   - deploy/lib/deployment-templates.mjs
@@ -31,11 +33,15 @@ PAtrick 将**安全默认模式（`hardened`）**与**本机托管回环模式�
 - [connector-credentials.ts](../../packages/host/src/connector-credentials.ts)（`ConnectorCredentialStore`）：
   - 在 Web `/setup` 或 `/settings/*` 输入的所有 AI API Key、GitHub PAT 等敏感密钥全部写入 `<dataDir>/credentials/` 下独立 `0600` 权限文件，返回不透明引用 `conn_<hash>`。
   - SQLite 表 `local_runtime_settings` 仅保存非敏感元数据与该引用串，**绝不存明文 Secret**；所有 HTTP GET 返回仅暴露 `has_api_key: boolean`。
+  - API 探测按提供商和各自协议的规范化基址复用密钥，拒绝 HTTP 重定向。更换远程地址时会先校验新配置的凭据来源。探测结果返回凭据来源与分类后的诊断。
   - 本地自检脚本 [doctor.mjs](../../scripts/doctor.mjs) 对环境变量仅输出 `set` / `unset`（验证于 `tests/unit/ops-scripts.test.ts`）。
 
 ## 3. 路径安全与命令注入防御
 
 - Markdown 工作区与安装器均使用 `realpathSync` 做目录前缀验证，拒绝符号链接跳出目标目录与 `..` 路径逃逸。
+- 本机目录设置写操作校验 Origin 和所有者权限。服务检查路径、读写权限和运行时目录身份。
+- 更换 Vault 位置使用可信设置变更。候选目录的物理身份、已登记编辑设备和配置版本参与核验，应用前重验，旧目录原稿保留。
+- Vault 发布和草稿保存期间保留原目录绑定。换址时为尚未收录的编辑记录冲突，避免新位置的文件完成旧编辑。
 - 外部进程（`local-cli.ts`、`acp-rpc.ts`、`install-deps.mjs`、`build-macos-app.mjs`、`patrick-cli.mjs`）统一采用参数数组调用，禁止 `shell: true` 拼接用户输入。
 
 ## 4. 彻底去除虚拟机与容器的准入门禁

@@ -1,6 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { link, mkdir, open, readFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import type { VaultRecord } from './connection.js';
+
+type VaultRoot = Pick<VaultRecord, 'physical_root'>;
+const draftPublications = new Map<string, number>();
+
+export function vaultDraftPublicationInFlight(vault: VaultRoot): boolean {
+  return draftPublications.has(vault.physical_root);
+}
+
+/** Keep the root bound until placement and the corresponding receipt have settled. */
+export async function withVaultDraftPublication<T>(vault: VaultRoot, publish: () => Promise<T>): Promise<T> {
+  const root = vault.physical_root;
+  draftPublications.set(root, (draftPublications.get(root) ?? 0) + 1);
+  try {
+    return await publish();
+  } finally {
+    const remaining = (draftPublications.get(root) ?? 1) - 1;
+    if (remaining > 0) draftPublications.set(root, remaining);
+    else draftPublications.delete(root);
+  }
+}
 
 export async function publishCreateOnly(stagedPath: string, destination: string, beforePublish?: () => void): Promise<'created' | 'exists'> {
   beforePublish?.();

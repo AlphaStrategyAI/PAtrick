@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
-import { resolve, sep } from 'node:path';
+import { posix, resolve, sep } from 'node:path';
 import { canonicalPayload } from '@patrick/contracts';
 import { appendDomainEvent, assertRecoveryWriteAllowed, withImmediateTransaction, type BlobStore, type SqliteDatabase } from '@patrick/storage';
 import { listDirectory, listSamples, readDirectoryFile, readDirectoryObject, samplePath, stabilityDecision, type StabilitySample } from './directory.js';
@@ -420,7 +420,7 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
     if (draft.branch) assertNoCredential(draft.branch);
     if (draft.path) assertNoCredential(draft.path);
     if (!draft.repo || !/^[\w.-]+\/[\w.-]+$/.test(draft.repo) || !draft.branch || !draft.path) throw new Error('SOURCE_TARGET_INVALID');
-    const path = normalizeGithubPath(draft.path);
+    const path = draft.path === '.' ? '.' : normalizeGithubPath(draft.path);
     const branch = normalizeGithubPath(draft.branch);
     if (!path || !branch) throw new Error('SOURCE_TARGET_INVALID');
     const physicalRoot = `github://${draft.repo}@${branch}/${path}`;
@@ -543,6 +543,15 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
     return { items, raw, contentType };
   }
 
+  async function scopedGithubTree(scope: GithubScope, token: string) {
+    const api = options.githubApi;
+    if (!api) throw new Error('GITHUB_API_REQUIRED');
+    const entries = await api.listTree({ repo: scope.repo, branch: scope.branch, token });
+    const matches = entries.filter((entry) => approvedGithubPath(scope, { ...scope, path: entry.path }) !== null);
+    if (scope.path !== '.' && matches.length === 0) throw new Error('SOURCE_TARGET_INVALID');
+    return matches;
+  }
+
   async function samplesFor(draft: NormalizedDraft): Promise<Array<{ locator: string; byteLength: number }>> {
     if (draft.connectorType === 'directory') {
       const root = draft.scope.root;
@@ -551,16 +560,15 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
     }
     const scope = githubScope(draft.scope);
     if (options.githubApi) {
-      const token = githubToken(draft.credentialRef);
-      const entries = await options.githubApi.listTree({ repo: scope.repo, branch: scope.branch, token });
-      const prefix = normalizeGithubPath(scope.path);
+      const entries = await scopedGithubTree(scope, githubToken(draft.credentialRef));
       return entries
-        .filter((entry) => entry.type === 'blob' && entry.path.startsWith(`${prefix}/`) && !draft.excludes.includes(entry.path))
+        .filter((entry) => entry.type === 'blob' && !draft.excludes.includes(entry.path))
+        .slice(0, 8)
         .map((entry) => ({ locator: entry.path, byteLength: entry.size }));
     }
     const root = githubRoot(scope);
     return (await listGithubFixtureSamples(root, draft.excludes)).map((sample) => ({
-      locator: `${scope.path}/${sample.relativePath}`,
+      locator: posix.join(scope.path, sample.relativePath),
       byteLength: sample.byteLength,
     }));
   }
@@ -577,14 +585,12 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
     const track: AsyncTracker = guard?.trackAsync ?? options.trackAsync ?? ((pending) => pending);
     if (guard && (guard.signal.aborted || !guard.isLive())) return null;
     const entries = await track(api.listTree({ repo: scope.repo, branch: scope.branch, token }));
-    const prefix = normalizeGithubPath(scope.path);
-    if (!prefix) throw new Error('SOURCE_SCOPE_INVALID');
     const objects: Array<{ locator: string; bytes: Uint8Array }> = [];
     for (const entry of entries) {
       if (guard && (guard.signal.aborted || !guard.isLive())) return null;
       if (entry.type !== 'blob') continue;
-      const relative = normalizeGithubPath(entry.path);
-      if (!relative || relative !== prefix && !relative.startsWith(`${prefix}/`)) continue;
+      const relative = approvedGithubPath(scope, { ...scope, path: entry.path });
+      if (!relative) continue;
       if (excludes.has(relative)) continue;
       objects.push({ locator: relative, bytes: await track(api.readBlob({ repo: scope.repo, sha: entry.sha, token })) });
     }
@@ -1055,7 +1061,7 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
       if (scan.state === 'offline') return setStatus(source.source_id, 'offline');
       if (scan.state === 'placeholder') return setStatus(source.source_id, 'placeholder');
       const staged = await stage(source.source_id, scan.files.map((file) => ({
-        locator: `${github.path}/${file.relativePath}`,
+        locator: posix.join(github.path, file.relativePath),
         stable: file.stable,
         bytes: file.bytes,
       })));
@@ -1593,8 +1599,7 @@ export function createSourceRegistry(db: SqliteDatabase, options: RegistryOption
       if (prepared.connectorType === 'github' && !sameRoot(principal, prepared)) {
         const github = githubScope(prepared.scope);
         if (options.githubApi) {
-          // The live branch has to answer before the source is admitted.
-          await options.githubApi.listTree({ repo: github.repo, branch: github.branch, token: githubToken(frozen.credentialRef ?? null) });
+          await scopedGithubTree(github, githubToken(prepared.credentialRef));
         } else {
           await stat(githubRoot(github));
         }
@@ -1880,7 +1885,9 @@ function parseScope(scopeJson: string): SourceScope {
 }
 
 function githubScope(scope: SourceScope): GithubScope {
-  if (!scope.repo || !scope.branch || !scope.path) throw new Error('SOURCE_SCOPE_INVALID');
+  if (!scope.repo || !scope.branch || !scope.path || (scope.path !== '.' && !normalizeGithubPath(scope.path))) {
+    throw new Error('SOURCE_SCOPE_INVALID');
+  }
   return { repo: scope.repo, branch: scope.branch, path: scope.path };
 }
 
@@ -1954,7 +1961,8 @@ function pathsOverlap(left: string, right: string): boolean {
 
 function isPathPrefix(parent: string, child: string): boolean {
   const divider = parent.startsWith('github://') ? '/' : sep;
-  const prefix = parent.endsWith(divider) ? parent : parent + divider;
+  const root = parent.startsWith('github://') && parent.endsWith('/.') ? parent.slice(0, -1) : parent;
+  const prefix = root.endsWith(divider) ? root : root + divider;
   return child.startsWith(prefix);
 }
 

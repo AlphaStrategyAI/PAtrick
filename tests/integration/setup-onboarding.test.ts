@@ -50,7 +50,7 @@ describe('Setup onboarding routes & non-blocking zero-env startup', () => {
           { id: 'pi', installed: false, version: null, command: 'pi' },
         ],
         fetchImpl: async () => new Response(
-          lastProbeStatus === 200 ? '{"ok":true}' : lastProbeStatus === 429 ? 'insufficient_quota' : 'bad api key',
+          lastProbeStatus === 200 ? '{"choices":[{"message":{"content":"ok"}}]}' : lastProbeStatus === 429 ? 'insufficient_quota' : 'bad api key',
           { status: lastProbeStatus },
         ),
       },
@@ -155,6 +155,16 @@ describe('Setup onboarding routes & non-blocking zero-env startup', () => {
           has_api_key: true,
         },
       });
+
+      const addressChange = await fetch(`${server.url}/api/v1/setup/ai`, {
+        method: 'PUT',
+        headers: { ...originHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ backend: 'pi', base_url: 'https://gateway.example/v1', model_id: 'gpt-4o-mini' }),
+      });
+      expect(addressChange.status).toBe(422);
+      expect(await addressChange.json()).toMatchObject({ params: { reason: 'ai_key_required' } });
+      const retainedConfig = await fetch(`${server.url}/api/v1/setup/status`, { headers: { cookie } });
+      expect(await retainedConfig.json()).toMatchObject({ ai: { base_url: 'https://api.openai.com/v1', has_api_key: true } });
 
       // 6. Cross-origin POST/PUT is blocked by assertWriteOrigin
       const crossOriginRes = await fetch(`${server.url}/api/v1/setup/ai`, {

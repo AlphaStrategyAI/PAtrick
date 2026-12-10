@@ -5,6 +5,7 @@ import {
   type WorkspaceDoc,
   type WorkspaceDocKind,
   type WorkspaceDocMeta,
+  WorkspaceDirectoryUnavailableError,
   WorkspaceDocConflictError,
   WorkspaceDocNotFoundError,
   WorkspaceDocPathError,
@@ -53,6 +54,12 @@ function serializeDoc(doc: WorkspaceDoc) {
 }
 
 function mapWorkspaceError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === 'WORKSPACE_DIRECTORY_CHANGED') {
+    throw new ApiError(409, error.code);
+  }
+  if (error instanceof WorkspaceDirectoryUnavailableError) {
+    throw new ApiError(503, error.code, {}, true);
+  }
   if (error instanceof WorkspaceDocConflictError) {
     throw new ApiError(409, 'WORKSPACE_DOC_CONFLICT', {
       path: error.path,
@@ -69,6 +76,12 @@ function mapWorkspaceError(error: unknown): never {
   throw error;
 }
 
+function assertExpectedDirectory(workspace: MarkdownWorkspaceStore, expected: string | null | undefined): void {
+  if (expected !== undefined && expected !== null && expected !== workspace.workspaceDir) {
+    throw new ApiError(409, 'WORKSPACE_DIRECTORY_CHANGED');
+  }
+}
+
 export function mountWorkspaceDocRoutes(app: Hono, ready: () => { workspace: MarkdownWorkspaceStore }): void {
   app.get('/api/v1/workspace/docs', (c) => handle(c, async () => {
     await requireSession(c.req.raw);
@@ -77,9 +90,12 @@ export function mountWorkspaceDocRoutes(app: Hono, ready: () => { workspace: Mar
     const kind = parseOptionalKind(query.get('kind') ?? undefined);
     const prefix = query.get('prefix') ?? undefined;
     try {
+      const identity = workspace.workspaceIdentity;
       const docs = workspace.listDocs({ kind, prefix: prefix || undefined }).map(serializeMeta);
+      if (identity !== workspace.workspaceIdentity) throw new ApiError(409, 'WORKSPACE_DIRECTORY_CHANGED');
       return c.json({
         workspace_dir: workspace.workspaceDir,
+        workspace_identity: identity,
         docs,
       });
     } catch (error) {
@@ -90,10 +106,12 @@ export function mountWorkspaceDocRoutes(app: Hono, ready: () => { workspace: Mar
   app.get('/api/v1/workspace/doc', (c) => handle(c, async () => {
     await requireSession(c.req.raw);
     const { workspace } = ready();
-    const path = new URL(c.req.url).searchParams.get('path');
+    const query = new URL(c.req.url).searchParams;
+    const path = query.get('path');
     if (!path) throw new ApiError(422, 'UNPROCESSABLE', { reason: 'path' });
+    assertExpectedDirectory(workspace, query.get('workspace_dir'));
     try {
-      const doc = workspace.readDoc(path);
+      const doc = workspace.readDoc(path, query.get('workspace_identity') ?? undefined);
       return c.json(serializeDoc(doc));
     } catch (error) {
       mapWorkspaceError(error);
@@ -103,7 +121,6 @@ export function mountWorkspaceDocRoutes(app: Hono, ready: () => { workspace: Mar
   app.put('/api/v1/workspace/doc', (c) => handle(c, async () => {
     assertWriteOrigin(c.req.raw);
     await requireSession(c.req.raw);
-    const { workspace } = ready();
     const raw = await readJson(c.req.raw);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new ApiError(422, 'UNPROCESSABLE', { reason: 'body' });
@@ -115,11 +132,20 @@ export function mountWorkspaceDocRoutes(app: Hono, ready: () => { workspace: Mar
     if (payload.expected_sha256 !== undefined && payload.expected_sha256 !== null && typeof payload.expected_sha256 !== 'string') {
       throw new ApiError(422, 'UNPROCESSABLE', { reason: 'expected_sha256' });
     }
+    if (payload.workspace_dir !== undefined && typeof payload.workspace_dir !== 'string') {
+      throw new ApiError(422, 'UNPROCESSABLE', { reason: 'workspace_dir' });
+    }
+    if (payload.workspace_identity !== undefined && typeof payload.workspace_identity !== 'string') {
+      throw new ApiError(422, 'UNPROCESSABLE', { reason: 'workspace_identity' });
+    }
+    const { workspace } = ready();
+    assertExpectedDirectory(workspace, payload.workspace_dir);
     try {
       const saved = workspace.writeDoc({
         path: payload.path,
         content: payload.content,
         expectedSha256: payload.expected_sha256 as string | null | undefined,
+        expectedIdentity: payload.workspace_identity,
       });
       return c.json(serializeDoc(saved));
     } catch (error) {
@@ -135,8 +161,9 @@ export function mountWorkspaceDocRoutes(app: Hono, ready: () => { workspace: Mar
     const path = query.get('path');
     if (!path) throw new ApiError(422, 'UNPROCESSABLE', { reason: 'path' });
     const expectedSha256 = query.get('expected_sha256');
+    assertExpectedDirectory(workspace, query.get('workspace_dir'));
     try {
-      return c.json(workspace.deleteDoc({ path, expectedSha256 }));
+      return c.json(workspace.deleteDoc({ path, expectedSha256, expectedIdentity: query.get('workspace_identity') ?? undefined }));
     } catch (error) {
       mapWorkspaceError(error);
     }

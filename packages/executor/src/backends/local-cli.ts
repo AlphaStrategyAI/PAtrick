@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Usage } from '../../../domain/src/budget.js';
 import type { RunGrant } from '../../../domain/src/delegation.js';
 import type { ExecutorRuntime } from '../admission.js';
@@ -53,7 +53,7 @@ export const LOCAL_CLI_INSTALL_GUIDES: Readonly<Record<BackendId, string>> = Obj
 const LOCAL_AUTH_FILES: Readonly<Record<BackendId, readonly string[]>> = Object.freeze({
   codex: ['auth.json', '.credentials.json'],
   grok: ['auth.json', 'credentials.json', 'token.json'],
-  dsh: ['auth.json', 'credentials.json', 'session-auth.json'],
+  dsh: ['auth.json', 'credentials.json', 'session-auth.json', '.credentials.yaml'],
 });
 
 const MAX_AUTH_FILE_BYTES = 1024 * 1024;
@@ -171,16 +171,60 @@ export type LocalDirectPromptResult = {
 };
 
 export function envWithManagedToolsPath(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const dataDir = baseEnv.PATRICK_DATA_DIR?.trim() || join(baseEnv.HOME?.trim() || homedir(), '.patrick', 'local');
-  const binDir = join(resolve(dataDir), 'tools', 'node_modules', '.bin');
-  if (!existsSync(binDir)) return baseEnv;
+  const home = baseEnv.HOME?.trim() || homedir();
+  const dataDir = baseEnv.PATRICK_DATA_DIR?.trim() || join(home, '.patrick', 'local');
+  const candidates = [join(resolve(dataDir), 'tools', 'node_modules', '.bin')];
+  if (process.platform !== 'win32') {
+    // Preserve Node's implicit search path when the caller omits PATH.
+    if (baseEnv.PATH === undefined) candidates.push('/usr/bin', '/bin');
+    const nvmDir = baseEnv.NVM_DIR?.trim() || join(home, '.nvm');
+    const brewPrefix = baseEnv.HOMEBREW_PREFIX?.trim();
+    candidates.push(
+      dirname(process.execPath),
+      baseEnv.NVM_BIN?.trim() ?? '',
+      join(home, '.local', 'bin'),
+      join(home, '.grok', 'bin'),
+      ...nvmBinDirs(nvmDir),
+      brewPrefix ? join(brewPrefix, 'bin') : '',
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/home/linuxbrew/.linuxbrew/bin',
+      join(home, '.linuxbrew', 'bin'),
+      join(home, 'bin'),
+      join(home, '.npm-global', 'bin'),
+      join(home, '.volta', 'bin'),
+      join(home, '.asdf', 'shims'),
+      join(home, '.bun', 'bin'),
+    );
+  }
+
   const currentPath = baseEnv.PATH ?? '';
-  const parts = currentPath.split(':').filter(Boolean);
-  if (parts.includes(binDir)) return baseEnv;
-  return {
-    ...baseEnv,
-    PATH: currentPath ? `${currentPath}:${binDir}` : binDir,
-  };
+  const entries = currentPath ? currentPath.split(delimiter) : [];
+  const inheritedCount = entries.length;
+  const seen = new Set(entries);
+  for (const dir of candidates) {
+    if (!isAbsolute(dir) || dir.includes(delimiter) || seen.has(dir) || !existsSync(dir)) continue;
+    entries.push(dir);
+    seen.add(dir);
+  }
+  return entries.length === inheritedCount ? baseEnv : { ...baseEnv, PATH: entries.join(delimiter) };
+}
+
+function nvmBinDirs(nvmDir: string): string[] {
+  if (!isAbsolute(nvmDir)) return [];
+  const versionsDir = join(nvmDir, 'versions', 'node');
+  let versions: string[];
+  try {
+    versions = readdirSync(versionsDir);
+  } catch {
+    versions = [];
+  }
+  return [
+    join(nvmDir, 'current', 'bin'),
+    ...versions.filter((version) => /^v\d+\.\d+\.\d+$/.test(version))
+      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+      .map((version) => join(versionsDir, version, 'bin')),
+  ];
 }
 
 export async function detectLocalCli(
@@ -582,7 +626,10 @@ export class LocalDirectExecutor {
         configFiles.push(join(home, 'config.toml'));
       } else {
         const overlay = installDshProfile(home);
-        installDshPatch(home, routeForConfig, rpcEndpoint, { extendedTools: input.extendedTools });
+        installDshPatch(home, routeForConfig, rpcEndpoint, {
+          extendedTools: input.extendedTools,
+          localModelHome: input.authMode === 'reuse-local-auth' ? this.resolveSourceHome('dsh') : null,
+        });
         bundleDir = dshBundleDir(home);
         configFiles.push(overlay.path, join(home, 'profiles', 'headless', 'cordis.patch.yml'));
       }

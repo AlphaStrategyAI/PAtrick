@@ -1,10 +1,10 @@
 import { join } from 'node:path';
-import { canonicalPayload, type Json } from '@patrick/contracts';
+import { canonicalPayload } from '@patrick/contracts';
 import { recoveryWriteAllowed, withImmediateTransaction, type BlobStore, type SqliteDatabase } from '@patrick/storage';
 import { renderCommittedView } from './adoption-projection.js';
 import { assertVaultWriteAllowed, requireVault, type VaultRecord } from './connection.js';
 import { INDEX_PATH, readIndexFile, type IndexBinding } from './index-proof.js';
-import { projectionIntentId, sameIndex, sha256 } from './projection-publication.js';
+import { batchAtCurrentVault, projectionIntentId, sameIndex, sha256, storedProjectionManifest, vaultBatchIsPublished } from './projection-publication.js';
 import { projectVault, projectionManifest, type ProjectionRequest } from './projector.js';
 import { readVault } from './reader.js';
 import { pinVaultRoot } from './root-identity.js';
@@ -12,6 +12,7 @@ import { pinVaultRoot } from './root-identity.js';
 export type VaultReconciliationScope = Readonly<{ accountId: string; domains: readonly string[]; captureHost: string }>;
 type Render = NonNullable<ProjectionRequest['reconciliationRender']>;
 type Batch = { vault_id: string; projection_revision: number; manifest_json: string; manifest_hash: string };
+type CurrentBatch = Batch & { intent_id: string; view_kind: string };
 const viewKind = 'standards';
 const maxRenderBytes = 4 * 1024 * 1024;
 
@@ -49,10 +50,10 @@ export async function reconcileConnectedVaults(db: SqliteDatabase, blobs: BlobSt
   }
 }
 
-function projectionHead(db: SqliteDatabase, vault: VaultRecord): Batch | undefined {
-  return db.prepare(`SELECT b.vault_id,b.projection_revision,b.manifest_json,b.manifest_hash
+function projectionHead(db: SqliteDatabase, vault: VaultRecord): CurrentBatch | undefined {
+  return db.prepare(`SELECT b.vault_id,b.projection_revision,b.manifest_json,b.manifest_hash,b.intent_id,b.view_kind
     FROM projection_pointers p JOIN projection_batches b USING (data_domain,view_kind,projection_revision,intent_id)
-    WHERE p.data_domain=? AND p.view_kind=? AND b.applied=1`).get(vault.data_domain, viewKind) as Batch | undefined;
+    WHERE p.data_domain=? AND p.view_kind=? AND b.applied=1`).get(vault.data_domain, viewKind) as CurrentBatch | undefined;
 }
 
 async function replayPendingProjection(db: SqliteDatabase, blobs: BlobStore, vault: VaultRecord, now: string, authorize: () => void) {
@@ -83,13 +84,11 @@ async function reconcileProjection(db: SqliteDatabase, blobs: BlobStore, vault: 
   authorize();
   const current = projectionHead(db, vault);
   if (current && current.vault_id !== vault.vault_id) return;
-  if (!current && !db.prepare('SELECT 1 FROM vault_revisions WHERE vault_id=? LIMIT 1').get(vault.vault_id)) return;
+  if (!current && vault.config_revision === 1 && !db.prepare('SELECT 1 FROM vault_revisions WHERE vault_id=? LIMIT 1').get(vault.vault_id)) return;
   const files = renderCommittedView(db, vault);
   const manifest = projectionManifest(files);
-  if (current) {
-    const previous = parseBatch(current);
-    if (canonicalPayload((Array.isArray(previous) ? previous : previous.manifest ?? null) as Json) === canonicalPayload(manifest)) return;
-  }
+  if (current && batchAtCurrentVault(current, vault) && canonicalPayload(storedProjectionManifest(current)) === canonicalPayload(manifest) &&
+      await vaultBatchIsPublished(vault, current)) return;
   const pendingAdoption = db.prepare(`SELECT vault_id,projection_revision,manifest_json,manifest_hash FROM projection_batches
     WHERE data_domain=? AND view_kind=? AND vault_id=? AND applied=0 AND cleanup_state='pending'
       AND intent_id LIKE 'intent_fact_%' AND projection_revision>?`).all(vault.data_domain, viewKind, vault.vault_id,
@@ -142,7 +141,7 @@ async function reconcileProjection(db: SqliteDatabase, blobs: BlobStore, vault: 
   }
 }
 
-function parseBatch(row: Batch): { reconciliationRender?: Render; scope?: { reconciliationRender?: Render }; manifest?: Json;
+function parseBatch(row: Batch): { reconciliationRender?: Render; scope?: { reconciliationRender?: Render };
   publishedIndex?: IndexBinding } {
   if (sha256(row.manifest_json) !== row.manifest_hash) throw new Error('VAULT_RENDER_INVALID');
   return JSON.parse(row.manifest_json);

@@ -7,7 +7,7 @@ import type { z } from 'zod';
 import { canonicalPayload, editIntentRequestSchema, editReceiptSchema, type Json } from '@patrick/contracts';
 import { appendDomainEvent, withImmediateTransaction, type BlobStore, type SqliteDatabase } from '@patrick/storage';
 import { queryEvidence, withdrawEvidence, type EvidencePack, type EvidenceQuery } from '../../domain/src/evidence.js';
-import { publishCreateOnly } from './create-file.js';
+import { publishCreateOnly, withVaultDraftPublication } from './create-file.js';
 import { assertVaultWriteAllowed, confirmVault, connectVault, inspectVault, requireVault, type VaultConnection, type VaultRecord } from './connection.js';
 import { resolveVaultKit } from './kit-path.js';
 import { readVault, readVaultEdit, type VaultReadResult } from './reader.js';
@@ -95,7 +95,7 @@ export function createVaultApi(db: SqliteDatabase, options: VaultApiOptions) {
       return retryProjection(db, editId, expectedRevision, now);
     },
     async checkEdit(editId: string, expectedRevision: number, authorize: () => void): Promise<EditReceipt> {
-      const target = db.prepare('SELECT vault_id,relative_path FROM edit_intents WHERE edit_id=?').get(editId) as {
+      const target = db.prepare('SELECT vault_id,relative_path FROM edit_intents WHERE edit_id=? AND closed_at IS NULL').get(editId) as {
         vault_id: string; relative_path: string | null;
       } | undefined;
       if (!target?.relative_path || receipt(db, editId).receipt_revision !== expectedRevision) throw new Error('CONFLICT');
@@ -149,11 +149,13 @@ export function createVaultApi(db: SqliteDatabase, options: VaultApiOptions) {
         : projectVault(db, input, projector);
     },
     fileUri(editId: string): string {
-      const intent = db.prepare('SELECT relative_path, vault_id FROM edit_intents WHERE edit_id = ?').get(editId) as {
+      const intent = db.prepare('SELECT relative_path, vault_id, closed_at FROM edit_intents WHERE edit_id = ?').get(editId) as {
         relative_path: string | null;
         vault_id: string;
+        closed_at: string | null;
       } | undefined;
       if (!intent?.relative_path) throw new Error('NOT_FOUND');
+      if (intent.closed_at !== null) throw new Error('CONFLICT');
       const vault = requireVault(db, intent.vault_id);
       if (intent.relative_path.includes('#')) throw new Error('OBSIDIAN_URI_UNSUPPORTED_PATH');
       return obsidianFileUri(basename(vault.root_path), intent.relative_path);
@@ -249,112 +251,119 @@ async function createEdit(
       destination: 'vault',
     });
   });
-  if (!plan.writes || !plan.bytes) return receipt(db, editId);
-  options.beforeDraftWrite?.(editId);
-  const outcome = await placeDraft(vault.root_path, plan.relativePath, plan.bytes, bindDraftDirectories(vault),
-    () => assertVaultWriteAllowed(db, vault));
-  if (outcome === 'created') options.afterDraftWrite?.(editId);
-  const observed = now();
-  withImmediateTransaction(db, () => {
-    assertVaultWriteAllowed(db, vault);
-    const proof = outcome === 'created' ? sha256(plan.bytes ?? Buffer.alloc(0)) : null;
-    insertReceipt(db, {
-      editId,
-      revision: 1,
-      fileState: outcome === 'created' ? 'awaiting_save' : 'conflict',
-      proof,
-      business: plan.business,
-      projection: 'not_due',
-      intentId: null,
-      projectionRevision: null,
-      supersededBy: null,
-      now: observed,
+  const { bytes } = plan;
+  if (!plan.writes || !bytes) return receipt(db, editId);
+  return withVaultDraftPublication(vault, async () => {
+    options.beforeDraftWrite?.(editId);
+    const outcome = await placeDraft(vault.root_path, plan.relativePath, bytes, bindDraftDirectories(vault),
+      () => assertVaultWriteAllowed(db, vault));
+    if (outcome === 'created') options.afterDraftWrite?.(editId);
+    const observed = now();
+    withImmediateTransaction(db, () => {
+      assertVaultWriteAllowed(db, vault);
+      const proof = outcome === 'created' ? sha256(bytes) : null;
+      const fileState = outcome === 'created' ? 'awaiting_save' : 'conflict';
+      insertReceipt(db, {
+        editId,
+        revision: 1,
+        fileState,
+        proof,
+        business: plan.business,
+        projection: 'not_due',
+        intentId: null,
+        projectionRevision: null,
+        supersededBy: null,
+        now: observed,
+      });
+      db.prepare(`UPDATE draft_intents SET write_state = ?, proof_hash = ?, updated_at = ? WHERE edit_id = ?`).run(
+        outcome === 'created' ? 'written' : 'conflict',
+        proof,
+        observed,
+        editId,
+      );
+      appendDomainEvent(db, {
+        eventId: `edit.receipt:${editId}:1`,
+        aggregateId: editId,
+        aggregateVersion: 1,
+        accountId: principal.account_id,
+        dataDomain: vault.data_domain,
+        payload: { type: 'edit.receipt.changed', edit_id: editId, file_state: fileState },
+        destination: 'vault',
+      });
     });
-    db.prepare(`UPDATE draft_intents SET write_state = ?, proof_hash = ?, updated_at = ? WHERE edit_id = ?`).run(
-      outcome === 'created' ? 'written' : 'conflict',
-      proof,
-      observed,
-      editId,
-    );
-    appendDomainEvent(db, {
-      eventId: `edit.receipt:${editId}:1`,
-      aggregateId: editId,
-      aggregateVersion: 1,
-      accountId: principal.account_id,
-      dataDomain: vault.data_domain,
-      payload: { type: 'edit.receipt.changed', edit_id: editId, file_state: outcome === 'created' ? 'awaiting_save' : 'conflict' },
-      destination: 'vault',
-    });
+    return receipt(db, editId);
   });
-  return receipt(db, editId);
 }
 
 async function reopen(db: SqliteDatabase, vault: VaultRecord, intent: IntentRow, now: () => string): Promise<EditReceipt> {
   const current = receipt(db, intent.edit_id);
-  if (!intent.relative_path || intent.operation === 'edit_original' || current.file.state !== 'preparing') return current;
-  assertVaultWriteAllowed(db, vault);
-  const destination = resolveInside(vault.root_path, intent.relative_path);
-  const assertDirectories = bindDraftDirectories(vault);
-  let observed = await readDraftProof(destination, assertDirectories);
-  if (!observed) {
-    const draft = db.prepare('SELECT write_state FROM draft_intents WHERE edit_id = ?').get(intent.edit_id) as { write_state: string } | undefined;
-    if (draft && draft.write_state !== 'pending') return current;
-    const bytes = plannedBytes(intent);
-    if (!bytes) return current;
-    const outcome = await placeDraft(vault.root_path, intent.relative_path, bytes, assertDirectories,
-      () => assertVaultWriteAllowed(db, vault));
-    if (outcome === 'created') {
-      const proof = sha256(bytes);
-      const stamped = now();
-      withImmediateTransaction(db, () => {
-        assertVaultWriteAllowed(db, vault);
-        assertDirectories(dirname(destination));
-        insertReceipt(db, {
-          editId: intent.edit_id,
-          revision: current.receipt_revision + 1,
-          fileState: 'awaiting_save',
-          proof,
-          business: current.business.state,
-          projection: current.projection.state,
-          intentId: current.projection.intent_id,
-          projectionRevision: current.projection.projection_revision,
-          supersededBy: current.projection.superseded_by,
-          now: stamped,
-        });
-        db.prepare(`UPDATE draft_intents SET write_state = 'written', proof_hash = ?, template_hash = COALESCE(template_hash, ?), updated_at = ? WHERE edit_id = ?`).run(
-          proof,
-          proof,
-          stamped,
-          intent.edit_id,
-        );
-      });
-      return receipt(db, intent.edit_id);
-    }
-    observed = await readDraftProof(destination, assertDirectories);
-    if (!observed) return current;
-  }
-  const { hash, sample } = observed;
-  const stamped = now();
-  withImmediateTransaction(db, () => {
+  const relativePath = intent.relative_path;
+  if (!relativePath || intent.operation === 'edit_original' || current.file.state !== 'preparing') return current;
+  return withVaultDraftPublication(vault, async () => {
     assertVaultWriteAllowed(db, vault);
-    assertDirectories(dirname(destination));
-    const live = lstatSync(destination, { throwIfNoEntry: false });
-    if (!live || !sameDraftFile(sample, live)) throw new Error('CONFLICT');
-    insertReceipt(db, {
-      editId: intent.edit_id,
-      revision: current.receipt_revision + 1,
-      fileState: 'awaiting_save',
-      proof: hash,
-      business: current.business.state,
-      projection: current.projection.state,
-      intentId: current.projection.intent_id,
-      projectionRevision: current.projection.projection_revision,
-      supersededBy: current.projection.superseded_by,
-      now: stamped,
+    const destination = resolveInside(vault.root_path, relativePath);
+    const assertDirectories = bindDraftDirectories(vault);
+    let observed = await readDraftProof(destination, assertDirectories);
+    if (!observed) {
+      const draft = db.prepare('SELECT write_state FROM draft_intents WHERE edit_id = ?').get(intent.edit_id) as { write_state: string } | undefined;
+      if (draft && draft.write_state !== 'pending') return current;
+      const bytes = plannedBytes(intent);
+      if (!bytes) return current;
+      const outcome = await placeDraft(vault.root_path, relativePath, bytes, assertDirectories,
+        () => assertVaultWriteAllowed(db, vault));
+      if (outcome === 'created') {
+        const proof = sha256(bytes);
+        const stamped = now();
+        withImmediateTransaction(db, () => {
+          assertVaultWriteAllowed(db, vault);
+          assertDirectories(dirname(destination));
+          insertReceipt(db, {
+            editId: intent.edit_id,
+            revision: current.receipt_revision + 1,
+            fileState: 'awaiting_save',
+            proof,
+            business: current.business.state,
+            projection: current.projection.state,
+            intentId: current.projection.intent_id,
+            projectionRevision: current.projection.projection_revision,
+            supersededBy: current.projection.superseded_by,
+            now: stamped,
+          });
+          db.prepare(`UPDATE draft_intents SET write_state = 'written', proof_hash = ?, template_hash = COALESCE(template_hash, ?), updated_at = ? WHERE edit_id = ?`).run(
+            proof,
+            proof,
+            stamped,
+            intent.edit_id,
+          );
+        });
+        return receipt(db, intent.edit_id);
+      }
+      observed = await readDraftProof(destination, assertDirectories);
+      if (!observed) return current;
+    }
+    const { hash, sample } = observed;
+    const stamped = now();
+    withImmediateTransaction(db, () => {
+      assertVaultWriteAllowed(db, vault);
+      assertDirectories(dirname(destination));
+      const live = lstatSync(destination, { throwIfNoEntry: false });
+      if (!live || !sameDraftFile(sample, live)) throw new Error('CONFLICT');
+      insertReceipt(db, {
+        editId: intent.edit_id,
+        revision: current.receipt_revision + 1,
+        fileState: 'awaiting_save',
+        proof: hash,
+        business: current.business.state,
+        projection: current.projection.state,
+        intentId: current.projection.intent_id,
+        projectionRevision: current.projection.projection_revision,
+        supersededBy: current.projection.superseded_by,
+        now: stamped,
+      });
+      db.prepare(`UPDATE draft_intents SET write_state = 'written', proof_hash = ?, updated_at = ? WHERE edit_id = ?`).run(hash, stamped, intent.edit_id);
     });
-    db.prepare(`UPDATE draft_intents SET write_state = 'written', proof_hash = ?, updated_at = ? WHERE edit_id = ?`).run(hash, stamped, intent.edit_id);
+    return receipt(db, intent.edit_id);
   });
-  return receipt(db, intent.edit_id);
 }
 
 function planEdit(db: SqliteDatabase, vault: VaultRecord, input: EditIntentRequest): {

@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { createBudgetApi } from '../../packages/domain/src/budget.js';
 import { createDelegationApi, type AdmissionPrincipal } from '../../packages/domain/src/delegation.js';
@@ -9,6 +9,7 @@ import { HTTP_LLM_ROUTE_PROOF } from '../../packages/executor/src/backends/http-
 import {
   createLocalDirectExecutor,
   detectLocalCli,
+  envWithManagedToolsPath,
   LOCAL_CLI_INSTALL_GUIDES,
 } from '../../packages/executor/src/backends/local-cli.js';
 import { processTreeStopped } from '../../packages/executor/src/process-tree.js';
@@ -18,6 +19,7 @@ import { createBlobStore } from '../../packages/storage/src/blob-store.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
+const DESKTOP_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter);
 
 afterEach(async () => {
   while (cleanups.length > 0) {
@@ -33,10 +35,9 @@ function tempDir(prefix: string): string {
 }
 
 /** Writes an executable Node stub CLI that speaks real MCP to the installed bundle. */
-function writeCliStub(dir: string, backend: BackendId, version: string): string {
-  const binDir = join(dir, 'bin');
+function writeCliStub(binDir: string, backend: BackendId, version: string, command: string = backend): string {
   mkdirSync(binDir, { recursive: true });
-  const scriptPath = join(binDir, backend);
+  const scriptPath = join(binDir, command);
   const script = `#!${process.execPath}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -58,7 +59,8 @@ const configPath = backend === 'dsh'
   : path.join(home, 'config.toml');
 const configText = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
 
-const authPresent = fs.existsSync(path.join(home, 'auth.json'));
+const authFile = backend === 'dsh' ? '.credentials.yaml' : 'auth.json';
+const authPresent = fs.existsSync(path.join(home, authFile));
 const mcpMatch = configText.match(/"([^"]*mcp-server\\.ts)"/);
 const urlMatch = configText.match(/PATRICK_HARNESS_RPC_URL\\s*[:=]\\s*"([^"]+)"/);
 const tokenMatch = configText.match(/PATRICK_HARNESS_RPC_TOKEN\\s*[:=]\\s*"([^"]+)"/);
@@ -142,7 +144,10 @@ async function exerciseMcp(serverPath, rpcUrl, rpcToken, extendedFlag) {
     backend,
     home,
     authPresent,
-    hasRoute: /patrick-route|api_backend|llm-pi-ai/.test(configText),
+    hasRoute: /patrick-route|api_backend/.test(configText),
+    hasDshModel: configText.includes('"model":"native-fixture-model"') && configText.includes('http://127.0.0.1:43210/v1'),
+    hasDshCredentialStore: configText.includes('- id: credentials\\n  disabled: false'),
+    hasUnrelatedDshConfig: configText.includes('unrelated-fixture-config'),
     tokenPresent: Boolean(process.env.PATRICK_MODEL_TOKEN),
     promptLength: prompt.length,
     mcpSummary,
@@ -181,19 +186,19 @@ function writeHangingCliStub(dir: string, pidFile: string): string {
   const binDir = join(dir, 'hang-bin');
   mkdirSync(binDir, { recursive: true });
   const scriptPath = join(binDir, 'codex');
-  const script = `#!${process.execPath}
-const fs = require('node:fs');
-const { spawn } = require('node:child_process');
-if (process.argv.slice(2).includes('--version')) {
-  process.stdout.write('codex-cli 0.99.0\\n');
-  process.exit(0);
-}
-const child = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], {
-  stdio: ['ignore', 'inherit', 'inherit'],
-});
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid), 'utf8');
-process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'hang-thread' }) + '\\n');
-setInterval(() => {}, 1000);
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  // Use a shell stub so VM startup does not consume the execution timeout.
+  const grandchild = `trap '' TERM
+printf '%s' "$$" > "$1"
+printf '%s\\n' '{"type":"thread.started","thread_id":"hang-thread"}'
+while :; do sleep 1; done`;
+  const script = `#!/bin/sh
+if [ "$1" = '--version' ]; then
+  printf 'codex-cli 0.99.0\\n'
+  exit 0
+fi
+/bin/sh -c ${quote(grandchild)} grandchild ${quote(pidFile)} &
+wait
 `;
   writeFileSync(scriptPath, script, 'utf8');
   chmodSync(scriptPath, 0o755);
@@ -329,9 +334,10 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
 
   test('detects installed stub CLI versions, returns clear install guides when missing, and wires probeLocalExecutorReadiness', async () => {
     const dir = tempDir('patrick-cli-detect-');
-    const codexBin = writeCliStub(dir, 'codex', 'codex-cli 0.165.0');
-    const grokBin = writeCliStub(dir, 'grok', 'grok 1.4.0');
-    const dshBin = writeCliStub(dir, 'dsh', '0.2.2-rc.2');
+    const binDir = join(dir, 'CLI tools');
+    const codexBin = writeCliStub(binDir, 'codex', 'codex-cli 0.165.0');
+    const grokBin = writeCliStub(binDir, 'grok', 'grok 1.4.0');
+    const dshBin = writeCliStub(binDir, 'dsh', '0.2.2-rc.2');
 
     const executor = createLocalDirectExecutor({
       commands: { codex: codexBin, grok: grokBin, dsh: dshBin },
@@ -343,7 +349,10 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
       { backend: 'dsh', installed: true, version: '0.2.2-rc.2' },
     ]);
 
-    const missing = await detectLocalCli('codex', { command: join(dir, 'does-not-exist') });
+    const missing = await detectLocalCli('codex', {
+      command: join(binDir, 'does not exist'),
+      env: { HOME: dir, PATH: binDir },
+    });
     expect(missing.installed).toBe(false);
     expect(missing.version).toBeNull();
     expect(missing.installGuide).toBe(LOCAL_CLI_INSTALL_GUIDES.codex);
@@ -372,18 +381,96 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
     });
   });
 
-  test.each(['codex', 'grok', 'dsh'] as const)(
+  test.skipIf(process.platform === 'win32')('keeps inherited PATH entries and the managed bin ahead of native fallbacks', async () => {
+    const home = tempDir('patrick-cli-path-');
+    const dataDir = join(home, 'custom data');
+    const managedBin = join(dataDir, 'tools', 'node_modules', '.bin');
+    const localBin = join(home, '.local', 'bin');
+    const inheritedPaths = [join(home, 'first bin'), join(home, 'second bin')] as const;
+    const env = { HOME: home, PATH: inheritedPaths.join(delimiter), PATRICK_DATA_DIR: dataDir };
+    const command = 'patrick-test-managed-cli';
+    writeCliStub(managedBin, 'codex', 'codex-cli 2.0.0', command);
+    writeCliStub(localBin, 'codex', 'codex-cli 3.0.0', command);
+
+    const augmented = envWithManagedToolsPath(env);
+    const paths = augmented.PATH?.split(delimiter);
+    expect(paths?.slice(0, 3)).toEqual([...inheritedPaths, managedBin]);
+    expect(paths).toContain(dirname(process.execPath));
+    expect(paths).toContain(localBin);
+    expect(envWithManagedToolsPath(augmented).PATH).toBe(augmented.PATH);
+    expect(env.PATH).toBe(inheritedPaths.join(delimiter));
+    expect(await detectLocalCli('codex', { command, env })).toMatchObject({ installed: true, version: 'codex-cli 2.0.0' });
+
+    writeCliStub(inheritedPaths[0], 'codex', 'codex-cli 1.0.0', command);
+    expect(await detectLocalCli('codex', { command, env })).toMatchObject({ installed: true, version: 'codex-cli 1.0.0' });
+  });
+
+  test.skipIf(process.platform === 'win32')('probes native user CLI installs from a desktop PATH', async () => {
+    const home = tempDir('patrick-cli-desktop-');
+    const versionsDir = join(home, '.nvm', 'versions', 'node');
+    const commands = { codex: 'patrick-test-codex', grok: 'patrick-test-grok', dsh: 'patrick-test-dsh' };
+    writeCliStub(join(versionsDir, 'v9.12.0', 'bin'), 'codex', 'codex-cli 1.0.0', commands.codex);
+    writeCliStub(join(versionsDir, 'v26.13.0', 'bin'), 'codex', 'codex-cli 2.0.0', commands.codex);
+    writeCliStub(join(home, '.grok', 'bin'), 'grok', 'grok 1.4.0', commands.grok);
+    writeCliStub(join(home, '.local', 'bin'), 'dsh', '0.2.2-rc.2', commands.dsh);
+
+    const executor = createLocalDirectExecutor({ commands, env: { HOME: home, PATH: DESKTOP_PATH } });
+    expect(await executor.detectAll()).toMatchObject([
+      { backend: 'codex', installed: true, version: 'codex-cli 2.0.0' },
+      { backend: 'grok', installed: true, version: 'grok 1.4.0' },
+      { backend: 'dsh', installed: true, version: '0.2.2-rc.2' },
+    ]);
+  });
+
+  test.each([
+    ['codex', join('.nvm', 'current', 'bin')],
+    ['grok', join('.grok', 'bin')],
+    ['dsh', join('.local', 'bin')],
+  ] as const)(
     'executes %s end-to-end with isolated home, real MCP HarnessRpc calls, streaming stdout, and wrapper terminal receipt',
-    async (backend) => {
+    async (backend, binDir) => {
       const fx = await createWorkFixture(`attempt-${backend}-sub`);
       const stubDir = tempDir(`patrick-stub-${backend}-`);
       const sourceHome = join(stubDir, 'user-auth-home');
       mkdirSync(sourceHome, { recursive: true });
-      writeFileSync(join(sourceHome, 'auth.json'), '{"loggedIn":true}\n', 'utf8');
+      if (backend === 'dsh') {
+        writeFileSync(join(sourceHome, '.credentials.yaml'), 'version: 1\nrefs: {}\n', { mode: 0o600 });
+        const profile = join(sourceHome, 'profiles', 'headless');
+        mkdirSync(profile, { recursive: true });
+        writeFileSync(join(profile, 'cordis.patch.yml'), `
+- id: llm-pi-ai
+  config:
+    providers:
+      native-fixture:
+        api: openai-completions
+        baseURL: http://127.0.0.1:43210/v1
+        models:
+          - id: native-fixture-model
+          - id: headless-fixture-model
+- id: agent-default-model
+  config:
+    provider: native-fixture
+    model: headless-fixture-model
+- id: unrelated-fixture-config
+  config:
+    original: &setting true
+    copy: *setting
+`, 'utf8');
+        writeFileSync(join(sourceHome, 'cordis.patch.yml'), `
+- id: agent-default-model
+  config:
+    provider: native-fixture
+    model: native-fixture-model
+`, 'utf8');
+      } else {
+        writeFileSync(join(sourceHome, 'auth.json'), '{"loggedIn":true}\n', { mode: 0o600 });
+      }
 
-      const binPath = writeCliStub(stubDir, backend, `${backend} 1.0.0`);
+      const command = `patrick-test-${backend}`;
+      writeCliStub(join(stubDir, binDir), backend, `${backend} 1.0.0`, command);
       const executor = createLocalDirectExecutor({
-        commands: { [backend]: binPath },
+        commands: { [backend]: command },
+        env: { HOME: stubDir, PATH: DESKTOP_PATH },
         sourceHomes: { [backend]: sourceHome },
         tempRoot: join(stubDir, 'ephemeral'),
       });
@@ -429,6 +516,9 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
         home: string;
         authPresent: boolean;
         hasRoute: boolean;
+        hasDshModel: boolean;
+        hasDshCredentialStore: boolean;
+        hasUnrelatedDshConfig: boolean;
         promptLength: number;
         mcpSummary: {
           tools: string[];
@@ -442,6 +532,9 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
       expect(parsedAnswer.home).not.toBe(sourceHome);
       expect(parsedAnswer.authPresent).toBe(true);
       expect(parsedAnswer.hasRoute).toBe(false);
+      expect(parsedAnswer.hasDshModel).toBe(backend === 'dsh');
+      expect(parsedAnswer.hasDshCredentialStore).toBe(backend === 'dsh');
+      expect(parsedAnswer.hasUnrelatedDshConfig).toBe(false);
       expect(parsedAnswer.promptLength).toBeGreaterThan(10);
       expect(parsedAnswer.mcpSummary).toEqual({
         tools: [
@@ -467,7 +560,7 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
   test('supports model-route mode and metered paid settlement with variable refund', async () => {
     const fx = await createWorkFixture('attempt-codex-metered');
     const stubDir = tempDir('patrick-stub-metered-');
-    const codexBin = writeCliStub(stubDir, 'codex', 'codex-cli 0.165.0');
+    const codexBin = writeCliStub(join(stubDir, 'CLI tools'), 'codex', 'codex-cli 0.165.0');
     const executor = createLocalDirectExecutor({
       commands: { codex: codexBin },
       tempRoot: join(stubDir, 'ephemeral'),
@@ -548,6 +641,7 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
     });
     expect(timedOut.completed).toBe(false);
     expect(timedOut.error).toBe('timeout 350ms');
+    expect(timedOut.parsed.sessionId).toBe('hang-thread');
     expect(timedOut.processTreeStopped).toBe(true);
     const timeoutGrandchild = Number(readFileSync(timeoutPidFile, 'utf8').trim());
     expect(timeoutGrandchild).toBeGreaterThan(0);
@@ -560,22 +654,22 @@ describe('LocalDirectExecutor and CLI harness integration', () => {
       killGraceMs: 150,
     });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 300);
-    try {
-      const aborted = await abortExecutor.runPrompt({
-        backend: 'codex',
-        prompt: 'hang until abort',
-        timeoutMs: 10_000,
-        signal: controller.signal,
-      });
-      expect(aborted.completed).toBe(false);
-      expect(aborted.error).toBe('aborted');
-      expect(aborted.processTreeStopped).toBe(true);
-      const abortGrandchild = Number(readFileSync(abortPidFile, 'utf8').trim());
-      expect(abortGrandchild).toBeGreaterThan(0);
-      expect(processTreeStopped(abortGrandchild)).toBe(true);
-    } finally {
-      clearTimeout(timer);
-    }
+    const aborted = await abortExecutor.runPrompt({
+      backend: 'codex',
+      prompt: 'hang until abort',
+      timeoutMs: 10_000,
+      signal: controller.signal,
+      // The grandchild emits stdout after installing its handler and writing its PID.
+      onStdout: () => {
+        if (existsSync(abortPidFile)) controller.abort();
+      },
+    });
+    expect(aborted.completed).toBe(false);
+    expect(aborted.error).toBe('aborted');
+    expect(aborted.parsed.sessionId).toBe('hang-thread');
+    expect(aborted.processTreeStopped).toBe(true);
+    const abortGrandchild = Number(readFileSync(abortPidFile, 'utf8').trim());
+    expect(abortGrandchild).toBeGreaterThan(0);
+    expect(processTreeStopped(abortGrandchild)).toBe(true);
   }, 15_000);
 });

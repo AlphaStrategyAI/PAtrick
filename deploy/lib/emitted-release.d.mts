@@ -23,7 +23,8 @@ export type NativeByteRuntimeIdentity = EmittedRuntimeIdentity & Readonly<{
 export type EmittedRuntimeMaterial = Readonly<{
   path: string; mode: '100644' | '100755'; bytes: number; sha256: string;
   role: DeploymentRole | 'runtime-entry' | 'runtime-shared-chunk' | 'storage-migration-manifest' | 'storage-migration' | 'web-entry' |
-    'web-asset' | 'runtime-package-code' | 'runtime-package-metadata' | 'runtime-package-license' | 'native-addon' | 'directory-diagnostic-addon' | 'runtime-inventory';
+    'web-asset' | 'runtime-package-code' | 'runtime-package-metadata' | 'runtime-package-license' | 'native-addon' | 'directory-diagnostic-addon' |
+    'runtime-inventory' | 'executor-harness-manifest' | 'executor-harness-file';
 }>;
 export type EmittedMaterialIdentity = Readonly<{
   version: string; source: EmittedSourceIdentity; target: DarwinTarget;

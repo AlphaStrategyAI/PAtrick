@@ -8,11 +8,16 @@ import {
   type AgentToolResult,
   type StreamFn,
 } from '@earendil-works/pi-agent-core';
-import type { Api, AssistantMessage, Model, Usage as PiUsage } from '@earendil-works/pi-ai';
+import { normalizeContext, type Api, type AssistantMessage, type Model, type Usage as PiUsage } from '@earendil-works/pi-ai';
+import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
+import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import type { MarkdownWorkspaceStore, WorkspaceDocKind } from '@patrick/storage';
 import type { HarnessRpc } from '../harness-rpc.js';
 import { classifyQuotaError, isQuotaExceededError } from '../quota.js';
+import { chatOutputLimitField } from './http-llm.js';
+import type { HttpLlmConfig, HttpLlmProtocol } from './parse.js';
 
 export type PiAgentPricing = {
   inputMicrosPerMillion: number;
@@ -87,42 +92,57 @@ function sanitizeSessionId(raw: string): string {
 
 export function piAgentConfigFromEnv(env: NodeJS.ProcessEnv = process.env): PiAgentConfig | null {
   const modelId = (env.PATRICK_PI_MODEL ?? env.PATRICK_MODEL_ID)?.trim();
-  const provider = (env.PATRICK_PI_PROVIDER ?? env.PATRICK_MODEL_PROVIDER ?? 'openai').trim() || 'openai';
-  const apiKey = (
-    env.PATRICK_MODEL_TOKEN
-    ?? env.OPENAI_API_KEY
-    ?? env.ANTHROPIC_API_KEY
-    ?? env.GEMINI_API_KEY
-    ?? env.DEEPSEEK_API_KEY
-  )?.trim();
-  const baseUrl = env.PATRICK_MODEL_BASE_URL?.trim();
-  const protocol = env.PATRICK_MODEL_PROTOCOL?.trim();
+  const routeKey = env[env.PATRICK_MODEL_TOKEN_ENV?.trim() || 'PATRICK_MODEL_TOKEN']?.trim();
+  const providerKeys = new Map([
+    ['openai', env.OPENAI_API_KEY?.trim()],
+    ['anthropic', env.ANTHROPIC_API_KEY?.trim()],
+    ['google', env.GEMINI_API_KEY?.trim()],
+    ['deepseek', env.DEEPSEEK_API_KEY?.trim()],
+  ]);
+  const configuredProvider = (env.PATRICK_PI_PROVIDER ?? env.PATRICK_MODEL_PROVIDER)?.trim().toLowerCase();
+  const detectedProvider = [...providerKeys].find(([, key]) => key)?.[0];
+  const provider = configuredProvider === 'gemini' ? 'google' : configuredProvider || (routeKey ? 'openai' : detectedProvider) || 'openai';
+  const apiKey = routeKey || providerKeys.get(provider);
+  const baseUrl = env.PATRICK_MODEL_BASE_URL?.trim() || (provider === 'deepseek' ? 'https://api.deepseek.com/v1' : undefined);
+  const protocol = (env.PATRICK_MODEL_API ?? env.PATRICK_MODEL_PROTOCOL)?.trim().toLowerCase();
 
-  if (!modelId && !apiKey && !baseUrl) return null;
-  const resolvedModel = modelId || (provider === 'anthropic' ? 'claude-sonnet-4-5' : 'gpt-4o-mini');
-  const api: Api | undefined = protocol === 'anthropic-messages'
+  if (!modelId && !apiKey && !env.PATRICK_MODEL_BASE_URL?.trim()) return null;
+  const api: Api | undefined = protocol === 'anthropic-messages' || protocol === 'anthropic' || protocol === 'messages'
     ? 'anthropic-messages'
-    : protocol === 'openai-chat'
+    : protocol === 'openai-chat' || protocol === 'openai-completions'
       ? 'openai-completions'
-      : protocol === 'openai-responses'
+      : protocol === 'openai-responses' || protocol === 'responses'
         ? 'openai-responses'
         : undefined;
 
+  const defaultModels = new Map([
+    ['anthropic', 'claude-sonnet-4-5'], ['google', 'gemini-2.5-flash'], ['deepseek', 'deepseek-chat'],
+  ]);
+
   return {
     provider,
-    modelId: resolvedModel,
+    modelId: modelId || defaultModels.get(provider) || 'gpt-4o-mini',
     ...(apiKey ? { apiKey } : {}),
     ...(baseUrl ? { baseUrl } : {}),
     ...(api ? { api } : {}),
   };
 }
 
-function resolveModel(config: PiAgentConfig): Model<Api> {
+const EXPLICIT_PI_APIS: Partial<Record<Api, () => { streamSimple: StreamFn }>> = {
+  'anthropic-messages': anthropicMessagesApi,
+  'openai-completions': openAICompletionsApi,
+  'openai-responses': openAIResponsesApi,
+};
+
+export function resolvePiAgentModel(config: PiAgentConfig): Model<Api> {
   if (config.model) return config.model;
   const catalog = getModelsCatalog();
   const found = catalog.getModel(config.provider, config.modelId);
   if (found) {
-    return config.baseUrl ? { ...found, baseUrl: config.baseUrl } : found;
+    const baseUrl = config.baseUrl ?? found.baseUrl;
+    if (!config.api) return { ...found, baseUrl };
+    const compat = config.api === found.api ? found.compat : undefined;
+    return { ...found, baseUrl, api: config.api, compat };
   }
   const fallbackApi: Api = config.api
     ?? (config.provider === 'anthropic' ? 'anthropic-messages' : 'openai-completions');
@@ -140,9 +160,43 @@ function resolveModel(config: PiAgentConfig): Model<Api> {
   };
 }
 
+const HTTP_PROBE_PROTOCOLS: Partial<Record<Api, HttpLlmProtocol>> = {
+  'anthropic-messages': 'anthropic', 'openai-completions': 'openai-chat', 'openai-responses': 'openai-responses',
+};
+
+/** A catalog check uses the same endpoint and protocol as the active Pi model. */
+export function piAgentHttpProbeConfig(config: PiAgentConfig): HttpLlmConfig | null {
+  if (!config.apiKey) return null;
+  const model = resolvePiAgentModel(config);
+  const protocol = HTTP_PROBE_PROTOCOLS[model.api];
+  return protocol ? { protocol, model: model.id, baseUrl: model.baseUrl, apiKey: config.apiKey, headers: model.headers } : null;
+}
+
+function piStream(config: PiAgentConfig): StreamFn {
+  const explicitApi = config.api && !config.model ? EXPLICIT_PI_APIS[config.api]?.() : undefined;
+  return (model, context, options) => explicitApi
+    ? explicitApi.streamSimple(model, context, options)
+    : getModelsCatalog().streamSimple(model, context, options);
+}
+
+export async function probePiAgent(config: PiAgentConfig, fetch: typeof globalThis.fetch, signal: AbortSignal): Promise<AssistantMessage> {
+  const context = normalizeContext({
+    messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
+  });
+  const stream = await piStream(config)(resolvePiAgentModel(config), context, {
+    apiKey: config.apiKey, fetch, signal, maxTokens: 64, maxRetries: 0, transport: 'sse', identity: { attribution: null },
+  });
+  return stream.result();
+}
+
 const VALID_KINDS = new Set<WorkspaceDocKind>(['knowledge', 'standard', 'candidate', 'case', 'other']);
 
 function createWorkspaceTools(store: MarkdownWorkspaceStore): AgentTool<Record<string, unknown>>[] {
+  const revision = store.workspaceRevision;
+  function assertWorkspaceCurrent(): void {
+    if (store.workspaceRevision !== revision) throw new Error('Markdown workspace directory changed. Start a new request to use the new directory.');
+  }
+
   const listTool: AgentTool<Record<string, unknown>> = {
     name: 'workspace_list',
     label: 'List Workspace Markdown Docs',
@@ -156,6 +210,7 @@ function createWorkspaceTools(store: MarkdownWorkspaceStore): AgentTool<Record<s
       additionalProperties: false,
     },
     async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+      assertWorkspaceCurrent();
       const rec = isRecord(params) ? params : {};
       const rawKind = typeof rec.kind === 'string' && VALID_KINDS.has(rec.kind as WorkspaceDocKind)
         ? (rec.kind as WorkspaceDocKind)
@@ -182,6 +237,7 @@ function createWorkspaceTools(store: MarkdownWorkspaceStore): AgentTool<Record<s
       additionalProperties: false,
     },
     async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+      assertWorkspaceCurrent();
       const rec = isRecord(params) ? params : {};
       const relPath = typeof rec.path === 'string' ? rec.path : '';
       const doc = store.readDoc(relPath);
@@ -207,6 +263,7 @@ function createWorkspaceTools(store: MarkdownWorkspaceStore): AgentTool<Record<s
       additionalProperties: false,
     },
     async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+      assertWorkspaceCurrent();
       const rec = isRecord(params) ? params : {};
       const query = typeof rec.query === 'string' ? rec.query : '';
       const rawKind = typeof rec.kind === 'string' && VALID_KINDS.has(rec.kind as WorkspaceDocKind)
@@ -335,10 +392,14 @@ export function createPiAgentBackend(config: PiAgentConfig) {
   const pricing = config.pricing ?? DEFAULT_PRICING;
 
   async function complete(options: PiAgentRunOptions): Promise<PiAgentResult> {
-    const resolvedModel = resolveModel(config);
-    const catalog = getModelsCatalog();
-    const effectiveStreamFn: StreamFn = options.streamFn
-      ?? ((model, context, streamOpts) => catalog.streamSimple(model, context, streamOpts));
+    const model = resolvePiAgentModel(config);
+    const resolvedModel = config.api === 'openai-completions' && !config.model
+      ? { ...model, compat: {
+        ...model.compat,
+        maxTokensField: chatOutputLimitField(model.baseUrl),
+      } }
+      : model;
+    const effectiveStreamFn = options.streamFn ?? piStream(config);
 
     const tools: AgentTool<Record<string, unknown>>[] = [];
     if (options.workspace) tools.push(...createWorkspaceTools(options.workspace));

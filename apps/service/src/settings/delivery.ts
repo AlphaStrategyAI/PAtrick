@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { canonicalPayload, type Json } from '@patrick/contracts';
-import type { CredentialStore } from '@patrick/host';
+import { isConnectorCredentialStore, type CredentialStore } from '@patrick/host';
 import {
-  resolveGithubRepoId,
+  createGitHubClient,
   type BranchWriteAuthority,
   type GitHubWritePolicy,
 } from '@patrick/integrations/publisher/github';
@@ -50,6 +50,8 @@ export type SaveDeliveryTargetInput = {
   expectedRevision?: number;
   now?: () => Date;
   beforeWrite?: () => string;
+  /** Creates the durable reference only after the revision and write authorization are current. */
+  promoteCredentialRef?: (reference: string) => string;
 };
 
 export type DeliverySettingsOptions = {
@@ -208,7 +210,7 @@ export function saveDeliveryTarget(db: SqliteDatabase, input: SaveDeliveryTarget
   const status: DeliveryTargetStatus = input.status ?? 'enabled';
   const rulesetId = input.rulesetId ?? null;
   const appId = input.appId ?? null;
-  const credentialRef = input.credentialRef ? input.credentialRef.trim() : null;
+  const requestedCredentialRef = input.credentialRef ? input.credentialRef.trim() : null;
 
   if (!input.accountId.trim() || !input.domain.trim()) throw new Error('DELIVERY_SCOPE_INVALID');
   if (!OWNER_PATTERN.test(owner) || !REPO_PATTERN.test(repo) || repo === '.' || repo === '..') {
@@ -229,7 +231,7 @@ export function saveDeliveryTarget(db: SqliteDatabase, input: SaveDeliveryTarget
   if (status === 'enabled' && input.writePolicy === 'ruleset' && (rulesetId === null || appId === null)) {
     throw new Error('DELIVERY_RULESET_REQUIRED');
   }
-  if (credentialRef !== null && !CREDENTIAL_REF_PATTERN.test(credentialRef)) {
+  if (requestedCredentialRef !== null && !CREDENTIAL_REF_PATTERN.test(requestedCredentialRef)) {
     throw new Error('DELIVERY_CREDENTIAL_REF_INVALID');
   }
 
@@ -240,6 +242,8 @@ export function saveDeliveryTarget(db: SqliteDatabase, input: SaveDeliveryTarget
       throw new Error('DELIVERY_TARGET_REVISION_CONFLICT');
     }
     const stamp = input.beforeWrite ? input.beforeWrite() : (input.now ?? (() => new Date()))().toISOString();
+    const credentialRef = requestedCredentialRef && input.promoteCredentialRef
+      ? input.promoteCredentialRef(requestedCredentialRef) : requestedCredentialRef;
     if (!existing) {
       const targetId = `delivery_${hash([input.accountId, input.domain, 'github']).slice(0, 24)}`;
       db.prepare(`INSERT INTO delivery_targets (
@@ -339,8 +343,13 @@ export function registerDeliverySettingsOperations(
   options: DeliverySettingsOptions,
 ): Record<string, SettingsHandler> {
   const { db, credentials, now, deliveryCredentials, fetch: fetchPort, resolveToken } = options;
+  const connector = isConnectorCredentialStore(deliveryCredentials) ? deliveryCredentials : undefined;
   const allowPatSingleBranch = options.allowPatSingleBranch ?? true;
   const host = options.host ?? hostname();
+
+  // Each staged PAT gets its own file so an existing target keeps its verified credential until commit.
+  const stagedKey = (principal: Principal, draft: SettingsDraft, reference: string | null) =>
+    reference?.startsWith('cred_') ? `github-delivery:${hash([principal.account_id, draft.domain, reference])}` : null;
 
   const authorize: SettingsHandler['authorize'] = (principal, draft, proof, receiptId) => assertSettingsControl(
     db,
@@ -374,17 +383,17 @@ export function registerDeliverySettingsOperations(
     return undefined;
   }
 
-  async function resolveTargetRepoId(input: ParsedDeliveryInput): Promise<string> {
+  async function verifyDeliveryTarget(input: ParsedDeliveryInput): Promise<string> {
     const authorization = await resolveAuthHeader(input.credentialRef);
-    const resolved = await resolveGithubRepoId(
-      { fetch: fetchPort, authorization },
-      input.owner,
-      input.repo,
-    );
-    if (input.repoId && input.repoId !== resolved) {
+    if (!authorization) throw new Error('DELIVERY_CREDENTIAL_UNAVAILABLE');
+    const github = createGitHubClient({ fetch: fetchPort, authorization });
+    const repoId = await github.resolveRepoId(input.owner, input.repo);
+    if (input.repoId && input.repoId !== repoId) {
       throw new Error('DELIVERY_REPO_ID_MISMATCH');
     }
-    return resolved;
+    const base = await github.readRef({ owner: input.owner, repo: input.repo, repoId, baseRef: input.baseRef }, input.baseRef);
+    if (!base) throw new Error('DELIVERY_BASE_BRANCH_UNAVAILABLE');
+    return repoId;
   }
 
   const configureGithubDelivery: SettingsHandler = {
@@ -419,7 +428,7 @@ export function registerDeliverySettingsOperations(
         if (input.status === 'disabled' && input.repoId) {
           return { valid: true };
         }
-        await resolveTargetRepoId(input);
+        await verifyDeliveryTarget(input);
         return { valid: true };
       } catch {
         return { valid: false };
@@ -438,11 +447,12 @@ export function registerDeliverySettingsOperations(
       try {
         repoId = input.status === 'disabled' && input.repoId
           ? input.repoId
-          : await resolveTargetRepoId(input);
+          : await verifyDeliveryTarget(input);
       } catch {
         throw new SettingsApplyBlocked('delivery_target_unavailable');
       }
       try {
+        const key = stagedKey(principal, draft, input.credentialRef);
         const saved = saveDeliveryTarget(db, {
           accountId: principal.account_id,
           domain: draft.domain,
@@ -458,6 +468,7 @@ export function registerDeliverySettingsOperations(
           expectedRevision: proof.base_revision,
           now,
           beforeWrite,
+          promoteCredentialRef: connector && key ? (reference) => connector.sealStagedCredential(connector, reference, key) : undefined,
         });
         return {
           revision: saved.config_revision,
@@ -471,6 +482,8 @@ export function registerDeliverySettingsOperations(
 
     async recheck(principal, draft, applied) {
       const input = parseDeliveryInput(draft, allowPatSingleBranch);
+      const key = stagedKey(principal, draft, input.credentialRef);
+      const credentialRef = connector && key ? connector.referenceForKey(key) : input.credentialRef;
       const row = readDeliveryTarget(db, principal.account_id, draft.domain, 'github');
       const verified = Boolean(
         row
@@ -479,7 +492,7 @@ export function registerDeliverySettingsOperations(
         && row.repo_name === input.repo
         && row.base_ref === input.baseRef
         && row.write_policy === input.writePolicy
-        && row.credential_ref === input.credentialRef
+        && row.credential_ref === credentialRef
         && row.status === input.status,
       );
       return { verified, ...(!verified ? { issue: 'delivery_target_recheck' } : {}) };

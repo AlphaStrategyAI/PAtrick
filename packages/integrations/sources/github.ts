@@ -26,6 +26,14 @@ export type GithubApiOptions = {
   maxBlobBytes?: number;
 };
 
+function repositoryPath(repo: string): string {
+  const segments = repo.split('/');
+  if (segments.length !== 2 || segments.some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('SOURCE_TARGET_INVALID');
+  }
+  return `/repos/${segments.map(encodeURIComponent).join('/')}`;
+}
+
 /** Reads objects from the live GitHub API.
  *
  * The token only ever travels in the Authorization header, the base URL is fixed,
@@ -69,7 +77,7 @@ export function createGithubApi(options: GithubApiOptions = {}): GithubApiPort {
 
   return {
     async listTree({ repo, branch, token }) {
-      const body = await request(`/repos/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`, token);
+      const body = await request(`${repositoryPath(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`, token);
       if (!body || typeof body !== 'object') throw new Error('GITHUB_RESPONSE_INVALID');
       const record = body as { tree?: unknown; truncated?: unknown };
       if (record.truncated === true) throw new Error('GITHUB_TREE_TRUNCATED');
@@ -86,7 +94,7 @@ export function createGithubApi(options: GithubApiOptions = {}): GithubApiPort {
       return entries;
     },
     async readBlob({ repo, sha, token }) {
-      const body = await request(`/repos/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(sha)}`, token);
+      const body = await request(`${repositoryPath(repo)}/git/blobs/${encodeURIComponent(sha)}`, token);
       if (!body || typeof body !== 'object') throw new Error('GITHUB_RESPONSE_INVALID');
       const record = body as { content?: unknown; encoding?: unknown };
       if (record.encoding !== 'base64' || typeof record.content !== 'string') throw new Error('GITHUB_RESPONSE_INVALID');
@@ -140,6 +148,7 @@ export function classifyGithubPayload(payload: unknown): ClassifiedGithub {
 export function approvedGithubPath(scope: GithubScope, change: { repo: string; branch: string; path: string }): string | null {
   if (change.repo !== scope.repo || change.branch !== scope.branch) return null;
   const relative = normalizeGithubPath(change.path);
+  if (scope.path === '.') return relative;
   const prefix = normalizeGithubPath(scope.path);
   if (!relative || !prefix) return null;
   if (relative === prefix || relative.startsWith(`${prefix}/`)) return relative;

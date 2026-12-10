@@ -33,6 +33,13 @@ const NON_REVOKING_FORBIDDEN_REASONS = new Set([
 
 export type WorkspaceDocKindDto = 'knowledge' | 'standard' | 'candidate' | 'case' | 'other';
 
+export interface WorkspaceSettingsDto {
+  directory: string;
+  configured_directory: string | null;
+  editable: boolean;
+  available: boolean;
+}
+
 export interface WorkspaceDocMetaDto {
   path: string;
   kind: WorkspaceDocKindDto;
@@ -50,6 +57,12 @@ export type WorkspaceDocDto = WorkspaceDocMetaDto & {
   content: string;
   body: string;
 };
+
+export interface WorkspaceDocListDto {
+  workspace_dir: string;
+  workspace_identity: string;
+  docs: WorkspaceDocMetaDto[];
+}
 
 export interface WorkspaceSearchHitDto {
   path: string;
@@ -230,10 +243,12 @@ export interface SetupTestAiResultDto {
   model: string;
   latency_ms: number;
   detail: string;
+  credential_source?: 'input' | 'saved' | 'env' | 'none';
 }
 
 type QueryValues = Record<string, string | number | boolean | undefined>;
 type RequestOptions = { signal?: AbortSignal };
+type WorkspaceDocRequestOptions = RequestOptions & { workspaceDir?: string; workspaceIdentity?: string };
 type Intent = { client_request_id: string; expected_revision: number | null; payload: Json };
 type Receipt = ReturnType<typeof commandAcceptedSchema.parse>;
 type SubscribeOptions = RequestOptions & {
@@ -639,7 +654,7 @@ export class ApiClient {
   async listWorkspaceDocs(
     query: { kind?: WorkspaceDocKindDto; prefix?: string } = {},
     options?: RequestOptions,
-  ): Promise<{ workspace_dir: string; docs: WorkspaceDocMetaDto[] }> {
+  ): Promise<WorkspaceDocListDto> {
     return this.requestJson(
       'GET',
       this.buildQueryUrl('/api/v1/workspace/docs', { kind: query.kind, prefix: query.prefix }),
@@ -647,16 +662,28 @@ export class ApiClient {
     );
   }
 
-  async readWorkspaceDoc(docPath: string, options?: RequestOptions): Promise<WorkspaceDocDto> {
+  async readWorkspaceSettings(options?: RequestOptions): Promise<WorkspaceSettingsDto> {
+    return this.requestJson('GET', '/api/v1/setup/workspace', options);
+  }
+
+  async saveWorkspaceSettings(input: { directory: string | null }, options?: RequestOptions): Promise<WorkspaceSettingsDto> {
+    return this.requestJson('PUT', '/api/v1/setup/workspace', options, input);
+  }
+
+  async readWorkspaceDoc(docPath: string, options?: WorkspaceDocRequestOptions): Promise<WorkspaceDocDto> {
     return this.requestJson(
       'GET',
-      this.buildQueryUrl('/api/v1/workspace/doc', { path: docPath }),
+      this.buildQueryUrl('/api/v1/workspace/doc', {
+        path: docPath,
+        workspace_dir: options?.workspaceDir,
+        workspace_identity: options?.workspaceIdentity,
+      }),
       options,
     );
   }
 
   async saveWorkspaceDoc(
-    input: { path: string; content: string; expected_sha256?: string | null },
+    input: { path: string; content: string; expected_sha256?: string | null; workspace_dir?: string; workspace_identity?: string },
     options?: RequestOptions,
   ): Promise<WorkspaceDocDto> {
     return this.requestJson('PUT', '/api/v1/workspace/doc', options, input);
@@ -665,13 +692,15 @@ export class ApiClient {
   async deleteWorkspaceDoc(
     docPath: string,
     expectedSha256?: string | null,
-    options?: RequestOptions,
+    options?: WorkspaceDocRequestOptions,
   ): Promise<{ deleted: boolean; path: string }> {
     return this.requestJson(
       'DELETE',
       this.buildQueryUrl('/api/v1/workspace/doc', {
         path: docPath,
         expected_sha256: expectedSha256 ?? undefined,
+        workspace_dir: options?.workspaceDir,
+        workspace_identity: options?.workspaceIdentity,
       }),
       options,
     );

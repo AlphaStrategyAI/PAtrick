@@ -31,6 +31,7 @@ on:
       - 'fixtures/pilot/quality-policy.json'
       - 'tests/admission/T23-controlled-role-launch.test.ts'
       - 'tests/admission/T23-emitted-candidate.test.ts'
+      - 'tests/admission/T23-harness-closure.test.ts'
       - 'tests/admission/T23-host-registry.test.ts'
       - 'tests/admission/T23-signed-installer.test.mjs'
       - 'tests/admission/T27-apfs-identity.test.ts'
@@ -65,6 +66,7 @@ on:
       - 'fixtures/pilot/quality-policy.json'
       - 'tests/admission/T23-controlled-role-launch.test.ts'
       - 'tests/admission/T23-emitted-candidate.test.ts'
+      - 'tests/admission/T23-harness-closure.test.ts'
       - 'tests/admission/T23-host-registry.test.ts'
       - 'tests/admission/T23-signed-installer.test.mjs'
       - 'tests/admission/T27-apfs-identity.test.ts'
@@ -248,7 +250,8 @@ jobs:
           mv "$work/signing-input" "$RUNNER_TEMP/patrick-unsigned-signing-input"
           PATRICK_T23_CONTROLLED_LAUNCH=1 PATRICK_T23_CONTROLLED_MATERIALS="$work/readback" \
             node node_modules/vitest/vitest.mjs run tests/admission/T23-controlled-role-launch.test.ts \
-              tests/admission/T23-host-registry.test.ts tests/admission/T27-apfs-identity.test.ts --maxWorkers 1
+              tests/admission/T23-harness-closure.test.ts tests/admission/T23-host-registry.test.ts \
+              tests/admission/T27-apfs-identity.test.ts --maxWorkers 1
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             installed_node="$(node -p 'process.execPath')"
             sudo -n /usr/bin/env TMPDIR=/private/tmp PATRICK_T23_SYSTEM_SUPERVISOR_TEST=1 \

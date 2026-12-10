@@ -19,7 +19,7 @@ export type InspectionOptions = {
 /** One live check. It returns what it observed, or throws when it could not observe the thing. */
 export type InspectionLiveCheck = {
   target: string;
-  run(signal?: AbortSignal): Promise<string> | string;
+  run(signal: AbortSignal, scope: Parameters<ExecutorReadinessProbe>[0]): Promise<string> | string;
 };
 
 const LIVE_CHECK_TIMEOUT_MS = 8_000;
@@ -42,7 +42,8 @@ export async function runSettingsInspections(options: InspectionOptions): Promis
   });
 
   const executors: ExecutorReadinessProbe = options.executorProbes ?? probeExecutorReadiness;
-  const readinessRecords = await executors({ accountId: options.principal.account_id, dataDomain: options.domain });
+  const scope = { accountId: options.principal.account_id, dataDomain: options.domain };
+  const readinessRecords = await executors(scope);
   for (const readiness of readinessRecords) {
     const summary = readiness.status === 'verified'
       ? `ready ${readiness.version ?? ''}`.trim()
@@ -104,7 +105,7 @@ export async function runSettingsInspections(options: InspectionOptions): Promis
   for (const check of options.liveChecks ?? []) {
     const signal = AbortSignal.timeout(LIVE_CHECK_TIMEOUT_MS);
     try {
-      records.push({ target: check.target, observed: clip(await check.run(signal)) });
+      records.push({ target: check.target, observed: clip(await check.run(signal, scope)) });
     } catch (error) {
       const code = error instanceof Error ? error.message.replace(/[^A-Za-z0-9_:. -]/gu, '').slice(0, 160) : 'failed';
       records.push({ target: check.target, observed: clip(`unavailable ${code || 'failed'}`) });

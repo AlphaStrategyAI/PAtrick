@@ -1,7 +1,7 @@
 ---
 title: "一键安装、CLI 与 macOS 菜单栏启动器"
 category: modules
-updated: 2026-12-07
+updated: 2026-12-09
 sources:
   - scripts/install.sh
   - scripts/install.ps1
@@ -44,6 +44,7 @@ tags: [installer, cli, standalone, macos, windows, swift, dmg, portable]
 
 1. **[PAtrickMenuBar.swift](../../desktop/macos/PAtrickMenuBar.swift)**：
    - 零外部依赖原生 `Cocoa` + `Foundation` 应用（`LSUIElement = true` 不在 Dock 留图标），支持中英文与 SF Symbols 状态指示（`NSImage(systemSymbolName:accessibilityDescription:)` + 文本回退）+ 无障碍描述。
+   - 服务运行时，通过认证后的本机设置接口读取活动 Markdown 目录并交给 Finder。启动壳传递用户明确设置的目录覆盖值。
    - **串行生命周期队列与 PID 强绑定**：`lifecycleQueue` 协调启动/重启/有界 2 秒退出；优先加载 `Contents/Resources/app/server.mjs`（standalone）→ 源码 `server.ts`；`resolveNodeBin()` 实测 Node `>= 22.13` 且具备 `node:sqlite`；`readRuntimeUrl(matchingPid:)` 严格校验子进程 `pid` 后打开 `/setup` 或 `/`。
    - **世代防重原生 `NSAlert` 诊断**：同一启动世代最多弹出一次双语错误弹窗，附「重试 / 打开日志 / 复制诊断信息（OS/Arch/Node 探活/日志尾）」；在 `.app` 中启用“登录时自动启动”时向 `install-launchagent.mjs` 传 `--app-bundle`。
 2. **[build-macos-app.mjs](../../scripts/build-macos-app.mjs)**：

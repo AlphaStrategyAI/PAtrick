@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    exclude: ['**/node_modules/**', '**/dist/**', '**/T00.test.mjs'],
+    exclude: ['**/node_modules/**', '**/dist/**', '.worktrees/**', '.superpowers/**', '**/T00.test.mjs'],
     passWithNoTests: true,
   },
 });

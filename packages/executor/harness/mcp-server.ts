@@ -246,7 +246,9 @@ async function dispatch(line: string): Promise<void> {
   try {
     const result = await handle(request);
     if (request.id === undefined || request.id === null) return;
-    write({ jsonrpc: '2.0', id: request.id, result });
+    write(result === undefined
+      ? { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } }
+      : { jsonrpc: '2.0', id: request.id, result });
   } catch (error) {
     if (request.id === undefined || request.id === null) return;
     write({ jsonrpc: '2.0', id: request.id, error: {

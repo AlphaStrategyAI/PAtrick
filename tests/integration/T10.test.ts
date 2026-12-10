@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { expect, test } from 'vitest';
+import { beforeAll, describe, expect, test } from 'vitest';
 import { createCredentialStore } from '@patrick/host';
 import { canonicalPayload, type Json } from '../../packages/contracts/src/envelope.js';
 import { createApp } from '../../apps/service/src/app.js';
@@ -42,7 +42,7 @@ import { requiresChannelReconciliation } from '../../packages/integrations/feish
 import { createFeishuChannel, openSupervisedSocket, PAIRING_TTL_MS } from '../../packages/integrations/feishu/connection.js';
 import { openDatabase, type SqliteDatabase } from '../../packages/storage/src/database.js';
 import { createRecoveryRuntimeGate } from '@patrick/storage';
-import { startPinnedHub } from '../contract/pinned-hub.js';
+import { pinnedAutoloopSource, startPinnedHub } from '../contract/pinned-hub.js';
 
 const NOW = '2026-11-17T02:00:00.000Z';
 const DOMAIN = 'product';
@@ -336,7 +336,17 @@ test('bounded-evidence-resume', async () => {
   }
 });
 
-test('the Service forwards verified continuation stages with stable, distinct Hub identities', async () => {
+describe('pinned Hub continuations', () => {
+  // Prepare the upstream checkout only when the selected tests use the real Hub.
+  beforeAll(() => {
+    pinnedAutoloopSource();
+  }, 60_000);
+
+  test('the Service forwards verified continuation stages with stable, distinct Hub identities', forwardContinuationStages);
+  test('a verified continuation stays ready until host admission and reclaims its exact attempt after a restart', reclaimContinuationAttempt);
+});
+
+async function forwardContinuationStages() {
   const autoloop = await startPinnedHub();
   const scene = await openScene({ crashAfterAccept: false });
   const sent: HubWireEvent[] = [];
@@ -401,7 +411,7 @@ test('the Service forwards verified continuation stages with stable, distinct Hu
     await autoloop.stop();
     scene.close();
   }
-});
+}
 
 test('a continuation waits when the recovery fence closes before Hub acknowledgment', async () => {
   const scene = await openScene({ crashAfterAccept: false });
@@ -426,7 +436,7 @@ test('a continuation waits when the recovery fence closes before Hub acknowledgm
   }
 });
 
-test('a verified continuation stays ready until host admission and reclaims its exact attempt after a restart', async () => {
+async function reclaimContinuationAttempt() {
   const autoloop = await startPinnedHub(undefined, { nativeWork: true });
   const scene = await openScene({ crashAfterAccept: false });
   try {
@@ -522,7 +532,7 @@ test('a verified continuation stays ready until host admission and reclaims its 
     await autoloop.stop();
     scene.close();
   }
-});
+}
 
 test('channel-lifecycle', async () => {
   const scene = await openScene({ crashAfterAccept: false });

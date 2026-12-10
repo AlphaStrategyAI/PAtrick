@@ -1,7 +1,7 @@
 ---
 title: "PAtrick 架构全景与阅读指南"
 category: overview
-updated: 2026-12-07
+updated: 2026-12-10
 sources:
   - apps/service/src/server.ts
   - apps/service/src/factory.ts
@@ -12,6 +12,8 @@ sources:
   - docs/plans/PAtrick无虚拟机与安装阶段依赖管理-技术设计.md
   - docs/requirements/PAtrick零门槛安装与自愈体验优化-产品设计.md
   - docs/plans/PAtrick零门槛安装与自愈体验优化-技术设计.md
+  - docs/plans/PAtrick-设置端到端验收与修复.md
+  - docs/plans/PAtrick-AI连接与Markdown目录设置-技术设计.md
 tags: [overview, architecture, v2-lite, onboarding]
 ---
 
@@ -52,7 +54,7 @@ flowchart TB
     subgraph Storage["单库与文件真源 (@patrick/storage + @patrick/host)"]
         NodeSqlite["node-sqlite.ts (内置 node:sqlite + FTS5 trigram + WAL + SAVEPOINT)"]
         Migrations["migrations/0002..0034 (manifest.json SHA-256 锁定)"]
-        MdStore["markdown-store.ts (&lt;dataDir&gt;/workspace/*.md + SHA-256 冲突锁 + LCS 3-Way Diff)"]
+        MdStore["markdown-store.ts (活动目录 .md 原稿 + SHA-256 冲突锁 + LCS 3-Way Diff)"]
         CredStore["ConnectorCredentialStore (0600 凭据文件, 与 SQLite 隔离)"]
     end
 
@@ -86,10 +88,12 @@ flowchart TB
 1. **v2 / v2.1 工程基线（`docs/designs/` 与 `0002`–`0030` 迁移）**：确立了 Fail-Closed 状态机、Passkey / Origin 门禁（`hardened` 模式）、可信变更凭证（`T03`）、GitHub PR 精确审批与交付（`T08`/`T12`）、飞书通道与单机恢复隔离门禁（`T22`/`T25`）。
 2. **彻底去虚拟机与安装阶段依赖引擎（`0031`–`0032`）**：移除全部 Docker、Lima、来宾 VM 路径，写入 `isForbiddenVmArtifactPath` 准入门禁；引入 [install-deps.mjs](../scripts/install-deps.mjs) 与 [doctor.mjs](../scripts/doctor.mjs) 管理宿主机与 `<dataDir>/tools` 可选工具。详细信息见 [安全、信任边界与无虚拟机门禁](./concepts/security-and-trust-profiles.md)。
 3. **v2-lite 轻量化演进（`0033_v2_lite_core.sql`）**：吸收 `agent-autoloop`、`deepseek-ai/dsh-superagent-prototype` 与 `earendil-works/pi` 的长处，并将核心需求收口为：
-   - **不再强制个人/公司双域硬隔离** → 统一工作区 `<dataDir>/workspace/` + 内置 Markdown 编辑与三路 Diff（不依赖 Obsidian）；
+   - 统一 Markdown 工作区，默认使用 `<dataDir>/workspace/`，可在工作资料区设置中切换。内置原稿编辑与三路 Diff。
    - **新本机路径不再强制不可变撤回链、不设执行前硬预算预留** → 改用内嵌单库同步引擎 `Passes`（`N+1` 优先槽）、直连执行 + `QUOTA_EXCEEDED` 即时分类 + `spend_logs` 事后记账 + `/why` 因果时间线；
    - **默认 SQLite 切换为 Node 原生 `node:sqlite`**，免除日常运行期的 C++ 编译耦合。详情见 [v2-lite 轻量化演进架构](./concepts/v2-lite-architecture.md)。
 4. **一键安装、Web 零阻断引导与 macOS 菜单栏桌面壳（`0034_local_setup_config.sql`）**：服务启动零阻塞（无 `.env`/API Key 亦秒级就绪）、端口自动顺延、Web `/setup` 1 步配置实时热生效、可选集成后置 `/settings/*`，以及阶段一 CLI / 阶段二原生 Swift `PAtrick.app`。详情见 [零阻断启动、Web 引导与热生效配置](./concepts/zero-block-onboarding.md)。
+
+[设置验收清单](../docs/plans/PAtrick-设置端到端验收与修复.md)覆盖六组设置、首次引导和应用后的任务、采集、文件读写及通知行为。
 5. **零门槛安装与自愈体验优化（P0/P1/P2）**：[build-standalone.mjs](../scripts/build-standalone.mjs) 生成零 `node_modules` 的自包含单文件运行时与闭合侧挂物料，配合 `--standalone` `.app`/`.dmg`、Windows `install.ps1` ZIP 入口、双平台双击启动器与 GitHub Release 流水线（[release-desktop.yml](../.github/workflows/release-desktop.yml)）；源码模式下 `install-deps.mjs` 具备深层能力探测、直接驱动 `vite/bin/vite.js`、受限 `--ignore-scripts` 降级与 `patrick repair` 自愈。详情见 [一键安装、CLI 与 macOS 菜单栏启动器](./modules/installer-cli-and-macos-app.md)。
 
 ---

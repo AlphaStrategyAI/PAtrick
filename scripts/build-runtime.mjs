@@ -848,6 +848,8 @@ async function buildRuntime(values, recipe) {
       platform: 'node',
       target: ['node26.13'],
       define: { PATRICK_BUNDLED_VAULT_KIT: String(deployment.completeProfile(profile)) },
+      // Use YAML's ESM parser in emitted entries that run without a CommonJS loader.
+      alias: { yaml: resolve(sourceRoot, 'node_modules/yaml/browser/index.js') },
       external: ['better-sqlite3'],
       preserveSymlinks: true,
       tsconfigRaw: { compilerOptions: {} },

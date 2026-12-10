@@ -1,16 +1,17 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import type { Api } from '@earendil-works/pi-ai';
+import { runCommand } from '@patrick/executor/command';
 import {
   buildHttpLlmHeaders,
+  chatOutputLimitField,
   httpLlmConfigFromEnv,
   resolveHttpLlmEndpoint,
   type HttpLlmConfig,
   type HttpLlmProtocol,
 } from '@patrick/executor/http-llm';
-import { detectLocalCli } from '@patrick/executor/local-cli';
-import { piAgentConfigFromEnv, type PiAgentConfig } from '@patrick/executor/pi-agent';
+import { detectLocalCli, envWithManagedToolsPath } from '@patrick/executor/local-cli';
+import { piAgentConfigFromEnv, probePiAgent, resolvePiAgentModel, type PiAgentConfig } from '@patrick/executor/pi-agent';
 import { classifyQuotaError, isQuotaExceededError } from '@patrick/executor/quota';
 import type { BackendId } from '@patrick/executor/types';
 import type { ConnectorCredentialStore, CredentialStore } from '@patrick/host';
@@ -94,6 +95,7 @@ export type StoredAiBackendConfig = {
   modelId: string;
   baseUrl: string | null;
   protocol: string | null;
+  piCatalogApi?: Api;
   command: string | null;
   args: string[];
   /** Opaque `conn_*` reference into ConnectorCredentialStore (0600 file). Never holds plaintext secret. */
@@ -176,6 +178,7 @@ export type TestAiConnectionResult = {
   model: string;
   latency_ms: number;
   detail: string;
+  credential_source?: 'input' | 'saved' | 'env' | 'none';
 };
 
 const SETTING_KEY_AI = 'ai_backend';
@@ -213,7 +216,10 @@ function normalizeHttpUrl(raw: string | null | undefined): string | null {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('INVALID_AI_CONFIG: base_url protocol must be http or https');
   }
-  return trimmed.replace(/\/+$/, '');
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('INVALID_AI_CONFIG: base_url must omit credentials, query, and fragment');
+  }
+  return parsed.href.replace(/\/+$/, '');
 }
 
 function normalizeHttpProtocol(raw: string | null | undefined, provider: string): HttpLlmProtocol {
@@ -224,12 +230,74 @@ function normalizeHttpProtocol(raw: string | null | undefined, provider: string)
   return provider.toLowerCase() === 'anthropic' ? 'anthropic' : 'openai-chat';
 }
 
-function toPiApi(raw: string | null | undefined, provider: string): Api {
-  const normalized = raw?.trim().toLowerCase() ?? '';
-  if (normalized === 'anthropic' || normalized === 'anthropic-messages') return 'anthropic-messages';
-  if (normalized === 'openai-responses') return 'openai-responses';
-  if (provider.toLowerCase() === 'anthropic') return 'anthropic-messages';
+function toPiApi(protocol: HttpLlmProtocol): Api {
+  if (protocol === 'anthropic') return 'anthropic-messages';
+  if (protocol === 'openai-responses') return 'openai-responses';
   return 'openai-completions';
+}
+
+function piProtocolName(api: Api): string {
+  return api === 'openai-completions' ? 'openai-chat' : api;
+}
+
+function providerPreset(provider: string): AiProviderPreset | undefined {
+  return AI_PROVIDER_PRESETS.find((preset) => preset.id !== 'custom'
+    && preset.provider === (provider === 'gemini' ? 'google' : provider));
+}
+
+function normalizeApiBase(raw: string | null | undefined, protocol: HttpLlmProtocol): string | null {
+  const url = normalizeHttpUrl(raw);
+  if (!url) return null;
+  const { origin, pathname } = new URL(url);
+  const suffix = protocol === 'anthropic' ? '/messages' : protocol === 'openai-responses' ? '/responses' : '/chat/completions';
+  const path = pathname.endsWith(suffix) ? pathname.slice(0, -suffix.length) : pathname;
+  // A full endpoint at the root is different from an origin with no API path.
+  return pathname === suffix ? url : `${origin}${path === '/' ? '/v1' : path}`;
+}
+
+function resolveCommand(input: Partial<SetupSaveAiInput>, backend: StoredAiBackendKind, existing: StoredAiBackendConfig | null): string | null {
+  if (!CLI_BACKENDS.has(backend)) return null;
+  const prior = existing?.backend === backend ? existing.command : null;
+  const fallback = backend === 'acp' ? '' : backend === 'pi-rpc' ? 'pi' : backend;
+  const command = (input.command === undefined ? prior : input.command)?.trim() || fallback;
+  if (!command || /\p{Cc}/u.test(command) || (!isAbsolute(command) && !/^[\w.-]+$/u.test(command))) {
+    throw new Error('INVALID_AI_CONFIG: use one command name or an absolute executable path');
+  }
+  return command;
+}
+
+function resolveAiMetadata(
+  input: SetupSaveAiInput,
+  existing: StoredAiBackendConfig | null,
+  catalogRoute?: { api: Api; baseUrl: string },
+): Omit<StoredAiBackendConfig, 'credentialRef' | 'updatedAt'> {
+  const { backend } = input;
+  const preset = AI_PROVIDER_PRESETS.find((candidate) => candidate.id === input.preset_id);
+  const provider = (input.provider?.trim() || preset?.provider || existing?.provider || 'openai').toLowerCase();
+  const prior = existing?.provider.toLowerCase() === provider ? existing : null;
+  const defaults = providerPreset(provider);
+  const requestedProtocol = input.protocol ?? preset?.protocol ?? prior?.protocol ?? defaults?.protocol;
+  const protocol = normalizeHttpProtocol(requestedProtocol, provider);
+  const command = resolveCommand(input, backend, existing);
+  const isCli = CLI_BACKENDS.has(backend);
+  const requestedBase = input.base_url !== undefined ? input.base_url : preset?.base_url ?? prior?.baseUrl ?? defaults?.base_url;
+  const retainedCatalogApi = backend === 'pi' && prior?.piCatalogApi && requestedProtocol === prior.protocol
+    && (requestedBase === prior.baseUrl || toPiApi(protocol) !== prior.piCatalogApi) ? prior.piCatalogApi : undefined;
+  const piCatalogApi = catalogRoute?.api ?? retainedCatalogApi;
+  const baseUrl = isCli ? prior?.baseUrl ?? null : piCatalogApi
+    ? normalizeHttpUrl(catalogRoute?.baseUrl ?? requestedBase)
+    : normalizeApiBase(requestedBase, protocol);
+  const modelId = input.model_id?.trim() ?? preset?.default_model ?? prior?.modelId ?? defaults?.default_model ?? '';
+  if (!isCli && (!modelId || !baseUrl)) {
+    throw new Error('INVALID_AI_CONFIG: base_url and model_id are required');
+  }
+  return {
+    backend, provider, modelId, baseUrl, command,
+    presetId: input.preset_id !== undefined ? input.preset_id : prior?.presetId ?? null,
+    protocol: piCatalogApi ? piProtocolName(piCatalogApi) : protocol === 'anthropic' ? 'anthropic-messages' : protocol,
+    ...(piCatalogApi ? { piCatalogApi } : {}),
+    args: input.args ?? (existing?.backend === backend ? existing.args : []),
+  };
 }
 
 function parseAcpArgsEnv(raw: string | undefined): string[] {
@@ -258,6 +326,7 @@ export function readStoredAiConfig(db: SqliteDatabase): StoredAiBackendConfig | 
     modelId: typeof parsed.modelId === 'string' ? parsed.modelId : '',
     baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl ? parsed.baseUrl : null,
     protocol: typeof parsed.protocol === 'string' && parsed.protocol ? parsed.protocol : null,
+    ...(typeof parsed.piCatalogApi === 'string' && parsed.piCatalogApi ? { piCatalogApi: parsed.piCatalogApi } : {}),
     command: typeof parsed.command === 'string' && parsed.command ? parsed.command : null,
     args: Array.isArray(parsed.args) ? parsed.args.filter((v): v is string => typeof v === 'string') : [],
     credentialRef: typeof parsed.credentialRef === 'string' && parsed.credentialRef ? parsed.credentialRef : null,
@@ -297,124 +366,142 @@ export function saveStoredAiConfig(
   credentials: ConnectorCredentialStore,
   input: SetupSaveAiInput,
   now: () => Date = () => new Date(),
+  env: NodeJS.ProcessEnv = process.env,
+  catalogRoute?: { api: Api; baseUrl: string },
 ): StoredAiBackendConfig {
   if (!VALID_BACKENDS.has(input.backend)) {
     throw new Error(`INVALID_AI_CONFIG: unsupported backend ${String(input.backend)}`);
   }
 
-  const preset = input.preset_id
-    ? AI_PROVIDER_PRESETS.find((p) => p.id === input.preset_id)
-    : undefined;
   const existing = readStoredAiConfig(db);
+  const metadata = resolveAiMetadata(input, existing, catalogRoute);
+  const key = input.api_key?.trim();
+  const retainedRef = existing && !input.clear_api_key && sameApiBase(existing, metadata) ? existing.credentialRef : null;
+  if (!CLI_BACKENDS.has(input.backend) && !key && !input.clear_api_key && !credentialText(retainedRef, credentials)
+    && !readEnvironmentApiKey(metadata, env) && !isLoopbackHttpUrl(metadata.baseUrl)) {
+    throw new Error('INVALID_AI_CONFIG: an API key is required for this service address');
+  }
   const stamped = now().toISOString();
-  const provider = (input.provider?.trim() || preset?.provider || existing?.provider || 'openai');
-  const modelId = input.model_id?.trim() ?? preset?.default_model ?? existing?.modelId ?? '';
-  const baseUrl = normalizeHttpUrl(input.base_url !== undefined ? input.base_url : (preset?.base_url ?? existing?.baseUrl));
-  const protocol = (input.protocol?.trim() || preset?.protocol || existing?.protocol || (provider === 'anthropic' ? 'anthropic-messages' : 'openai-chat'));
-  const command = input.command !== undefined
-    ? (input.command?.trim() || null)
-    : (input.backend === 'pi-rpc' ? 'pi' : (CLI_BACKENDS.has(input.backend) ? input.backend : null));
-  const args = Array.isArray(input.args) ? input.args.map((a) => String(a)) : [];
-
-  if (input.backend === 'http-llm' && (!baseUrl || !modelId)) {
-    throw new Error('INVALID_AI_CONFIG: http-llm requires base_url and model_id');
-  }
-  if (input.backend === 'pi' && !modelId) {
-    throw new Error('INVALID_AI_CONFIG: pi backend requires model_id');
-  }
-  if (input.backend === 'acp' && !command) {
-    throw new Error('INVALID_AI_CONFIG: acp backend requires command');
-  }
-
-  let credentialRef: string | null = existing?.credentialRef ?? null;
-  const trimmedKey = typeof input.api_key === 'string' ? input.api_key.trim() : '';
-  if (trimmedKey) {
-    credentialRef = credentials.putPersistent(AI_CREDENTIAL_KEY, Buffer.from(trimmedKey, 'utf8'));
-  } else if (input.clear_api_key) {
-    if (credentialRef) credentials.delete(credentialRef);
-    credentials.deleteByKey(AI_CREDENTIAL_KEY);
-    credentialRef = null;
-  }
-
-  const stored: StoredAiBackendConfig = {
-    backend: input.backend,
-    presetId: preset?.id ?? (input.preset_id ?? null),
-    provider,
-    modelId,
-    baseUrl,
-    protocol,
-    command,
-    args,
-    credentialRef,
-    updatedAt: stamped,
-  };
-
   const prevOnboarding = readOnboardingState(db);
   const nextOnboarding: StoredOnboardingState = {
     completedAt: stamped,
     dismissedAt: prevOnboarding.dismissedAt,
   };
-
-  withImmediateTransaction(db, () => {
-    const stmt = db.prepare(`INSERT INTO local_runtime_settings (setting_key, value_json, updated_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`);
-    stmt.run(SETTING_KEY_AI, JSON.stringify(stored), stamped);
-    stmt.run(SETTING_KEY_ONBOARDING, JSON.stringify(nextOnboarding), stamped);
-  });
-
+  const newRef = key ? credentials.putPersistent(`${AI_CREDENTIAL_KEY}:${randomUUID()}`, Buffer.from(key, 'utf8')) : null;
+  const stored = { ...metadata, credentialRef: newRef ?? retainedRef, updatedAt: stamped };
+  try {
+    withImmediateTransaction(db, () => {
+      const stmt = db.prepare(`INSERT INTO local_runtime_settings (setting_key, value_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`);
+      stmt.run(SETTING_KEY_AI, JSON.stringify(stored), stamped);
+      stmt.run(SETTING_KEY_ONBOARDING, JSON.stringify(nextOnboarding), stamped);
+    });
+  } catch (error) {
+    if (newRef) credentials.delete(newRef);
+    throw error;
+  }
+  if (existing?.credentialRef && existing.credentialRef !== stored.credentialRef) credentials.delete(existing.credentialRef);
   return stored;
 }
 
 export function clearStoredAiConfig(db: SqliteDatabase, credentials: ConnectorCredentialStore): boolean {
   const existing = readStoredAiConfig(db);
+  const res = withImmediateTransaction(db, () =>
+    db.prepare('DELETE FROM local_runtime_settings WHERE setting_key = ?').run(SETTING_KEY_AI));
   if (existing?.credentialRef) {
     credentials.delete(existing.credentialRef);
   }
   credentials.deleteByKey(AI_CREDENTIAL_KEY);
-  const res = withImmediateTransaction(db, () =>
-    db.prepare('DELETE FROM local_runtime_settings WHERE setting_key = ?').run(SETTING_KEY_AI));
   return res.changes > 0;
 }
 
-function readStoredApiKey(
-  stored: StoredAiBackendConfig,
-  credentials: CredentialStore | ConnectorCredentialStore | undefined,
-  env: NodeJS.ProcessEnv,
-): string | undefined {
-  if (stored.credentialRef && credentials) {
-    if ('read' in credentials && typeof credentials.read === 'function') {
-      const secret = credentials.read(stored.credentialRef);
-      if (secret) {
-        const text = Buffer.from(secret).toString('utf8').trim();
-        if (text) return text;
-      }
-    }
-    const secret = credentials.resolve(stored.credentialRef);
-    if (secret) {
-      const text = Buffer.from(secret).toString('utf8').trim();
-      if (text) return text;
-    }
+type ApiDestination = Pick<StoredAiBackendConfig, 'provider' | 'baseUrl' | 'protocol' | 'piCatalogApi'>;
+
+function credentialScopeBase(config: ApiDestination, provider: string, fallback: string | undefined): string | null {
+  return config.piCatalogApi
+    ? normalizeHttpUrl(config.baseUrl)
+    : normalizeApiBase(config.baseUrl ?? fallback, normalizeHttpProtocol(config.protocol, provider));
+}
+
+function sameApiBase(previous: ApiDestination, current: ApiDestination): boolean {
+  const provider = current.provider.toLowerCase();
+  if (previous.provider.toLowerCase() !== provider) return false;
+  try {
+    const fallback = providerPreset(provider)?.base_url;
+    return credentialScopeBase(previous, provider, fallback) === credentialScopeBase(current, provider, fallback);
+  } catch {
+    return false;
   }
-  const providerLower = stored.provider.toLowerCase();
-  const envKey = providerLower === 'anthropic'
-    ? (env.ANTHROPIC_API_KEY ?? env.PATRICK_MODEL_TOKEN)
-    : providerLower === 'deepseek'
-      ? (env.DEEPSEEK_API_KEY ?? env.PATRICK_MODEL_TOKEN)
-      : providerLower === 'google' || providerLower === 'gemini'
-        ? (env.GEMINI_API_KEY ?? env.PATRICK_MODEL_TOKEN)
-        : (env.PATRICK_MODEL_TOKEN ?? env.OPENAI_API_KEY);
-  return envKey?.trim() || undefined;
+}
+
+function credentialText(reference: string | null, credentials?: CredentialStore): string | undefined {
+  if (!reference) return undefined;
+  const secret = credentials?.resolve(reference);
+  return secret ? Buffer.from(secret).toString('utf8').trim() || undefined : undefined;
+}
+
+function readEnvironmentApiKey(destination: ApiDestination, env: NodeJS.ProcessEnv): string | undefined {
+  const provider = destination.provider.toLowerCase();
+  const declaredProvider = (env.PATRICK_PI_PROVIDER ?? env.PATRICK_MODEL_PROVIDER)?.trim().toLowerCase();
+  const envProvider = declaredProvider === 'gemini' ? 'google' : declaredProvider;
+  const routeToken = env[env.PATRICK_MODEL_TOKEN_ENV?.trim() || 'PATRICK_MODEL_TOKEN']?.trim();
+  const routeBase = env.PATRICK_MODEL_BASE_URL?.trim();
+  const { piCatalogApi } = destination;
+  if (routeToken && routeBase && (!envProvider || envProvider === provider)) {
+    const routeProtocol = env.PATRICK_MODEL_API ?? env.PATRICK_MODEL_PROTOCOL ?? httpLlmConfigFromEnv(env)?.protocol ?? null;
+    if (sameApiBase({ provider, baseUrl: routeBase, protocol: routeProtocol, piCatalogApi }, destination)) return routeToken;
+  }
+
+  let key: string | undefined;
+  let providerBase: string | undefined;
+  switch (provider) {
+    case 'openai': key = env.OPENAI_API_KEY; providerBase = env.OPENAI_BASE_URL; break;
+    case 'anthropic': key = env.ANTHROPIC_API_KEY; providerBase = env.ANTHROPIC_BASE_URL; break;
+    case 'deepseek': key = env.DEEPSEEK_API_KEY; break;
+    case 'gemini':
+    case 'google': key = env.GEMINI_API_KEY; break;
+    default: return undefined;
+  }
+  const preset = providerPreset(provider);
+  const baseUrl = providerBase?.trim() || preset?.base_url || null;
+  const protocol = preset?.protocol ?? null;
+  if (!sameApiBase({ provider, baseUrl, protocol, piCatalogApi }, destination)) return undefined;
+  return key?.trim() || (!routeBase && (envProvider ?? 'openai') === provider ? routeToken : undefined);
+}
+
+function readStoredApiKey(stored: StoredAiBackendConfig, credentials: CredentialStore | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  return credentialText(stored.credentialRef, credentials) ?? readEnvironmentApiKey(stored, env);
 }
 
 function isLoopbackHttpUrl(raw: string | null): boolean {
   if (!raw) return false;
   try {
     const parsed = new URL(raw);
-    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1';
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
   } catch {
     return false;
   }
+}
+
+function apiHttpConfig(destination: ApiDestination & { backend: StoredAiBackendKind; modelId: string }, apiKey: string): HttpLlmConfig | null {
+  const protocol = normalizeHttpProtocol(destination.protocol, destination.provider);
+  let baseUrl = normalizeApiBase(destination.baseUrl ?? providerPreset(destination.provider)?.base_url, protocol);
+  if (!baseUrl) return null;
+  if (destination.backend === 'pi' && protocol === 'anthropic') {
+    baseUrl = `${baseUrl.replace(/\/messages$/, '').replace(/\/v1$/, '')}/v1`;
+  }
+  return { protocol, baseUrl, model: destination.modelId, apiKey };
+}
+
+function localCliBackend(backend: BackendId, env: NodeJS.ProcessEnv, command?: string | null): LocalWorkBackendConfig {
+  return { kind: 'local-cli', backend, executorOptions: { env, ...(command ? { commands: { [backend]: command } } : {}) } };
+}
+
+function catalogPiConfig(settings: ApiDestination & { modelId: string }, apiKey: string): PiAgentConfig {
+  const config = { provider: settings.provider, modelId: settings.modelId, baseUrl: settings.baseUrl ?? undefined, apiKey };
+  const api = settings.piCatalogApi;
+  return api && api !== resolvePiAgentModel(config).api ? { ...config, api } : config;
 }
 
 export function storedAiToWorkBackend(
@@ -423,7 +510,7 @@ export function storedAiToWorkBackend(
   env: NodeJS.ProcessEnv,
 ): LocalWorkBackendConfig | null {
   if (stored.backend === 'codex' || stored.backend === 'grok' || stored.backend === 'dsh') {
-    return { kind: 'local-cli', backend: stored.backend as BackendId };
+    return localCliBackend(stored.backend, env, stored.command);
   }
   if (stored.backend === 'pi-rpc' || stored.backend === 'acp') {
     const cmd = stored.command || (stored.backend === 'pi-rpc' ? 'pi' : '');
@@ -432,33 +519,30 @@ export function storedAiToWorkBackend(
       kind: 'acp-rpc',
       mode: stored.backend,
       command: cmd,
-      args: stored.args,
+      args: stored.args.length ? stored.args : undefined,
+      env: envWithManagedToolsPath(env),
       provider: stored.backend,
     };
   }
-  const apiKey = readStoredApiKey(stored, credentials, env);
-  if (stored.backend === 'http-llm') {
-    const effectiveKey = apiKey || (isLoopbackHttpUrl(stored.baseUrl) ? 'local' : undefined);
-    if (!stored.baseUrl || !stored.modelId || !effectiveKey) return null;
-    const config: HttpLlmConfig = {
-      protocol: normalizeHttpProtocol(stored.protocol, stored.provider),
-      baseUrl: stored.baseUrl,
-      model: stored.modelId,
-      apiKey: effectiveKey,
-    };
-    return { kind: 'http-llm', config };
-  }
   if (!stored.modelId) return null;
-  const effectiveKey = apiKey || (isLoopbackHttpUrl(stored.baseUrl) ? 'local' : undefined);
-  if (!effectiveKey && !stored.baseUrl) return null;
-  const piConfig: PiAgentConfig = {
-    provider: stored.provider,
-    modelId: stored.modelId,
-    ...(effectiveKey ? { apiKey: effectiveKey } : {}),
-    ...(stored.baseUrl ? { baseUrl: stored.baseUrl } : {}),
-    api: toPiApi(stored.protocol, stored.provider),
-  };
-  return { kind: 'pi-agent', config: piConfig };
+  const apiKey = readStoredApiKey(stored, credentials, env) || (isLoopbackHttpUrl(stored.baseUrl) ? 'local' : undefined);
+  if (!apiKey) return null;
+  try {
+    if (stored.backend === 'pi' && stored.piCatalogApi) return { kind: 'pi-agent', config: catalogPiConfig(stored, apiKey) };
+    const config = apiHttpConfig(stored, apiKey);
+    if (stored.backend === 'http-llm') return config ? { kind: 'http-llm', config } : null;
+    // The SDK adds its protocol path. The probe instead sends directly to the same endpoint.
+    const baseUrl = config && resolveHttpLlmEndpoint(config).replace(/\/(?:chat\/completions|responses|v1\/messages)$/, '');
+    const piConfig: PiAgentConfig = {
+      provider: stored.provider,
+      modelId: stored.modelId,
+      apiKey,
+      ...(baseUrl && config ? { baseUrl, api: toPiApi(config.protocol) } : {}),
+    };
+    return { kind: 'pi-agent', config: piConfig };
+  } catch {
+    return null;
+  }
 }
 
 export function resolveEffectiveWorkBackend(
@@ -488,17 +572,18 @@ export function resolveEffectiveWorkBackend(
       kind: 'acp-rpc',
       mode: 'pi-rpc',
       command: effectiveEnv.PATRICK_PI_RPC_CMD?.trim() || 'pi',
+      env: envWithManagedToolsPath(effectiveEnv),
       provider: 'pi-rpc',
     };
   }
   if (rawPreferred === 'acp') {
     const command = effectiveEnv.PATRICK_ACP_CMD?.trim();
     return command
-      ? { kind: 'acp-rpc', mode: 'acp', command, args: parseAcpArgsEnv(effectiveEnv.PATRICK_ACP_ARGS), provider: 'acp' }
+      ? { kind: 'acp-rpc', mode: 'acp', command, args: parseAcpArgsEnv(effectiveEnv.PATRICK_ACP_ARGS), env: envWithManagedToolsPath(effectiveEnv), provider: 'acp' }
       : null;
   }
   if (rawPreferred === 'codex' || rawPreferred === 'grok' || rawPreferred === 'dsh') {
-    return { kind: 'local-cli', backend: rawPreferred };
+    return localCliBackend(rawPreferred, effectiveEnv);
   }
   if (rawPreferred === 'http-llm') {
     const cfg = httpLlmConfigFromEnv(effectiveEnv);
@@ -527,43 +612,40 @@ export function resolveEffectiveConsultationMode(
   return resolved;
 }
 
-function probeBinaryOnEnv(cmd: string, env: NodeJS.ProcessEnv, dataDir?: string): { installed: boolean; version: string | null } {
-  const toolsBin = dataDir ? join(dataDir, 'tools', 'node_modules', '.bin') : null;
-  const searchEnv = toolsBin && existsSync(toolsBin)
-    ? { ...env, PATH: `${env.PATH ?? ''}${delimiter}${toolsBin}` }
-    : env;
-  const res = spawnSync(cmd, ['--version'], {
-    env: searchEnv,
-    encoding: 'utf8',
-    timeout: 1500,
-    shell: false,
+async function probeBinaryOnEnv(cmd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  const result = await runCommand(cmd, ['--version'], 5_000, {
+    env: envWithManagedToolsPath(env),
+    signal,
   });
-  if (res.error || res.status !== 0) return { installed: false, version: null };
-  const line = `${res.stdout ?? ''}\n${res.stderr ?? ''}`.trim().split(/\r?\n/)[0]?.trim() || null;
-  return { installed: true, version: line };
+  const installed = result.exitCode === 0 && !result.error;
+  const version = `${result.stdout}\n${result.stderr}`.trim().split(/\r?\n/)[0]?.trim() || null;
+  return { installed, version: installed ? version : null, error: result.error };
 }
 
 export async function detectLocalEnvironment(
   env: NodeJS.ProcessEnv,
   dataDir?: string,
   cliProbes?: () => Promise<SetupDetectedCli[]> | SetupDetectedCli[],
+  stored?: StoredAiBackendConfig | null,
 ): Promise<SetupEnvironmentDetection> {
   let clis: SetupDetectedCli[];
   if (cliProbes) {
     clis = await cliProbes();
   } else {
     const probeEnv = dataDir ? { ...env, PATRICK_DATA_DIR: dataDir } : env;
-    const [codex, grok, dsh] = await Promise.all([
-      detectLocalCli('codex', { env: probeEnv, timeoutMs: 1500 }),
-      detectLocalCli('grok', { env: probeEnv, timeoutMs: 1500 }),
-      detectLocalCli('dsh', { env: probeEnv, timeoutMs: 1500 }),
+    const command = (backend: BackendId) => stored?.backend === backend ? stored.command ?? undefined : undefined;
+    const piCommand = env.PATRICK_PI_RPC_CMD?.trim() || 'pi';
+    const [codex, grok, dsh, piProbe] = await Promise.all([
+      detectLocalCli('codex', { env: probeEnv, command: command('codex') }),
+      detectLocalCli('grok', { env: probeEnv, command: command('grok') }),
+      detectLocalCli('dsh', { env: probeEnv, command: command('dsh') }),
+      probeBinaryOnEnv(piCommand, probeEnv),
     ]);
-    const piProbe = probeBinaryOnEnv(env.PATRICK_PI_RPC_CMD?.trim() || 'pi', env, dataDir);
     clis = [
       { id: 'codex', installed: codex.installed, version: codex.version, command: codex.command },
       { id: 'grok', installed: grok.installed, version: grok.version, command: grok.command },
       { id: 'dsh', installed: dsh.installed, version: dsh.version, command: dsh.command },
-      { id: 'pi', installed: piProbe.installed, version: piProbe.version, command: env.PATRICK_PI_RPC_CMD?.trim() || 'pi' },
+      { id: 'pi', installed: piProbe.installed, version: piProbe.version, command: piCommand },
     ];
   }
 
@@ -619,14 +701,16 @@ export async function adoptDetectedEnvConfig(
   }
   const piCfg = piAgentConfigFromEnv(env);
   if (piCfg && (preferred === 'pi' || preferred === 'pi-agent' || !httpLlmConfigFromEnv(env))) {
+    const catalogRoute = piCfg.api ? undefined : resolvePiAgentModel(piCfg);
     return saveStoredAiConfig(db, credentials, {
       backend: 'pi',
+      preset_id: providerPreset(piCfg.provider)?.id,
       provider: piCfg.provider,
       model_id: piCfg.modelId,
-      base_url: piCfg.baseUrl ?? null,
+      base_url: piCfg.baseUrl,
       protocol: piCfg.api ?? null,
       api_key: piCfg.apiKey ?? null,
-    }, now);
+    }, now, env, catalogRoute);
   }
   const httpCfg = httpLlmConfigFromEnv(env);
   if (httpCfg) {
@@ -667,7 +751,7 @@ export async function buildSetupStatus(input: {
   const { db, credentials, env, dataDir, accountId, domain } = input;
   const stored = readStoredAiConfig(db);
   const onboarding = readOnboardingState(db);
-  const detected = await detectLocalEnvironment(env, dataDir, input.cliProbes);
+  const detected = await detectLocalEnvironment(env, dataDir, input.cliProbes, stored);
   const effective = resolveEffectiveWorkBackend(db, credentials, env, input.explicitBackend);
 
   let activeSource: SetupStatusSnapshot['active_source'] = 'none';
@@ -791,6 +875,54 @@ export async function buildSetupStatus(input: {
   };
 }
 
+function probeResponseMatches(protocol: HttpLlmProtocol, body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false;
+  const payload = body as Record<string, unknown>;
+  if (payload.error) return false;
+  if (protocol === 'anthropic') return Array.isArray(payload.content);
+  if (protocol === 'openai-responses') return Array.isArray(payload.output) && payload.status !== 'failed';
+  return Array.isArray(payload.choices);
+}
+
+function probeHttpFailure(status: number, text: string, provider: string): [TestAiConnectionResult['status'], string] {
+  const quota = classifyQuotaError({ statusCode: status, message: text, provider });
+  if (isQuotaExceededError(quota) || status === 402) {
+    return ['quota_exceeded', `API quota exceeded (HTTP ${status})`];
+  }
+  if (status === 401 || status === 403) {
+    return ['invalid_key', `Authentication rejected (HTTP ${status}). Check the API key, endpoint, and permissions.`];
+  }
+  if (status === 429) return ['unreachable', 'API rate limit reached (HTTP 429). Try again later.'];
+  if (status >= 400 && status < 500) {
+    const upstream = parseJsonSafe<Record<string, unknown>>(text)?.error;
+    if (upstream && typeof upstream === 'object' && 'param' in upstream
+      && (upstream.param === 'max_tokens' || upstream.param === 'max_completion_tokens' || upstream.param === 'max_output_tokens')) {
+      return ['invalid_config', `The API rejected ${upstream.param} (HTTP ${status}). Check model and protocol compatibility.`];
+    }
+    return ['invalid_config', `API request rejected (HTTP ${status}). Check the base URL, protocol, and model id.`];
+  }
+  return ['unreachable', `API endpoint unavailable (HTTP ${status})`];
+}
+
+function cliProbeFailure(error: string | null): string {
+  if (error === 'aborted') return 'Connection test cancelled';
+  if (error?.startsWith('timeout ')) return 'CLI version check timed out';
+  if (error?.includes('ENOENT')) return 'CLI executable not found. Enter its absolute path or check the service PATH.';
+  if (error?.includes('EACCES')) return 'CLI executable cannot be started. Check its permissions.';
+  return 'CLI version command failed. Check the configured executable.';
+}
+
+function connectionFailure(error: unknown): string {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+  if (code === 'ECONNREFUSED') return 'Connection refused (ECONNREFUSED). Check the base URL and service port.';
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'Could not resolve the API host. Check the base URL and DNS.';
+  if (code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || code === 'CERT_HAS_EXPIRED' || code === 'SELF_SIGNED_CERT_IN_CHAIN') {
+    return 'TLS certificate verification failed. Check the API host certificate.';
+  }
+  return 'Could not reach the API endpoint. Check the base URL, network connection, and redirects.';
+}
+
 export async function testAiBackendConnection(
   input: Partial<SetupSaveAiInput>,
   options: {
@@ -799,163 +931,100 @@ export async function testAiBackendConnection(
     env: NodeJS.ProcessEnv;
     dataDir?: string;
     fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
   },
 ): Promise<TestAiConnectionResult> {
   const start = Date.now();
   const stored = readStoredAiConfig(options.db);
   const backend = input.backend ?? stored?.backend ?? 'pi';
-  const preset = input.preset_id ? AI_PROVIDER_PRESETS.find((p) => p.id === input.preset_id) : undefined;
-  const provider = input.provider?.trim() || preset?.provider || stored?.provider || 'openai';
-  const model = input.model_id?.trim() || preset?.default_model || stored?.modelId || 'gpt-4o-mini';
+  let provider: string = backend;
+  let model = '';
+  const result = (status: TestAiConnectionResult['status'], detail: string): TestAiConnectionResult => ({
+    ok: status === 'ok', status, provider, model, latency_ms: Date.now() - start, detail,
+  });
 
-  if (backend === 'codex' || backend === 'grok' || backend === 'dsh') {
-    const detected = await detectLocalCli(backend, {
-      env: options.dataDir ? { ...options.env, PATRICK_DATA_DIR: options.dataDir } : options.env,
-      timeoutMs: 2500,
-    });
-    return {
-      ok: detected.installed,
-      status: detected.installed ? 'ok' : 'unreachable',
-      provider: backend,
-      model: detected.command,
-      latency_ms: Date.now() - start,
-      detail: detected.installed
-        ? `${backend} CLI ready (${detected.version ?? 'installed'})`
-        : (detected.error ?? detected.installGuide),
-    };
-  }
-
-  if (backend === 'pi-rpc' || backend === 'acp') {
-    const cmd = input.command?.trim() || stored?.command || (backend === 'pi-rpc' ? 'pi' : '');
-    if (!cmd) {
-      return {
-        ok: false,
-        status: 'invalid_config',
-        provider: backend,
-        model: '(missing command)',
-        latency_ms: Date.now() - start,
-        detail: `${backend} requires an executable command`,
-      };
+  if (CLI_BACKENDS.has(backend)) {
+    try {
+      model = resolveCommand(input, backend, stored) ?? '';
+    } catch {
+      return result('invalid_config', 'Use one command name or an absolute executable path');
     }
-    const probe = probeBinaryOnEnv(cmd, options.env, options.dataDir);
-    return {
-      ok: probe.installed,
-      status: probe.installed ? 'ok' : 'unreachable',
-      provider: backend,
-      model: cmd,
-      latency_ms: Date.now() - start,
-      detail: probe.installed
-        ? `${cmd} executable ready (${probe.version ?? 'ok'})`
-        : `Command '${cmd}' not found on PATH`,
-    };
+    const env = options.dataDir ? { ...options.env, PATRICK_DATA_DIR: options.dataDir } : options.env;
+    const detected = backend === 'codex' || backend === 'grok' || backend === 'dsh'
+      ? await detectLocalCli(backend, { command: model, env, signal: options.signal })
+      : await probeBinaryOnEnv(model, env, options.signal);
+    return detected.installed
+      ? result('ok', 'CLI executable passed the version check. Login is verified when running the CLI.')
+      : result('unreachable', cliProbeFailure(detected.error));
   }
 
-  let baseUrl: string | null;
+  let metadata: ReturnType<typeof resolveAiMetadata>;
   try {
-    baseUrl = normalizeHttpUrl(
-      input.base_url !== undefined
-        ? input.base_url
-        : (preset?.base_url ?? stored?.baseUrl ?? (provider === 'anthropic' ? 'https://api.anthropic.com/v1' : 'https://api.openai.com/v1')),
-    );
+    metadata = resolveAiMetadata({ ...input, backend }, stored);
   } catch (error) {
-    return {
-      ok: false,
-      status: 'invalid_config',
-      provider,
-      model,
-      latency_ms: Date.now() - start,
-      detail: error instanceof Error ? error.message : 'Invalid base URL',
-    };
+    return result('invalid_config', error instanceof Error ? error.message : 'Invalid AI configuration');
   }
-
-  const providedKey = typeof input.api_key === 'string' ? input.api_key.trim() : '';
-  const resolvedKey = providedKey
-    || (stored ? readStoredApiKey(stored, options.credentials, options.env) : undefined)
-    || (isLoopbackHttpUrl(baseUrl) ? 'local' : undefined);
-
-  if (!baseUrl || !model || !resolvedKey) {
-    return {
-      ok: false,
-      status: 'invalid_config',
-      provider,
-      model,
-      latency_ms: Date.now() - start,
-      detail: 'Base URL, model id, and API key are required for connection test',
-    };
-  }
-
-  const protocol = normalizeHttpProtocol(input.protocol ?? preset?.protocol ?? stored?.protocol, provider);
-  const config: HttpLlmConfig = {
-    protocol,
-    baseUrl,
-    model,
-    apiKey: resolvedKey,
-  };
-  const endpoint = resolveHttpLlmEndpoint(config);
-  const headers = buildHttpLlmHeaders(config);
-  const payload = protocol === 'anthropic'
-    ? { model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
-    : protocol === 'openai-responses'
-      ? { model, input: 'ping', max_output_tokens: 1 }
-      : { model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] };
-
-  const fetcher = options.fetchImpl ?? globalThis.fetch;
+  ({ provider, modelId: model } = metadata);
+  const providedKey = input.api_key?.trim();
+  const savedKey = !input.clear_api_key && stored && sameApiBase(stored, metadata)
+    ? credentialText(stored.credentialRef, options.credentials) : undefined;
+  const envKey = readEnvironmentApiKey(metadata, options.env);
+  const credentialSource = providedKey ? 'input' : savedKey ? 'saved' : envKey ? 'env' : 'none';
+  const apiResult = (status: TestAiConnectionResult['status'], detail: string): TestAiConnectionResult => ({
+    ...result(status, detail), credential_source: credentialSource,
+  });
+  const key = providedKey || savedKey || envKey || (isLoopbackHttpUrl(metadata.baseUrl) ? 'local' : undefined);
+  if (!key) return apiResult('invalid_config', 'Base URL, model id, and API key are required for connection test');
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   try {
-    const response = await fetcher(endpoint, {
+    if (metadata.piCatalogApi) {
+      let httpStatus: number | undefined;
+      const completion = await probePiAgent(catalogPiConfig(metadata, key), async (request, init) => {
+        const response = await fetchImpl(request, { ...init, signal, redirect: 'error' });
+        httpStatus = response.status;
+        return response;
+      }, signal);
+      signal.throwIfAborted();
+      if (completion.stopReason !== 'error' && completion.stopReason !== 'aborted') {
+        return apiResult('ok', httpStatus === undefined ? 'Connected' : `Connected (HTTP ${httpStatus})`);
+      }
+      if (httpStatus !== undefined && httpStatus >= 400) {
+        return apiResult(...probeHttpFailure(httpStatus, completion.errorMessage ?? '', provider));
+      }
+      if (httpStatus !== undefined && httpStatus >= 200 && httpStatus < 300) {
+        return apiResult('invalid_config', 'The endpoint returned an unexpected response. Check the base URL and protocol.');
+      }
+      return apiResult('unreachable', connectionFailure(null));
+    }
+
+    const config = apiHttpConfig(metadata, key);
+    if (!config) return apiResult('invalid_config', 'Base URL, model id, and API key are required for connection test');
+    const prompt = 'Reply with OK.';
+    const messages = [{ role: 'user', content: prompt }];
+    const payload = config.protocol === 'anthropic'
+      ? { model, max_tokens: 64, messages }
+      : config.protocol === 'openai-responses'
+        ? { model, input: prompt, max_output_tokens: 64 }
+        : { model, [chatOutputLimitField(config.baseUrl)]: 64, messages };
+    const response = await fetchImpl(resolveHttpLlmEndpoint(config), {
       method: 'POST',
-      headers,
+      headers: buildHttpLlmHeaders(config),
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10_000),
+      signal,
+      redirect: 'error',
     });
-    const text = await response.text().catch(() => '');
-    const latency = Date.now() - start;
+    const text = await response.text();
     if (response.ok) {
-      return {
-        ok: true,
-        status: 'ok',
-        provider,
-        model,
-        latency_ms: latency,
-        detail: `Connected to ${provider}/${model} (${response.status})`,
-      };
+      return probeResponseMatches(config.protocol, parseJsonSafe(text))
+        ? apiResult('ok', `Connected (HTTP ${response.status})`)
+        : apiResult('invalid_config', 'The endpoint returned an unexpected response. Check the base URL and protocol.');
     }
-    const quotaErr = classifyQuotaError({ statusCode: response.status, message: text, provider });
-    if (isQuotaExceededError(quotaErr) || response.status === 402) {
-      return {
-        ok: false,
-        status: 'quota_exceeded',
-        provider,
-        model,
-        latency_ms: latency,
-        detail: quotaErr?.message || `HTTP ${response.status} quota exceeded`,
-      };
-    }
-    if (response.status === 401 || response.status === 403) {
-      return {
-        ok: false,
-        status: 'invalid_key',
-        provider,
-        model,
-        latency_ms: latency,
-        detail: `Authentication rejected (HTTP ${response.status})`,
-      };
-    }
-    return {
-      ok: false,
-      status: response.status >= 400 && response.status < 500 ? 'invalid_config' : 'unreachable',
-      provider,
-      model,
-      latency_ms: latency,
-      detail: `HTTP ${response.status}: ${text.slice(0, 200) || response.statusText}`,
-    };
+    return apiResult(...probeHttpFailure(response.status, text, provider));
   } catch (error) {
-    return {
-      ok: false,
-      status: 'unreachable',
-      provider,
-      model,
-      latency_ms: Date.now() - start,
-      detail: error instanceof Error ? error.message : String(error),
-    };
+    if (options.signal?.aborted) return apiResult('unreachable', 'Connection test cancelled');
+    if (timeout.aborted) return apiResult('unreachable', 'API connection test timed out after 15 seconds');
+    return apiResult('unreachable', connectionFailure(error));
   }
 }

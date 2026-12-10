@@ -55,8 +55,10 @@ import { mountStatsRoutes } from './routes/stats.js';
 import { mountWorkProjectionRoutes } from './routes/work.js';
 import { mountProjectionEventRoutes } from './routes/events.js';
 import { mountWorkspaceDocRoutes } from './routes/workspace-docs.js';
+import { mountWorkspaceSettingsRoutes } from './routes/workspace-settings.js';
 import { mountSpendRoutes } from './routes/spend.js';
 import { mountSetupRoutes, type SetupRouteContext } from './routes/setup.js';
+import { createLocalWorkspaceSettings } from './local-workspace.js';
 import { createSourceWorkDispatch, type SourceWorkDispatchOptions } from './source-work.js';
 import { createVaultReconciliationWorker } from './vault-reconciliation.js';
 import { createLocalHttpSourcePolicy } from './settings/sources.js';
@@ -123,6 +125,8 @@ export type CreateAppOptions = {
   bindRecoveryOperations?: (resources: { database: SqliteDatabase; hub: LocalHubPort; hubDatabase: SqliteDatabase }) => RecoverySettingsConfiguration | undefined;
   databasePath?: string;
   workspaceDir?: string;
+  /** Service data directory protected from Markdown workspace selection. */
+  workspaceDataDir?: string;
   localAnswersPath?: string;
   recoveryRuntime?: RecoveryRuntimeConfiguration;
   recoveryOperations?: RecoverySettingsConfiguration;
@@ -444,8 +448,15 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
       if (!state.hubDatabase) throw new Error('HUB_DATABASE_MISSING');
       recoveryOperations = options.bindRecoveryOperations({ database: context().db, hub, hubDatabase: state.hubDatabase });
     }
-    const workspace = options.workspaceDir ? workspaceStore() : undefined;
+    const localWorkspace = localControlTrust && options.setup ? createLocalWorkspaceSettings({
+      db: context().db,
+      now,
+      dataDir: options.workspaceDataDir ?? dirname(state.databasePath!),
+      startupDirectory: options.workspaceDir,
+    }) : undefined;
+    const workspace = localWorkspace?.workspace ?? (options.workspaceDir ? workspaceStore() : undefined);
     if (workspace) {
+      state.workspace = workspace;
       starters.push(() => {
         state.workspaceWatcher = workspace.startWatcher({
           onSync: () => {
@@ -607,9 +618,14 @@ export function createServiceRuntime(options: CreateAppOptions = {}) {
     mountSpendRoutes(app, () => ({ db: context().db }));
     if (options.setup) {
       const setupProvider = options.setup;
-      mountSetupRoutes(app, () => {
+      const setupContext = () => {
         const current = context();
         return setupProvider({ db: current.db, now: current.now, workspace });
+      };
+      mountSetupRoutes(app, setupContext);
+      if (localWorkspace) mountWorkspaceSettingsRoutes(app, localWorkspace, () => {
+        const { accountId, domain } = setupContext();
+        notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain });
       });
     }
     const fetch = app.fetch.bind(app);

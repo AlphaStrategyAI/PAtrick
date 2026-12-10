@@ -950,7 +950,8 @@ test('the live GitHub reader lists a complete tree and reads a blob with the tok
     expect(seen).toHaveLength(2);
     expect(seen[0]?.authorization).toBe('Bearer token-fixture');
     expect(seen[0]?.version).toBe('2022-11-28');
-    expect(seen[0]?.url).toContain('/repos/fixture%2Fnotes/git/trees/main?recursive=1');
+    expect(seen[0]?.url).toBe('/repos/fixture/notes/git/trees/main?recursive=1');
+    expect(seen[1]?.url).toBe('/repos/fixture/notes/git/blobs/sha-1');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

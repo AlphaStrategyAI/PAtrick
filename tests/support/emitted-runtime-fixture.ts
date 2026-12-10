@@ -15,7 +15,7 @@ const ids = ['relocated-node-import', 'service-cli-drain', 'sqlite-migrate-reope
 // here represent execution. Only the native suite above measures target behavior.
 export async function offlineEmittedMaterial(dir: string, arch: 'arm64' | 'x64', profile?: 'deployment-complete',
   kit: 'complete' | 'partial' | 'changed' | 'unknown-path' | 'missing' | undefined = profile && 'complete',
-  overrides?: { schemaVersion?: number; extraFiles?: Array<{ path: string; role: string; data: Buffer }> }) {
+  overrides?: { schemaVersion?: number; runtimeModules?: Record<string, string>; extraFiles?: Array<{ path: string; role: string; data: Buffer }> }) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const port: ExclusiveRuntimeStaging = {withExclusiveReadRoot: work => work(dir)};
   const tree = join(dir,'tree');
@@ -38,8 +38,14 @@ export async function offlineEmittedMaterial(dir: string, arch: 'arm64' | 'x64',
   for (const name of [...sqliteFiles.map(name=>'better-sqlite3/lib/'+name+'.js'),'bindings/bindings.js','file-uri-to-path/index.js']) {
     await put('node_modules/'+name,'runtime-package-code',fixtureCode);
   }
-  for (const path of entries) await put(path,'runtime-entry',Buffer.from('import { fake } from "./chunk-TEST.mjs";'));
-  await put('runtime/chunk-TEST.mjs','runtime-shared-chunk',fixtureCode);
+  const runtimeModules = {
+    ...Object.fromEntries(entries.map(path => [path, 'import { fake } from "./chunk-TEST.mjs";'])),
+    'runtime/chunk-TEST.mjs': fixtureCode.toString(),
+    ...overrides?.runtimeModules,
+  };
+  for (const [path, code] of Object.entries(runtimeModules)) {
+    await put(path, entries.includes(path) ? 'runtime-entry' : 'runtime-shared-chunk', Buffer.from(code));
+  }
   const sql = Buffer.from('select 1;');
   await put('migrations/0001_fixture.sql','storage-migration',sql);
   await put('migrations/manifest.json','storage-migration-manifest',bytes([{file:'0001_fixture.sql',sha256:sha256(sql)}]));

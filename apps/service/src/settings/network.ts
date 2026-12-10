@@ -11,6 +11,7 @@ import { assertDomainPermission, canConfirm, type Principal } from '../auth.js';
 import { ApiError } from '../errors.js';
 import { assertSettingsControl, settingsControlHash } from './authority.js';
 import { draftHash, SettingsApplyBlocked, type SettingsDraft, type SettingsHandler, type StoredSettingsChange } from './changes.js';
+import type { InspectionLiveCheck } from './inspections.js';
 
 export type NetworkRepairConfiguration = Readonly<Omit<Parameters<typeof createNetworkSettingsHandler>[0],
   'db' | 'now' | 'authority' | 'reject'>>;
@@ -297,7 +298,11 @@ function connectivityHosts(input: Json): { intranet: string; public: string } | 
   const record = input as Record<string, unknown>;
   if (Object.keys(record).length !== 2 || !Object.hasOwn(record, 'intranet_host') || !Object.hasOwn(record, 'public_host')) return null;
   try {
-    return { intranet: parseConnectivityHostname(record.intranet_host), public: parseConnectivityHostname(record.public_host) };
+    const intranet = parseConnectivityHostname(record.intranet_host);
+    const publicHost = parseConnectivityHostname(record.public_host);
+    // HTTPS URL parsing also recognizes shorthand and non-decimal IPv4 literals.
+    if (new URL(`https://${intranet}`).hostname !== intranet || new URL(`https://${publicHost}`).hostname !== publicHost) return null;
+    return { intranet, public: publicHost };
   } catch { return null; }
 }
 
@@ -309,6 +314,32 @@ function connectivityRow(db: SqliteDatabase, accountId: string, domain: string):
 export function verifiedConnectivityHosts(db: SqliteDatabase, accountId: string, domain: string): { intranet: string; public: string } {
   const row = connectivityRow(db, accountId, domain);
   return connectivityProbeHosts(row ? { intranet: row.verified_intranet, public: row.verified_public } : null);
+}
+
+export function createLocalConnectivityInspection(db: SqliteDatabase): InspectionLiveCheck {
+  return {
+    target: 'connectivity',
+    async run(signal, { accountId, dataDomain }) {
+      const row = connectivityRow(db, accountId, dataDomain);
+      const hosts = row && row.verified_revision > 0 && connectivityHosts({
+        intranet_host: row.verified_intranet, public_host: row.verified_public,
+      });
+      if (!hosts) return 'no verified connectivity targets';
+      const [intranet, publicSite] = await Promise.all([
+        probeConnectivityHost(hosts.intranet, signal), probeConnectivityHost(hosts.public, signal),
+      ]);
+      return `intranet ${intranet}, public ${publicSite}`;
+    },
+  };
+}
+
+async function probeConnectivityHost(host: string, signal: AbortSignal): Promise<string> {
+  try {
+    const response = await fetch(`https://${host}/`, { method: 'HEAD', credentials: 'omit', redirect: 'error', signal });
+    return `${host} HTTP ${response.status}`;
+  } catch {
+    return `${host} ${signal.aborted ? 'timed out' : 'unreachable'}`;
+  }
 }
 
 export function connectivitySettingsHandler(options: {

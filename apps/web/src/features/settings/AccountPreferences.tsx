@@ -1,48 +1,60 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { storedPreferences } from '@patrick/contracts/resources';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError } from '../../components/shared.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { safeEnvelope } from './envelope.js';
 
+type StoredPreferences = ReturnType<typeof storedPreferences.parse>;
+type QuietHours = StoredPreferences['quiet_hours'];
+
+function sameQuietHours(left: QuietHours, right: QuietHours) {
+  return left?.start === right?.start && left?.end === right?.end;
+}
+
 export function AccountPreferences({ children }: { children: ReactNode }) {
   const { api } = useService();
-  const { t, mode, reducedMotion, setReducedMotion, applyPreferences } = useLocale();
+  const { t, mode, reducedMotion, setReducedMotion, acknowledgePresentation } = useLocale();
   const prefs = useScopedSnapshot('getPreferences', {}, storedPreferences.parse);
   const server = prefs.data?.data;
   const [pending, setPending] = useState(false);
-  const [notifications, setNotifications] = useState<'necessary' | 'all'>('necessary');
-  const [quiet, setQuiet] = useState<{ start: string; end: string } | null>(null);
+  const [notificationDraft, setNotificationDraft] = useState<StoredPreferences['notifications']>();
+  const [quietDraft, setQuietDraft] = useState<QuietHours>();
   const active = useRef(false);
   const [error, setError] = useState<string>();
-  const [savedRevision, setSavedRevision] = useState<number>();
-  const initialized = useRef(false);
-  const initialLocal = useRef({ mode, reducedMotion });
-  const editedLocally = useRef(false);
-  const version = Math.max(savedRevision ?? 0, server?.revision ?? 0);
+  const notifications = notificationDraft ?? server?.notifications ?? 'necessary';
+  const quiet = quietDraft === undefined ? server?.quiet_hours ?? null : quietDraft;
+  const changes: Partial<Omit<StoredPreferences, 'revision'>> = {};
+  if (server) {
+    if (mode !== server.mode) changes.mode = mode;
+    if (reducedMotion !== server.reduced_motion) changes.reduced_motion = reducedMotion;
+    if (notifications !== server.notifications) changes.notifications = notifications;
+    if (!sameQuietHours(quiet, server.quiet_hours)) changes.quiet_hours = quiet;
+  }
+  const edited = Object.keys(changes).length > 0;
 
-  useEffect(() => {
-    if (!server || initialized.current) return;
-    initialized.current = true;
-    setNotifications(server.notifications);
-    setQuiet(server.quiet_hours);
-    if (!editedLocally.current && mode === initialLocal.current.mode && reducedMotion === initialLocal.current.reducedMotion) {
-      applyPreferences(server.mode, server.reduced_motion);
-    }
-  }, [applyPreferences, mode, reducedMotion, server]);
+  function setQuiet(value: QuietHours) {
+    setQuietDraft(!active.current && sameQuietHours(value, server?.quiet_hours ?? null) ? undefined : value);
+  }
 
   async function save() {
     const identity = prefs.data?.scope;
-    if (active.current || !server || !identity) return;
+    if (active.current || !server || !identity || !edited) return;
     active.current = true;
     setPending(true);
     setError(undefined);
     try {
       const payload = { account_id: identity.account_id, auth_epoch: identity.permission_epoch,
-        changes: { mode, reduced_motion: reducedMotion, notifications, quiet_hours: quiet } };
-      const saved = await api.write('patchPreferences', {}, await safeEnvelope(payload, version)) as { data: { revision: number } };
-      setSavedRevision(saved.data.revision);
-      await prefs.refetch();
+        changes };
+      await api.write('patchPreferences', {}, await safeEnvelope(payload, server.revision));
+      if ((await prefs.refetch()).isSuccess) {
+        acknowledgePresentation(changes);
+        setNotificationDraft(current => current === changes.notifications ? undefined : current);
+        const savedQuiet = changes.quiet_hours;
+        if (savedQuiet !== undefined) {
+          setQuietDraft(current => current !== undefined && sameQuietHours(current, savedQuiet) ? undefined : current);
+        }
+      }
     } catch (cause) {
       setError(asClientError(cause).code);
     } finally {
@@ -51,12 +63,19 @@ export function AccountPreferences({ children }: { children: ReactNode }) {
     }
   }
 
-  return <section className="card preference-card" onChangeCapture={() => { editedLocally.current = true; }}>
+  async function refresh() {
+    if ((await prefs.refetch()).isSuccess) setError(undefined);
+  }
+
+  return <section className="card preference-card">
     {children}
     <label className="check-control"><input type="checkbox" checked={reducedMotion}
       onChange={(event) => setReducedMotion(event.target.checked)} /> {t('motion.label')}</label>
     <label>{t('settings.notifications')}
-      <select value={notifications} onChange={(event) => setNotifications(event.target.value === 'all' ? 'all' : 'necessary')}>
+      <select value={notifications} onChange={(event) => {
+        const value = event.target.value === 'all' ? 'all' : 'necessary';
+        setNotificationDraft(!active.current && value === server?.notifications ? undefined : value);
+      }}>
         <option value="necessary">{t('settings.notificationsNecessary')}</option>
         <option value="all">{t('settings.notificationsAll')}</option>
       </select></label>
@@ -74,12 +93,9 @@ export function AccountPreferences({ children }: { children: ReactNode }) {
           onChange={(event) => setQuiet({ ...quiet, end: event.target.value })} /></label>
     </>}
     {prefs.error && <LocalizedError code={asClientError(prefs.error).code} onRetry={() => { void prefs.refetch(); }} />}
-    {error && <LocalizedError code={error} onRetry={error === 'CONFLICT' ? () => { void prefs.refetch(); } : undefined} />}
-    <p role="status">{t(server && mode === server.mode && reducedMotion === server.reduced_motion
-      && notifications === server.notifications
-      && JSON.stringify(quiet) === JSON.stringify(server.quiet_hours)
-      ? 'settings.saved' : 'language.unsynced')}</p>
-    <button type="button" className="primary" onClick={() => { void save(); }} disabled={pending || !server || prefs.isFetching}>
+    {error && <LocalizedError code={error} onRetry={error === 'CONFLICT' ? () => { void refresh(); } : undefined} />}
+    {server && <p role="status">{t(edited ? 'settings.preferencesUnsaved' : 'settings.saved')}</p>}
+    <button type="button" className="primary" onClick={() => { void save(); }} disabled={pending || !edited || prefs.isFetching}>
       {t('settings.saveAccount')}
     </button>
   </section>;

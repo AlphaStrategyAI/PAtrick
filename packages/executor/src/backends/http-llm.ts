@@ -624,6 +624,10 @@ function appendToolTurn(
   }
 }
 
+export function chatOutputLimitField(baseUrl: string): 'max_completion_tokens' | 'max_tokens' {
+  return new URL(baseUrl).origin === 'https://api.openai.com' ? 'max_completion_tokens' : 'max_tokens';
+}
+
 function buildRequestBody(input: {
   config: HttpLlmConfig;
   conversation: ConversationState;
@@ -637,7 +641,7 @@ function buildRequestBody(input: {
     return {
       model: config.model,
       messages: conversation.messages,
-      max_tokens: maxTokens,
+      [chatOutputLimitField(config.baseUrl)]: maxTokens,
       ...(temperature !== undefined ? { temperature } : {}),
       ...(tools.length > 0
         ? {
@@ -720,6 +724,7 @@ async function executeSingleHttpTurn(input: {
         headers,
         body: JSON.stringify(body),
         signal,
+        redirect: 'error',
       });
     } catch (error) {
       if (isTimedOut()) {

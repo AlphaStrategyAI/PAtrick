@@ -7,7 +7,7 @@ import { startProbeDomain } from '../../packages/executor/src/backends/probe-dom
 const MCP_SERVER = fileURLToPath(new URL('../../packages/executor/harness/mcp-server.ts', import.meta.url));
 
 type RpcReply = { id: number; result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean };
-  error?: { message: string } };
+  error?: { code: number; message: string } };
 
 /** Speaks MCP over stdio, the way a backend does. */
 function mcpClient(env: Record<string, string>) {
@@ -45,6 +45,9 @@ test('the Harness bundle answers over MCP and reads the domain through the restr
     const initialized = await client.call('initialize', { protocolVersion: '2025-06-18' });
     expect(initialized.result).toMatchObject({ protocolVersion: '2025-06-18',
       serverInfo: { name: 'patrick-harness' } });
+
+    const unsupported = await client.call('prompts/list');
+    expect(unsupported.error).toEqual({ code: -32601, message: 'Method not found' });
 
     const listed = await client.call('tools/list');
     expect((listed.result?.tools ?? []).map((tool) => tool.name).sort())
