@@ -1,7 +1,7 @@
 ---
 title: "零阻断启动、Web 引导与热生效配置"
 category: concepts
-updated: 2026-12-09
+updated: 2026-12-10
 sources:
   - apps/service/src/local-setup.ts
   - apps/service/src/routes/setup.ts
@@ -12,6 +12,7 @@ sources:
   - apps/web/src/components/AiSetupCard.tsx
   - apps/web/src/components/setup.css
   - apps/web/src/components/SetupOnboardingBanner.tsx
+  - tests/e2e/settings-execution.spec.ts
   - packages/storage/migrations/0034_local_setup_config.sql
 tags: [onboarding, setup, hot-reload, port-fallback, l0-l1-l2]
 ---
@@ -40,6 +41,8 @@ tags: [onboarding, setup, hot-reload, port-fallback, l0-l1-l2]
 为支持无 `.env` 启动后在运行期热切通，[local-runtime.ts](../../apps/service/src/local-runtime.ts) **始终挂载**动态评估回调到 [local-consultation-backend.ts](../../apps/service/src/local-consultation-backend.ts) 与 [work-orchestrator.ts](../../apps/service/src/work-orchestrator.ts)。
 
 连接测试匹配表单的协议、地址和模型。API 密钥可来自表单、同一服务基址的保存配置或匹配的环境变量。CLI 成功表示配置命令通过版本检查，登录状态在执行时校验。
+
+切换本机协议时重新输入该协议对应的服务命令。保存过的 ACP 参数逐项还原，含空格的参数保持为同一个参数。清除 Web 配置后，表单和后续调用一起回退到环境探测到的配置。
 
 ## 3. 自动端口顺延、元数据、诊断修复页与自动开浏览器
 

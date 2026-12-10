@@ -27,6 +27,19 @@ jobs:
       - name: Unit tests
         if: hashFiles('tests/unit/**/*.ts') != ''
         run: npm run test:unit
+      - name: Prepare the pinned Hub test source
+        run: |
+          hub_source="$RUNNER_TEMP/agent-autoloop"
+          hub_remote="$(node -p 'require("./upstream.lock.json").repos["agent-autoloop"].remote')"
+          hub_commit="$(node -p 'require("./upstream.lock.json").repos["agent-autoloop"].commit')"
+          git init -q "$hub_source"
+          git -C "$hub_source" fetch --quiet --depth=1 "$hub_remote" "$hub_commit"
+          git -C "$hub_source" checkout --quiet --detach FETCH_HEAD
+          node --import ./scripts/ts-loader.mjs --input-type=module -e '
+            import { verifyPinnedAutoloopSource } from "./apps/service/src/local-hub-launcher.ts";
+            verifyPinnedAutoloopSource(process.argv[1]);
+          ' "$hub_source"
+          printf 'PATRICK_AUTOLOOP_SRC=%s\n' "$hub_source" >> "$GITHUB_ENV"
       - name: Contract tests
         run: npm run test:contract
       - name: Integration tests
@@ -35,6 +48,12 @@ jobs:
       - name: Recovery tests
         if: hashFiles('tests/recovery/**/*.ts') != ''
         run: npm run test:recovery
+      - name: Install settings test browser
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - name: Settings end-to-end tests
+        if: runner.os == 'Linux'
+        run: npm run test:settings:e2e
       - name: Release evidence
         if: hashFiles('release-evidence/*/manifest.json') != ''
         run: |

@@ -365,7 +365,7 @@ export function createLocalConsultationBackend(options: LocalConsultationBackend
             terminal: synthesizeCodexProcess(`consult-${input.requestId}`, finalText, effectiveUsage),
             usage: {
               usage_id: `pi_consult_${evidenceSha256(canonicalJson({ callId: input.callId, finalText })).slice(0, 32)}`,
-              amount_micros: Math.max(1, res.usage.costMicros || chargeMicros),
+              amount_micros: input.fixedQuote.chargeMicros,
               proof: `pi-agent:${res.provider}:${res.model}`,
             },
           };

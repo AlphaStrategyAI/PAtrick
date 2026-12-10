@@ -6,6 +6,7 @@ import type { Context, Hono } from 'hono';
 import { routes, saveEditDraftRequestSchema, type Json } from '@patrick/contracts';
 import { commandFingerprint, recordCommand, withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
 import { assertVaultWriteAllowed, requireVault } from '@patrick/integrations/vault/connection';
+import { withVaultDraftPublication } from '@patrick/integrations/vault/create-file';
 import type { EditIntentRequest, createVaultApi } from '@patrick/integrations/vault/drafts';
 import { pinVaultRoot } from '../../../../packages/integrations/vault/root-identity.js';
 import { assertDomainPermission, domainsWithPermission, snapshot, type Principal } from '../auth.js';
@@ -224,72 +225,74 @@ async function saveDraft(c: Context, ready: Ready): Promise<Response> {
     assertVaultWriteAllowed(db, vault);
     if (!pin.isCurrent()) throw new ApiError(409, 'CONFLICT', { reason: 'vault_root' });
   };
-  const destination = resolveInsideVault(vault.root_path, relativePath);
-  await ensurePhysicalAncestors(vault.root_path, dirname(destination), assertLive);
+  return withVaultDraftPublication(vault, async () => {
+    const destination = resolveInsideVault(vault.root_path, relativePath);
+    await ensurePhysicalAncestors(vault.root_path, dirname(destination), assertLive);
 
-  let previousStat: Stats | undefined;
-  const existingInfo = lstatSync(destination, { throwIfNoEntry: false });
-  if (existingInfo) {
-    if (existingInfo.isSymbolicLink() || !existingInfo.isFile()) {
-      throw new ApiError(403, 'FORBIDDEN', { reason: 'unsafe_path' });
-    }
-    const existing = await readRegularDraftFile(destination, assertLive);
-    previousStat = existing.stat;
-    if (parsed.data.expected_content_hash && sha256(existing.bytes) !== parsed.data.expected_content_hash) {
-      throw new ApiError(409, 'CONFLICT', { reason: 'content_hash' });
-    }
-  } else if (parsed.data.expected_content_hash) {
-    throw new ApiError(409, 'CONFLICT', { reason: 'content_hash' });
-  }
-
-  const stageDir = join(vault.root_path, '.patrick-staging');
-  await ensurePhysicalAncestors(vault.root_path, stageDir, assertLive);
-  const staged = join(stageDir, `draft-${randomUUID()}.md`);
-  let renamed = false;
-  try {
-    assertLive();
-    const handle = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-    try {
-      await handle.writeFile(bytes);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    assertLive();
-    assertPhysicalAncestors(vault.root_path, dirname(destination), assertLive);
-    const liveDest = lstatSync(destination, { throwIfNoEntry: false });
-    if (liveDest) {
-      if (liveDest.isSymbolicLink() || !liveDest.isFile()) {
+    let previousStat: Stats | undefined;
+    const existingInfo = lstatSync(destination, { throwIfNoEntry: false });
+    if (existingInfo) {
+      if (existingInfo.isSymbolicLink() || !existingInfo.isFile()) {
         throw new ApiError(403, 'FORBIDDEN', { reason: 'unsafe_path' });
       }
-      if (previousStat && !sameFileStat(previousStat, liveDest)) {
+      const existing = await readRegularDraftFile(destination, assertLive);
+      previousStat = existing.stat;
+      if (parsed.data.expected_content_hash && sha256(existing.bytes) !== parsed.data.expected_content_hash) {
         throw new ApiError(409, 'CONFLICT', { reason: 'content_hash' });
       }
-    } else if (previousStat) {
+    } else if (parsed.data.expected_content_hash) {
       throw new ApiError(409, 'CONFLICT', { reason: 'content_hash' });
     }
-    await rename(staged, destination);
-    renamed = true;
-  } finally {
-    if (!renamed) {
+
+    const stageDir = join(vault.root_path, '.patrick-staging');
+    await ensurePhysicalAncestors(vault.root_path, stageDir, assertLive);
+    const staged = join(stageDir, `draft-${randomUUID()}.md`);
+    let renamed = false;
+    try {
+      assertLive();
+      const handle = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
       try {
-        assertPhysicalAncestors(vault.root_path, stageDir, () => {});
-        await rm(staged, { force: true });
-      } catch {
-        // Never follow a modified staging parent during cleanup.
+        await handle.writeFile(bytes);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      assertLive();
+      assertPhysicalAncestors(vault.root_path, dirname(destination), assertLive);
+      const liveDest = lstatSync(destination, { throwIfNoEntry: false });
+      if (liveDest) {
+        if (liveDest.isSymbolicLink() || !liveDest.isFile()) {
+          throw new ApiError(403, 'FORBIDDEN', { reason: 'unsafe_path' });
+        }
+        if (previousStat && !sameFileStat(previousStat, liveDest)) {
+          throw new ApiError(409, 'CONFLICT', { reason: 'content_hash' });
+        }
+      } else if (previousStat) {
+        throw new ApiError(409, 'CONFLICT', { reason: 'content_hash' });
+      }
+      await rename(staged, destination);
+      renamed = true;
+    } finally {
+      if (!renamed) {
+        try {
+          assertPhysicalAncestors(vault.root_path, stageDir, () => {});
+          await rm(staged, { force: true });
+        } catch {
+          // Never follow a modified staging parent during cleanup.
+        }
       }
     }
-  }
 
-  const verified = await readRegularDraftFile(destination, assertLive);
-  return c.json(snapshot({ ...principal, domains: [rawIntent.data_domain] }, {
-    edit_id: rawIntent.edit_id,
-    vault_id: rawIntent.vault_id,
-    relative_path: relativePath,
-    content: parsed.data.content,
-    content_hash: sha256(verified.bytes),
-    updated_at: new Date(verified.stat.mtimeMs).toISOString(),
-  }, now(), db));
+    const verified = await readRegularDraftFile(destination, assertLive);
+    return c.json(snapshot({ ...principal, domains: [rawIntent.data_domain] }, {
+      edit_id: rawIntent.edit_id,
+      vault_id: rawIntent.vault_id,
+      relative_path: relativePath,
+      content: parsed.data.content,
+      content_hash: sha256(verified.bytes),
+      updated_at: new Date(verified.stat.mtimeMs).toISOString(),
+    }, now(), db));
+  });
 }
 
 async function check(c: Context, ready: Ready): Promise<Response> {

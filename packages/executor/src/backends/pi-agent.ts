@@ -8,7 +8,7 @@ import {
   type AgentToolResult,
   type StreamFn,
 } from '@earendil-works/pi-agent-core';
-import type { Api, AssistantMessage, Model, Usage as PiUsage } from '@earendil-works/pi-ai';
+import { normalizeContext, type Api, type AssistantMessage, type Model, type Usage as PiUsage } from '@earendil-works/pi-ai';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
@@ -17,6 +17,7 @@ import type { MarkdownWorkspaceStore, WorkspaceDocKind } from '@patrick/storage'
 import type { HarnessRpc } from '../harness-rpc.js';
 import { classifyQuotaError, isQuotaExceededError } from '../quota.js';
 import { chatOutputLimitField } from './http-llm.js';
+import type { HttpLlmConfig, HttpLlmProtocol } from './parse.js';
 
 export type PiAgentPricing = {
   inputMicrosPerMillion: number;
@@ -133,7 +134,7 @@ const EXPLICIT_PI_APIS: Partial<Record<Api, () => { streamSimple: StreamFn }>> =
   'openai-responses': openAIResponsesApi,
 };
 
-function resolveModel(config: PiAgentConfig): Model<Api> {
+export function resolvePiAgentModel(config: PiAgentConfig): Model<Api> {
   if (config.model) return config.model;
   const catalog = getModelsCatalog();
   const found = catalog.getModel(config.provider, config.modelId);
@@ -157,6 +158,35 @@ function resolveModel(config: PiAgentConfig): Model<Api> {
     contextWindow: 128_000,
     maxTokens: 4_096,
   };
+}
+
+const HTTP_PROBE_PROTOCOLS: Partial<Record<Api, HttpLlmProtocol>> = {
+  'anthropic-messages': 'anthropic', 'openai-completions': 'openai-chat', 'openai-responses': 'openai-responses',
+};
+
+/** A catalog check uses the same endpoint and protocol as the active Pi model. */
+export function piAgentHttpProbeConfig(config: PiAgentConfig): HttpLlmConfig | null {
+  if (!config.apiKey) return null;
+  const model = resolvePiAgentModel(config);
+  const protocol = HTTP_PROBE_PROTOCOLS[model.api];
+  return protocol ? { protocol, model: model.id, baseUrl: model.baseUrl, apiKey: config.apiKey, headers: model.headers } : null;
+}
+
+function piStream(config: PiAgentConfig): StreamFn {
+  const explicitApi = config.api && !config.model ? EXPLICIT_PI_APIS[config.api]?.() : undefined;
+  return (model, context, options) => explicitApi
+    ? explicitApi.streamSimple(model, context, options)
+    : getModelsCatalog().streamSimple(model, context, options);
+}
+
+export async function probePiAgent(config: PiAgentConfig, fetch: typeof globalThis.fetch, signal: AbortSignal): Promise<AssistantMessage> {
+  const context = normalizeContext({
+    messages: [{ role: 'user', content: 'Reply with OK.', timestamp: Date.now() }],
+  });
+  const stream = await piStream(config)(resolvePiAgentModel(config), context, {
+    apiKey: config.apiKey, fetch, signal, maxTokens: 64, maxRetries: 0, transport: 'sse', identity: { attribution: null },
+  });
+  return stream.result();
 }
 
 const VALID_KINDS = new Set<WorkspaceDocKind>(['knowledge', 'standard', 'candidate', 'case', 'other']);
@@ -362,19 +392,14 @@ export function createPiAgentBackend(config: PiAgentConfig) {
   const pricing = config.pricing ?? DEFAULT_PRICING;
 
   async function complete(options: PiAgentRunOptions): Promise<PiAgentResult> {
-    const model = resolveModel(config);
+    const model = resolvePiAgentModel(config);
     const resolvedModel = config.api === 'openai-completions' && !config.model
       ? { ...model, compat: {
         ...model.compat,
         maxTokensField: chatOutputLimitField(model.baseUrl),
       } }
       : model;
-    const catalog = getModelsCatalog();
-    const explicitApi = config.api && !config.model ? EXPLICIT_PI_APIS[config.api]?.() : undefined;
-    const effectiveStreamFn: StreamFn = options.streamFn
-      ?? ((model, context, streamOpts) => explicitApi
-        ? explicitApi.streamSimple(model, context, streamOpts)
-        : catalog.streamSimple(model, context, streamOpts));
+    const effectiveStreamFn = options.streamFn ?? piStream(config);
 
     const tools: AgentTool<Record<string, unknown>>[] = [];
     if (options.workspace) tools.push(...createWorkspaceTools(options.workspace));

@@ -38,6 +38,13 @@ type Edit = 'modify' | 'pause' | 'resume' | 'disconnect';
 const readerLifetimeMs = 30_000;
 const readerRefreshMs = 10_000;
 
+function repositoryRelativePath(input: string): string {
+  const path = input.trim();
+  if (!path || path.startsWith('/') || path.includes('://')) return path;
+  const parts = path.split('/').filter((part) => part && part !== '.');
+  return parts.join('/') || '.';
+}
+
 /** A capability response is current only for a bounded interval from request start. */
 function useDirectoryReader(enabled: boolean) {
   const { api, scope, accessGeneration } = useService();
@@ -139,6 +146,7 @@ function ScopedCollection() {
   const [token, setToken] = useState('');
   const [credentialRef, setCredentialRef] = useState<string>();
   const [frequency, chooseFrequency] = useState<string>('poll');
+  const [editFrequency, chooseEditFrequency] = useState<string>('poll');
   const [autoTrigger, setAutoTrigger] = useState(false);
   const [editAutoTrigger, setEditAutoTrigger] = useState(false);
   const [preview, showPreview] = useState<Preview>();
@@ -162,9 +170,10 @@ function ScopedCollection() {
   const log = useScopedSnapshot('getSourceReceipts', { id: source?.source_id }, receipts.parse,
     { enabled: !!source, refetchInterval: 10_000 });
 
-  const githubRepo = github.repo.trim();
+  const githubRepoInput = github.repo.trim();
+  const githubRepo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/iu.exec(githubRepoInput)?.[1] ?? githubRepoInput;
   const githubBranch = github.branch.trim();
-  const githubPath = github.path.trim();
+  const githubPath = repositoryRelativePath(github.path);
   const githubReady = Boolean(githubRepo && githubBranch && githubPath);
   const effectiveTarget = type === 'github'
     ? (githubReady ? `github://${githubRepo}@${githubBranch}/${githubPath}` : '')
@@ -180,7 +189,7 @@ function ScopedCollection() {
   async function stageToken() {
     if (!token.trim() || loading) return;
     setLoading(true);
-    setFailure(undefined);
+    clearPreview();
     try {
       const staged = await api.write('putSourceCredential', {}, { token }) as { credential_ref?: string };
       if (!staged.credential_ref) throw new ClientError('INVALID_RESPONSE');
@@ -284,18 +293,18 @@ function ScopedCollection() {
   function editInputFor(current: Source, action: Edit): Json {
     if (current.connector_type === 'directory' || current.connector_type === 'github') {
       return action === 'modify'
-        ? { action, frequency, has_trigger_rule: editAutoTrigger }
+        ? { action, frequency: editFrequency, has_trigger_rule: editAutoTrigger }
         : { action };
     }
     return action === 'modify'
-      ? { frequency, has_trigger_rule: editAutoTrigger }
+      ? { frequency: editFrequency, has_trigger_rule: editAutoTrigger }
       : null;
   }
 
   return <>
     {canPreview && <section className="card">
-      <h2>{t('collection.add')}</h2>
-      <p>{t('collection.previewHint')}</p>
+      <h2>{locale === 'zh' ? '添加采集来源' : 'Add a source'}</h2>
+      {(type === 'rss' || type === 'webpage') && <p>{t('collection.previewHint')}</p>}
       <form onSubmit={(event) => { void detect(event); }}>
         <label>{t('collection.type')}
           <select value={type} disabled={loading}
@@ -307,17 +316,24 @@ function ScopedCollection() {
         </label>
         {type === 'github' ? <>
           <label>{t('collection.repo')}
-            <input required maxLength={200} value={github.repo} disabled={loading}
+            <input required maxLength={200} value={github.repo} disabled={loading} placeholder="owner/repo"
+              aria-describedby="github-repository-hint"
               onChange={(event) => { setGithub({ ...github, repo: event.target.value }); clearPreview(); }} />
           </label>
+          <small id="github-repository-hint">{locale === 'zh'
+            ? '可填写 owner/repo 或 GitHub 仓库网址。'
+            : 'Enter owner/repo or a GitHub repository URL.'}</small>
           <label>{t('collection.branch')}
             <input required maxLength={200} value={github.branch} disabled={loading}
               onChange={(event) => { setGithub({ ...github, branch: event.target.value }); clearPreview(); }} />
           </label>
-          <label>{t('collection.path')}
-            <input required maxLength={1024} value={github.path} disabled={loading}
+          <label>{locale === 'zh' ? '仓库相对路径' : 'Repository-relative path'}
+            <input required maxLength={1024} value={github.path} disabled={loading} aria-describedby="github-path-hint"
               onChange={(event) => { setGithub({ ...github, path: event.target.value }); clearPreview(); }} />
           </label>
+          <small id="github-path-hint">{locale === 'zh'
+            ? '填写仓库内的文件或目录路径。填写 . 选择仓库根目录。'
+            : 'Enter a file or folder path in the repository. Use . for the repository root.'}</small>
           <label>{t('collection.token')}
             <input type="password" maxLength={4096} value={token} disabled={loading} autoComplete="new-password"
               onChange={(event) => setToken(event.target.value)} />
@@ -447,20 +463,20 @@ function ScopedCollection() {
       {owner && ['rss', 'webpage', 'directory', 'github'].includes(source.connector_type) && source.status !== 'disconnected' &&
         <div>{(['modify', source.status === 'enabled' ? 'pause' : 'resume', 'disconnect'] as const).map((action) =>
           <button key={action} type="button" onClick={() => {
-            chooseFrequency(source.frequency);
+            chooseEditFrequency(source.frequency);
             setEditAutoTrigger(Boolean(source.has_trigger_rule));
             edit(action);
           }}
             aria-pressed={operation === action}>{t(labels[action])}</button>)}</div>}
       {operation && source.status !== 'disconnected' && <>
         {operation === 'modify' && <>
-          <label>{t('collection.frequency')}<Frequency value={frequency} onChange={chooseFrequency} /></label>
+          <label>{t('collection.frequency')}<Frequency value={editFrequency} onChange={chooseEditFrequency} /></label>
           <label>
             <input type="checkbox" checked={editAutoTrigger} onChange={(event) => setEditAutoTrigger(event.target.checked)} />
             {' '}{triggerToggleLabel}
           </label>
         </>}
-        <SettingsChangeWizard key={[source.source_id, source.config_revision, operation, frequency, String(editAutoTrigger)].join(':')}
+        <SettingsChangeWizard key={[source.source_id, source.config_revision, operation, editFrequency, String(editAutoTrigger)].join(':')}
           operation={editOperationFor(source, operation)}
           targets={[{
             target: source.source_id,

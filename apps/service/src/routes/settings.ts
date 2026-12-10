@@ -9,6 +9,7 @@ import type { SqliteDatabase } from '@patrick/storage';
 import { assertPayloadHash, assertWriteOrigin, handle, readJson, routeId } from './http.js';
 import { oneValue } from './work.js';
 import type { createSettingsChanges } from '../settings/changes.js';
+import { registeredDeliveryTargets } from '../settings/delivery.js';
 import { runSettingsInspections, type InspectionLiveCheck } from '../settings/inspections.js';
 import type { ExecutorReadinessProbe } from '@patrick/executor/readiness';
 
@@ -19,7 +20,8 @@ export const settingsGroups = [
   { id: 'collection', operations: ['configure_source', 'enable_github_source'] },
   { id: 'materials', operations: ['connect_vault', 'change_vault', 'enable_work_directory', 'change_work_directory'] },
   { id: 'execution', operations: ['inspect_executor'] },
-  { id: 'operation', operations: ['inspect_host', 'set_connectivity_targets', 'repair_network', 'start_backup', 'start_restore'] },
+  { id: 'operation', operations: ['configure_github_delivery', 'disable_github_delivery', 'inspect_host',
+    'set_connectivity_targets', 'repair_network', 'start_backup', 'start_restore'] },
   { id: 'interaction', operations: ['set_feishu_connection', 'enable_feishu', 'disable_feishu', 'rebind_feishu',
     'rotate_feishu_credential'] },
   { id: 'preferences', operations: [] },
@@ -43,7 +45,8 @@ export function mountSettingsRoutes(app: Hono, ready: Ready): void {
       operation, registered: INSPECT_ONLY_OPERATIONS.has(operation) ? true : engine.isRegistered(operation),
       kind: INSPECT_ONLY_OPERATIONS.has(operation) ? 'inspect' : 'change',
       origin: originOf(db, principal, domain, operation),
-      targets: registeredTargets(db, principal, domain, operation, networkTargets, recoveryTargets),
+      targets: INSPECT_ONLY_OPERATIONS.has(operation) || engine.isRegistered(operation)
+        ? registeredTargets(db, principal, domain, operation, networkTargets, recoveryTargets) : [],
     })) }));
     return c.json(snapshot({ ...principal, domains: [domain] }, { groups }, now(), db));
   }));
@@ -177,9 +180,18 @@ function registeredTargets(db: SqliteDatabase, principal: Principal, domain: str
   if (operation === 'start_backup' || operation === 'start_restore') return recoveryTargets?.(principal, domain, operation) ?? [];
   if (operation === 'set_connectivity_targets') return connectivityTarget(db, principal, domain);
   if (operation === 'repair_network') return networkTargets?.(principal, domain) ?? [];
+  if (operation === 'configure_github_delivery') return registeredDeliveryTargets(db, principal, domain);
+  if (operation === 'disable_github_delivery') {
+    return registeredDeliveryTargets(db, principal, domain)
+      .filter((target) => target.status === 'enabled').map((target) => ({ ...target, input: null }));
+  }
   if (operation === 'connect_vault') return db.prepare(`SELECT v.vault_id AS target,c.device_id AS device,
     v.status,v.config_revision AS revision FROM vaults v JOIN vault_clients c ON c.vault_id=v.vault_id
     WHERE v.account_id=? AND v.data_domain=? AND v.status='awaiting_confirmation'
+    ORDER BY v.vault_id,c.device_id LIMIT 100`).all(principal.account_id, domain);
+  if (operation === 'change_vault') return db.prepare(`SELECT v.vault_id AS target,c.device_id AS device,
+    v.root_path AS label,v.status,v.config_revision AS revision FROM vaults v JOIN vault_clients c ON c.vault_id=v.vault_id
+    WHERE v.account_id=? AND v.data_domain=? AND v.status='connected'
     ORDER BY v.vault_id,c.device_id LIMIT 100`).all(principal.account_id, domain);
   if (operation === 'enable_feishu' || operation === 'disable_feishu') {
     return db.prepare(`SELECT connection_id AS target,NULL AS device,status,config_revision AS revision FROM channel_connections
@@ -203,6 +215,9 @@ function originOf(db: SqliteDatabase, principal: Principal, domain: string, oper
     return saved ? 'user' : 'suggested';
   }
   if (['inspect_executor', 'inspect_host', 'repair_network', 'start_backup', 'start_restore'].includes(operation)) return 'inherited';
+  if (operation === 'configure_github_delivery' || operation === 'disable_github_delivery') {
+    return registeredDeliveryTargets(db, principal, domain)[0]?.revision ? 'user' : 'suggested';
+  }
   if (operation === 'enable_github_source') return 'detected';
   if (operation === 'configure_source') {
     const sources = db.prepare('SELECT COUNT(*) AS n FROM source_configs WHERE account_id=? AND data_domain=?')

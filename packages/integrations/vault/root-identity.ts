@@ -28,5 +28,5 @@ export function pinVaultRoot(root: string, canonicalRoot: string, expected?: str
     }
   }
   if (expected !== undefined && expected !== identity) return null;
-  return { identity, isCurrent, matches };
+  return { identity, birthtimeNs: info.birthtimeNs.toString(), isCurrent, matches };
 }

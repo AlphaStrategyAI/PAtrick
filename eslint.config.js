@@ -6,6 +6,8 @@ export default tseslint.config(
   {
     ignores: [
       'node_modules/**',
+      '.worktrees/**',
+      '.superpowers/**',
       '**/dist/**',
       'test-results/**',
       'playwright-report/**',

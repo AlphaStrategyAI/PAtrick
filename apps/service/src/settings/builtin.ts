@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
+import { isAbsolute } from 'node:path';
 import { canonicalPayload, type Json } from '@patrick/contracts';
 import { encodeHubAnswer, type LocalHubPort } from '@patrick/integrations/autoloop/answers';
-import { confirmVault, inspectVault, loadVault, probeVaultConfirmation, VaultConfirmationBlocked } from '@patrick/integrations/vault/connection';
+import { canUseVaultLocation, confirmVault, inspectVault, loadVault, pinVaultLocation, probeVaultConfirmation, relocateVault, validateVaultRelocation,
+  VaultConfirmationBlocked, VaultRelocationBlocked } from '@patrick/integrations/vault/connection';
 import { createFeishuChannel, feishuConnectionId } from '../../../../packages/integrations/feishu/connection.js';
 import type { CredentialStore } from '@patrick/host';
 import type { SqliteDatabase } from '@patrick/storage';
@@ -19,6 +21,7 @@ export type FeishuLiveProbe = (input: Readonly<{
 const DEFAULT_FEISHU_CREDENTIAL_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 type Input = { db: SqliteDatabase; credentials: CredentialStore; now: () => Date; hub: () => LocalHubPort; host?: string;
+  localControlTrust?: boolean;
   /** The provider that holds the Feishu app secret; the session store is not one. */
   feishuCredentials?: CredentialStore;
   /** Optional live Feishu credential probe; without it, connections keep pending-tenant / NATIVE_PROBE_REQUIRED. */
@@ -49,8 +52,7 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
       validationId: proof.validation_id, objectRevision: proof.base_revision },
   );
 
-  function vaultFor(principal: Principal, draft: SettingsDraft) {
-    const id = device(draft.input);
+  function vaultFor(principal: Principal, draft: SettingsDraft, id = device(draft.input)) {
     const record = loadVault(db, draft.target);
     if (!record || record.account_id !== principal.account_id || record.data_domain !== draft.domain || record.capture_host !== host) denied();
     const client = db.prepare('SELECT device_id,mapping_revision FROM vault_clients WHERE vault_id=? AND device_id=?')
@@ -86,6 +88,59 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
       const check = await inspectVault(db, client.device_id, record.vault_id);
       const verified = check.status === 'connected' && check.collection_status === 'ready';
       return { verified, ...(!verified ? { issue: 'vault_recheck' } : {}) };
+    },
+  };
+
+  function vaultRelocationFor(principal: Principal, draft: SettingsDraft) {
+    const input = draft.input;
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2 ||
+        typeof input.root_path !== 'string' || input.root_path.length > 2048 || input.root_path.includes('\0') || !isAbsolute(input.root_path)) {
+      throw new ApiError(422, 'UNPROCESSABLE', { reason: 'settings_input' });
+    }
+    const { record, client } = vaultFor(principal, draft, device({ device_id: input.device_id }));
+    return { record, client, requestedPath: input.root_path, replacement: pinVaultLocation(input.root_path) };
+  }
+
+  const changedVault: SettingsHandler = {
+    binding(principal, draft) {
+      const { record, client, replacement } = vaultRelocationFor(principal, draft);
+      return { revision: record.config_revision, deviceId: client.device_id, identityId: host,
+        scopeHash: hash([record, client.mapping_revision, replacement ? [replacement.path, replacement.identity, replacement.birthtimeNs] : null]) };
+    },
+    async validate(principal, draft) {
+      const { record, replacement } = vaultRelocationFor(principal, draft);
+      return { valid: await validateVaultRelocation(db, record, replacement) };
+    },
+    authorize,
+    async apply(principal, draft, proof, beforeWrite) {
+      try {
+        const { record, client, replacement } = vaultRelocationFor(principal, draft);
+        if (record.config_revision !== proof.base_revision) throw new SettingsApplyBlocked('confirmation_changed');
+        const revision = await relocateVault(db, record, client, replacement, beforeWrite);
+        return { revision, effects: [{ item: 'vault_connection', outcome: 'applied', revision }] };
+      } catch (error) {
+        if (error instanceof VaultRelocationBlocked) throw new SettingsApplyBlocked(error.reason);
+        if (error instanceof ApiError && error.params.reason === 'settings_target') throw new SettingsApplyBlocked('binding_changed');
+        throw error;
+      }
+    },
+    async recheck(principal, draft, applied) {
+      const { record, client, requestedPath, replacement } = vaultRelocationFor(principal, draft);
+      if (record.config_revision !== applied.revision || replacement?.path !== record.root_path || replacement.identity !== record.root_identity) {
+        return { verified: false, issue: 'vault_recheck' };
+      }
+      const check = await inspectVault(db, client.device_id, record.vault_id);
+      if (check.status !== 'connected' || check.collection_status !== 'ready') return { verified: false, issue: 'vault_recheck' };
+      return { verified: true, assertProjectionCurrent: () => {
+        const current = loadVault(db, record.vault_id);
+        const mappingRevision = db.prepare('SELECT mapping_revision FROM vault_clients WHERE vault_id=? AND device_id=?')
+          .pluck().get(record.vault_id, client.device_id);
+        const path = pinVaultLocation(requestedPath);
+        if (!current || hash(current) !== hash(record) || mappingRevision !== client.mapping_revision || path?.path !== record.root_path ||
+            path.identity !== record.root_identity || path.birthtimeNs !== replacement.birthtimeNs || !canUseVaultLocation(path)) {
+          throw new SettingsApplyBlocked('vault_recheck');
+        }
+      } };
     },
   };
 
@@ -379,7 +434,9 @@ export function builtinSettingsHandlers(options: Input): Record<string, Settings
       return { verified, ...(!verified ? { issue: 'feishu_recheck' } : {}) };
     },
   };
-  return { connect_vault: existingVault, enable_feishu: enabledChannel, disable_feishu: disabledChannel,
+  // Repointing the root is supported by the loopback desk. Enrolled installations keep host-managed roots.
+  return { connect_vault: existingVault, ...(options.localControlTrust ? { change_vault: changedVault } : {}),
+    enable_feishu: enabledChannel, disable_feishu: disabledChannel,
     rebind_feishu: reboundChannel, rotate_feishu_credential: rotatedChannel, set_feishu_connection: configuredChannel };
 }
 

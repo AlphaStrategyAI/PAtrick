@@ -2,26 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { cp, link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { canonicalPayload } from '@patrick/contracts';
+import { canonicalPayload, type Json } from '@patrick/contracts';
 import { withImmediateTransaction, type SqliteDatabase } from '@patrick/storage';
-import { assertVaultWriteAllowed, requireVault } from './connection.js';
+import { assertVaultWriteAllowed, requireVault, vaultPreviouslyUsedRoot } from './connection.js';
 import { assertBoundRender, assertFailedReceiptCurrent, observeAdoptionProjection, supersedeAdoptionProjection,
   type AdoptionRender } from './adoption-projection.js';
-import { INDEX_PATH, indexSeedMatches, readIndexFile } from './index-proof.js';
+import { INDEX_PATH, indexSampleIsCurrent, indexSeedMatches, readIndexFile, readOwnedIndexSeed } from './index-proof.js';
+import { batchPath, PROJECTION_BATCH_FILES, projectionBatchMatches } from './projection-batch.js';
 import {
-  type IndexSnapshot, loadPublicationProof, projectionIntentId, publicationScope, sameIndex, sha256, writePublicationProof,
+  batchAtCurrentVault, batchName, currentVaultBatches, currentVaultIndexMatches, historicalVaultIndexMatches, indexBody, type IndexSnapshot,
+  loadPublicationProof, projectionIntentId, publicationScope, publishVaultFiles, sameIndex, sha256, storedProjectionManifest, writePublicationProof,
 } from './projection-publication.js';
 import { pinVaultRoot } from './root-identity.js';
 
-export const PROJECTION_BATCH_FILES = [
-  '知识/当前.md',
-  '生效标准/当前.md',
-  '候选标准/当前.md',
-  '案例/当前.md',
-  '知识.base',
-  '标准.base',
-  '知识关系.canvas',
-] as const;
+export { PROJECTION_BATCH_FILES } from './projection-batch.js';
 
 export type ProjectionRequest = {
   vaultId: string;
@@ -47,6 +41,8 @@ export type ProjectionResult = {
 
 const tails = new Map<string, Promise<void>>();
 const liveLocks = new Map<string, string>();
+type Publish = (write: () => Promise<void>) => Promise<void>;
+type PublishedBatch = { name: string; manifest?: Json };
 
 export async function projectVault(
   db: SqliteDatabase,
@@ -65,6 +61,11 @@ export async function projectVault(
     assertVaultWriteAllowed(db, vault);
     if (vault.status !== 'connected') throw new Error('CONFLICT');
     if (root && !root.isCurrent()) throw new Error('VAULT_ROOT_CHANGED');
+  };
+  const publish: Publish = async (write) => {
+    authorize();
+    if (input.adoptionRender) assertBoundRender(db, input);
+    await publishVaultFiles(vault, write);
   };
   authorize();
   // All views share the index. Serialize by Vault domain; the SQL row is also shared across processes.
@@ -120,10 +121,12 @@ export async function projectVault(
         filesystemFailure = failed;
         const batch = batchName(input.revision, projectionIntentId(vault, input));
         const index = indexBody(input.revision, batch);
-        const previous = pointer === null ? undefined : db.prepare(`SELECT intent_id FROM projection_pointers
-          WHERE data_domain=? AND view_kind=? AND projection_revision=?`).get(vault.data_domain, input.viewKind, pointer) as
-          { intent_id: string } | undefined;
-        const precedingBatch = pointer === null ? null : batchName(pointer, previous?.intent_id);
+        const previous = pointer === null ? undefined : currentVaultBatches(db, vault).find((row) => row.view_kind === input.viewKind);
+        const precedingBatch = previous && batchAtCurrentVault(previous, vault) ? {
+          name: batchName(previous.projection_revision, previous.intent_id),
+          // Automatic reconciliation leaves externally changed batches at their original paths.
+          ...(input.reconciliationRender ? { manifest: storedProjectionManifest(previous) } : {}),
+        } : null;
         if (!manifestComplete(input.files)) return failed();
         root = pinVaultRoot(vault.root_path, vault.physical_root, vault.root_identity);
         if (!root) return failed();
@@ -153,7 +156,7 @@ export async function projectVault(
         } else {
           if (pending && !sameIndex(live, pending.precedingIndex)) return failed();
           if (pending && await pathExists(batchPath(vault.root_path, batch)) &&
-              !await exactPublishedBatch(vault.root_path, batch, input.files)) return failed();
+              !await projectionBatchMatches(batchPath(vault.root_path, batch), manifest)) return failed();
           if (!await canReplaceIndex(db, vault, live)) {
             if (!pending && !input.adoptionRender) withImmediateTransaction(db, () => remember(db, vault, input, 'failed', 0, options.now));
             return failed();
@@ -177,23 +180,16 @@ export async function projectVault(
               if (actual.config_revision !== vault.config_revision || actual.connection_epoch !== vault.connection_epoch ||
                   !remember(db, vault, input, 'pending', 0, options.now, proof)) throw new Error('PROJECTION_SCOPE_CHANGED');
             });
-            await publishBatch(vault.root_path, batch, input.files, !pending && !input.adoptionRender && !input.reconciliationRender, () => {
-              authorize();
-              if (input.adoptionRender) assertBoundRender(db, input);
-            });
-            if (precedingBatch) await preserveBatch(vault.root_path, vault.isolation_root, vault.vault_id, precedingBatch, authorize);
-            authorize();
-            if (input.adoptionRender) assertBoundRender(db, input);
-            await publishIndex(destination, staged, live, vault.root_identity, () => {
-              authorize();
-              if (input.adoptionRender) assertBoundRender(db, input);
-            });
+            const allowLegacyRepair = vault.config_revision === 1 && !pending && !input.adoptionRender && !input.reconciliationRender;
+            await publishBatch(vault.root_path, batch, input.files, manifest, allowLegacyRepair, publish);
+            if (precedingBatch) await preserveBatch(vault.root_path, vault.isolation_root, vault.vault_id, precedingBatch, publish);
+            await publishIndex(destination, staged, live, vault.root_identity, publish);
           } finally {
             await removeStaged(staged);
           }
         }
         // Files are the publication receipt; a matching intention alone cannot advance the pointer.
-        if (!await exactPublishedBatch(vault.root_path, batch, input.files) || !root.isCurrent()) return failed();
+        if (!await projectionBatchMatches(batchPath(vault.root_path, batch), manifest) || !root.isCurrent()) return failed();
         const publishedIndex = await readIndexFile(destination, vault.root_identity);
         const moved = withImmediateTransaction(db, () => {
           authorize();
@@ -202,8 +198,8 @@ export async function projectVault(
           const actualPointer = currentPointer(db, vault.data_domain, input.viewKind);
           const actualScope = publicationScope(actual, input, actualPointer, manifest, index);
           const proof = loadPublicationProof(db, actualScope);
-          if (!proof || proof === 'conflict' || !sameIndex(publishedIndex, proof.publishedIndex) ||
-              actualPointer !== pointer || !remember(db, vault, input, 'current', 1, options.now)) return actualPointer;
+          if (!proof || proof === 'conflict' || !sameIndex(publishedIndex, proof.publishedIndex) || !indexSampleIsCurrent(destination, publishedIndex) ||
+              actualPointer !== pointer || !remember(db, vault, input, 'current', 1, options.now, canonicalPayload(proof))) return actualPointer;
           movePointer(db, vault.data_domain, input.viewKind, input.revision, projectionIntentId(vault, input), options.now);
           if (input.adoptionRender) observeAdoptionProjection(db, input, 'current', options.now);
           else if (input.editId) syncEditProjection(db, input.editId, input.revision, input.viewKind, options.now);
@@ -212,10 +208,14 @@ export async function projectVault(
         if (moved !== input.revision) return failed();
         if (precedingBatch) {
           try {
-            await removePreservedBatch(vault.root_path, vault.isolation_root, vault.vault_id, precedingBatch);
+            await removePreservedBatch(vault.root_path, vault.isolation_root, vault.vault_id, precedingBatch, async (write) => {
+              if (requireVault(db, vault.vault_id).connection_epoch !== vault.connection_epoch) return;
+              await publish(write);
+            });
           } catch (error) {
             // An old directory may remain after publication. A cleanup error cannot undo an already verified receipt.
-            if (!isProjectionIoFailure(error)) throw error;
+            if (!isProjectionIoFailure(error) && !(error instanceof Error &&
+              ['CONFLICT', 'RECOVERY_WRITE_BLOCKED'].includes(error.message))) throw error;
           }
         }
         return {
@@ -284,12 +284,12 @@ function lockHolder(db: SqliteDatabase, domain: string, viewKind: string): strin
   return row?.holder;
 }
 
-async function publishBatch(root: string, revision: string, files: Record<string, string>, allowLegacyRepair: boolean,
-  authorize: () => void): Promise<void> {
+async function publishBatch(root: string, revision: string, files: Record<string, string>, manifest: Json, allowLegacyRepair: boolean,
+  publish: Publish): Promise<void> {
   const destination = batchPath(root, revision);
   await assertPhysicalDirectory(dirname(destination));
   if (await pathExists(destination)) {
-    if (await exactPublishedBatch(root, revision, files)) return;
+    if (await projectionBatchMatches(destination, manifest)) return;
     if (!allowLegacyRepair) throw new Error('PROJECTION_BATCH_OCCUPIED');
     await assertPhysicalDirectory(destination);
   }
@@ -321,12 +321,14 @@ async function publishBatch(root: string, revision: string, files: Record<string
       await assertPhysicalDirectory(stagingParent);
       const quarantine = await mkdtemp(join(stagingParent, `batch-quarantine-${revision}-`));
       await assertPhysicalDirectory(quarantine);
-      authorize();
-      await rename(destination, join(quarantine, 'original'));
+      await publish(async () => {
+        await rename(destination, join(quarantine, 'original'));
+        await rename(staging, destination);
+      });
+    } else {
+      await publish(() => rename(staging, destination));
     }
-    authorize();
-    await rename(staging, destination);
-    if (!await exactPublishedBatch(root, revision, files)) throw new Error('PROJECTION_MANIFEST');
+    if (!await projectionBatchMatches(destination, manifest)) throw new Error('PROJECTION_MANIFEST');
   } finally {
     await removeStaged(staging, true);
   }
@@ -360,24 +362,26 @@ async function removeStaged(path: string, recursive = false): Promise<void> {
   }
 }
 
-async function preserveBatch(root: string, isolationRoot: string, vaultId: string, revision: string, authorize: () => void): Promise<void> {
-  const from = batchPath(root, revision);
-  if (!await batchDirectoryComplete(from)) return;
+async function preserveBatch(root: string, isolationRoot: string, vaultId: string, batch: PublishedBatch, publish: Publish): Promise<void> {
+  const from = batchPath(root, batch.name);
+  const complete = batch.manifest === undefined ? await batchDirectoryComplete(from) : await projectionBatchMatches(from, batch.manifest);
+  if (!complete) return;
   const container = await writableDirectory(await realpath(dirname(isolationRoot)), basename(isolationRoot));
   const safeIsolation = await writableDirectory(container, vaultId);
-  const destination = join(safeIsolation, revision);
+  const destination = join(safeIsolation, batch.name);
   if (await batchDirectoryComplete(destination) && await batchBytesMatch(from, destination)) return;
-  authorize();
-  await copyBatchToIsolation(from, safeIsolation, revision, authorize);
+  await copyBatchToIsolation(from, safeIsolation, batch.name, publish);
   if (!(await batchDirectoryComplete(destination)) || !(await batchBytesMatch(from, destination))) {
     throw new Error('PRESERVE_INCOMPLETE');
   }
 }
 
-async function removePreservedBatch(root: string, isolationRoot: string, vaultId: string, revision: string): Promise<void> {
-  const from = batchPath(root, revision);
-  const isolation = join(await realpath(dirname(isolationRoot)), basename(isolationRoot), vaultId, revision);
-  if (!await isBatchDirectory(from) || !await batchDirectoryComplete(isolation)) return;
+async function removePreservedBatch(root: string, isolationRoot: string, vaultId: string, batch: PublishedBatch, publish: Publish): Promise<void> {
+  const from = batchPath(root, batch.name);
+  const removable = batch.manifest === undefined ? await isBatchDirectory(from) : await projectionBatchMatches(from, batch.manifest);
+  if (!removable) return;
+  const isolation = join(await realpath(dirname(isolationRoot)), basename(isolationRoot), vaultId, batch.name);
+  if (!await batchDirectoryComplete(isolation)) return;
   const expected = new Set<string>(PROJECTION_BATCH_FILES);
   async function fullyPreserved(dir: string, prefix: string): Promise<boolean> {
     await assertPhysicalDirectory(dir);
@@ -394,7 +398,7 @@ async function removePreservedBatch(root: string, isolationRoot: string, vaultId
   }
   if (await fullyPreserved(from, '')) {
     await assertPhysicalDirectory(from);
-    await rm(from, { recursive: true });
+    await publish(() => rm(from, { recursive: true }));
   }
 }
 
@@ -441,7 +445,7 @@ async function copyBatchToIsolation(
   from: string,
   container: string,
   revision: string,
-  authorize: () => void,
+  publish: Publish,
 ): Promise<void> {
   await assertPhysicalDirectory(container);
   const destination = join(container, revision);
@@ -464,41 +468,29 @@ async function copyBatchToIsolation(
       await assertPhysicalDirectory(destination);
       const quarantine = await mkdtemp(join(container, `.patrick-isolation-quarantine-${revision}-`));
       await assertPhysicalDirectory(quarantine);
-      authorize();
-      await rename(destination, join(quarantine, 'original'));
+      await publish(async () => {
+        await rename(destination, join(quarantine, 'original'));
+        await rename(staging, destination);
+      });
+    } else {
+      await publish(() => rename(staging, destination));
     }
-    authorize();
-    await rename(staging, destination);
   } finally {
     await removeStaged(staging, true);
   }
 }
 
-function batchName(revision: number, intent?: string): string {
-  if (intent && /^vault-sync-[0-9a-f]{24}-[0-9]+$/.test(intent)) return intent;
-  return intent && /^intent_fact_[0-9a-f]{24}$/.test(intent) ? `standards-${intent}-${revision}` : String(revision);
-}
-
-function indexBody(revision: number, batch = batchName(revision)): string {
-  return `---\nkind: projection-index\nprojection_revision: ${revision}\n---\n\n当前批次：系统视图/批次/${batch}\n`;
-}
-
 async function canReplaceIndex(db: SqliteDatabase, vault: ReturnType<typeof requireVault>, index: IndexSnapshot): Promise<boolean> {
   if (!index) return true;
+  if (currentVaultIndexMatches(db, vault, index) || historicalVaultIndexMatches(db, vault, index)) return true;
   try {
-    if (await indexSeedMatches(vault.root_path, vault, index)) return true;
+    if (vault.config_revision === 1) return await indexSeedMatches(vault.root_path, vault, index);
+    const seed = await readOwnedIndexSeed(vault.root_path, vault, index);
+    return seed !== null && vaultPreviouslyUsedRoot(db, vault, vault.root_identity, seed.revision);
   } catch (error) {
     if (error instanceof Error && error.message === 'PROJECTION_INDEX_UNSAFE') return false;
     throw error;
   }
-  const previous = db.prepare(`SELECT b.projection_revision,b.intent_id FROM projection_batches b
-    JOIN projection_pointers p ON p.data_domain = b.data_domain AND p.view_kind = b.view_kind
-      AND p.projection_revision = b.projection_revision AND p.intent_id = b.intent_id
-    WHERE b.vault_id = ? AND b.data_domain = ? AND b.applied = 1`).all(vault.vault_id, vault.data_domain) as {
-    projection_revision: number; intent_id: string;
-  }[];
-  return previous.some(({ projection_revision, intent_id }) =>
-    index.sha256 === sha256(indexBody(projection_revision, batchName(projection_revision, intent_id))));
 }
 
 async function stageIndex(root: string, batch: string, body: string): Promise<string> {
@@ -520,18 +512,19 @@ async function stageIndex(root: string, batch: string, body: string): Promise<st
 }
 
 async function publishIndex(destination: string, staging: string, replacing: IndexSnapshot, rootIdentity: string,
-  authorize: () => void): Promise<void> {
+  publish: Publish): Promise<void> {
   await assertPhysicalDirectory(dirname(destination));
   await assertPhysicalDirectory(dirname(staging));
   if (!replacing) {
     // Publish the exact inode registered by the pending proof, without replacing a racing file.
-    authorize();
-    await link(staging, destination);
+    await publish(() => link(staging, destination));
   } else {
     const current = await readIndexFile(destination, rootIdentity);
     if (!sameIndex(current, replacing)) throw new Error('PROJECTION_INDEX_CONFLICT');
-    authorize();
-    await rename(staging, destination);
+    await publish(() => {
+      if (!indexSampleIsCurrent(destination, current)) throw new Error('PROJECTION_INDEX_CONFLICT');
+      return rename(staging, destination);
+    });
   }
   await syncIndexPublication(destination);
 }
@@ -547,50 +540,12 @@ async function syncIndexPublication(destination: string): Promise<void> {
   }
 }
 
-function batchPath(root: string, revision: string): string {
-  return join(root, '系统视图', '批次', String(revision));
-}
-
 async function pathExists(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return true;
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return false;
-    throw error;
-  }
-}
-
-async function exactPublishedBatch(root: string, revision: string, files: Record<string, string>): Promise<boolean> {
-  const batchRoot = batchPath(root, revision);
-  const expected: ReadonlySet<string> = new Set(PROJECTION_BATCH_FILES);
-  const seen = new Set<string>();
-  async function readTree(dir: string, prefix: string): Promise<boolean> {
-    if (!(await lstat(dir)).isDirectory() || (await realpath(dir)).normalize('NFC') !== dir.normalize('NFC')) return false;
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const name = prefix + entry.name;
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (![...expected].some((file) => file.startsWith(name + '/')) || !await readTree(path, name + '/')) return false;
-      } else {
-        if (!entry.isFile() || !expected.has(name)) return false;
-        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try {
-          const info = await file.stat();
-          const bytes = Buffer.from(files[name], 'utf8');
-          if (!info.isFile() || info.size !== bytes.byteLength || !(await file.readFile()).equals(bytes)) return false;
-        } finally {
-          await file.close();
-        }
-        seen.add(name);
-      }
-    }
-    return true;
-  }
-  try {
-    return await readTree(batchRoot, '') && seen.size === expected.size;
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(errorCode(error) ?? '')) return false;
     throw error;
   }
 }

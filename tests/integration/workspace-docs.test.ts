@@ -56,6 +56,7 @@ test('HTTP /api/v1/workspace/* routes enforce auth/origin, CRUD, optimistic conf
     webDistDir: null,
     hub: 'disabled',
     feishu: false,
+    env: {},
   });
   cleanups.push(() => server.close());
 
@@ -149,7 +150,11 @@ test('HTTP /api/v1/workspace/* routes enforce auth/origin, CRUD, optimistic conf
     body: '{}',
   });
   expect(syncRes.status).toBe(200);
-  expect((await syncRes.json() as { synced: number }).synced).toBeGreaterThanOrEqual(1);
+  // The watcher may have indexed the file before the manual request.
+  expect(await syncRes.json()).toMatchObject({ total: 2, removed: 0 });
+  const externalSearch = await fetch(`${server.url}/api/v1/workspace/search?q=directly`, { headers: { cookie } });
+  expect(externalSearch.status).toBe(200);
+  expect(await externalSearch.json()).toMatchObject({ results: [{ path: 'knowledge/external.md' }] });
 
   const delRes = await fetch(
     `${server.url}/api/v1/workspace/doc?path=${encodeURIComponent('standards/api-design.md')}&expected_sha256=${saved1.sha256}`,
@@ -421,4 +426,31 @@ test('keeps an existing safe default symlink and rejects a protected target on r
   expect(await (await restarted.request('setup/workspace')).json()).toEqual(unavailable);
   await expectWorkspaceError(await restarted.request('workspace/docs'), 503, 'WORKSPACE_DIRECTORY_UNAVAILABLE');
   expect(existsSync(join(dataDir, 'credentials', 'knowledge'))).toBe(false);
+});
+
+test('restores the current safe default symlink while a custom directory is active', async () => {
+  const dataDir = tempDir('patrick-ws-restore-linked-default-');
+  const directory = join(dataDir, 'workspace');
+  const original = tempDir('patrick-ws-old-default-');
+  const replacement = tempDir('patrick-ws-new-default-');
+  const custom = tempDir('patrick-ws-selected-');
+  symlinkSync(original, directory, 'dir');
+  writeFileSync(join(original, 'old.md'), '# Previous default');
+  writeFileSync(join(replacement, 'new.md'), '# Current default');
+
+  const server = await startWorkspaceServer(dataDir);
+  const client = await workspaceClient(server);
+  expect((await client.put('setup/workspace', { directory: custom })).status).toBe(200);
+  rmSync(directory);
+  symlinkSync(join(dataDir, 'credentials'), directory, 'dir');
+  await expectWorkspaceError(await client.put('setup/workspace', { directory: null }), 422, 'UNPROCESSABLE', 'directory_unavailable');
+  expect(await (await client.request('setup/workspace')).json()).toMatchObject({ directory: realpathSync(custom) });
+
+  rmSync(directory);
+  symlinkSync(replacement, directory, 'dir');
+  const restored = await client.put('setup/workspace', { directory: null });
+  expect(restored.status).toBe(200);
+  expect(await restored.json()).toEqual({ directory, configured_directory: null, available: true, editable: true });
+  expect(await (await client.request('workspace/doc?path=new.md')).json()).toMatchObject({ content: '# Current default' });
+  expect(readFileSync(join(original, 'old.md'), 'utf8')).toBe('# Previous default');
 });

@@ -1,7 +1,7 @@
 ---
 title: "测试矩阵、发布证据与双平台 CI"
 category: operations
-updated: 2026-12-09
+updated: 2026-12-10
 sources:
   - .github/workflows/ci.yml
   - .github/workflows/release-desktop.yml
@@ -14,6 +14,8 @@ sources:
   - tests/unit/zero-friction-install.test.ts
   - tests/unit/local-setup.test.ts
   - tests/integration/workspace-docs.test.ts
+  - tests/e2e/settings.config.ts
+  - docs/plans/PAtrick-设置端到端验收与修复.md
 tags: [testing, ci, verification, vitest, github-actions]
 ---
 
@@ -33,6 +35,7 @@ npm run test:t00                  # node:test 执行 T00 锁定设计输入与 r
 npm run test:unit                 # Vitest 单元测试（含 zero-friction-install、wiki-and-skills、desktop-macos 等）
 npm run test:contract             # 协议与事件契约测试
 npm run test:integration          # HTTP/SQLite/编排/E2E 集成测试
+npm run test:settings:e2e         # 生产 Web 构建 + Chromium 对真实本机服务的设置流程
 npm run test:recovery             # 恢复与隔离门禁测试（T22/T25）
 node scripts/doctor.mjs --json    # 只读宿主环境检查（ok: true）
 for dir in release-evidence/*/; do node scripts/check-release-evidence.mjs "$dir"; done
@@ -42,7 +45,9 @@ for dir in release-evidence/*/; do node scripts/check-release-evidence.mjs "$dir
 
 - **触发条件**：`ci.yml` 覆盖所有 `pull_request` 及推送至 `main`；`release-desktop.yml` 支持 `workflow_dispatch` 与 `v*` 标签构建桌面/standalone 分发制品。
 - **并发与矩阵配置**：`fail-fast: false`，并行运行 **`verify (ubuntu-latest, 26.13.0)`** 与 **`verify (macos-latest, 26.13.0)`**（Node `26.13.0`）。
-- **步骤流水线**：`npm ci` → `npm run lint` → `npm run typecheck` → `T00 native contract` → `Unit tests` → `Contract tests` → `Integration tests` → `Recovery tests` → `Release evidence`。
+- **步骤流水线**：`npm ci` → `npm run lint` → `npm run typecheck` → `T00 native contract` → `Unit tests` → 准备固定 Hub 版本 → `Contract tests` → `Integration tests` → `Recovery tests` → `Release evidence`。
+- 契约和集成套件通过 `PATRICK_AUTOLOOP_SRC` 共用经过提交与文件摘要校验的 Hub 源码。准备源码在业务用例计时之前完成。本机静态检查与 Vitest 排除 `.worktrees/` 和 `.superpowers/` 内的其他检出。
+- Linux CI 在恢复测试后安装 Chromium，运行设置端到端测试。测试启动独立的回环服务并使用临时数据目录，外部协议可使用本机供应商替身。各分组的配置动作和下游证据见[设置验收清单](../../docs/plans/PAtrick-设置端到端验收与修复.md)。
 - **Node 26 兼容验证（额外防御）**：后端源码与测试可执行以下过滤检查确认无不可擦除语法：
   ```sh
   ./node_modules/.bin/tsc --noEmit --erasableSyntaxOnly 2>&1 | grep -v "^apps/web/" || true

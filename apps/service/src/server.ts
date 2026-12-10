@@ -544,6 +544,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
         connectorCredentials,
         backend: options.backend,
         githubFetch: options.githubFetch,
+        inspectConnectivity: localSetup,
         feishu: feishuCredentials ? { credentials: feishuCredentials, workbenchBaseUrl: origin } : null,
         sourcePollMs: pollMs.sources,
         workPollMs: pollMs.work,

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { beforeAll, expect, test } from 'vitest';
 import { issueBootstrapTicket, issueCallerSession } from '../../apps/service/src/auth.js';
 import { createConsultationApi } from '../../packages/domain/src/consultations.js';
 import { fixedConsultationQuoteHash, type ConsultationBackend } from '../../packages/executor/src/consultation.js';
@@ -11,9 +11,14 @@ import { CONSULTATION_RULE, type HubClient, type HubEventAck } from '../../packa
 import { createConsultationRouting } from '../../packages/integrations/autoloop/consultation-routing.js';
 import { startConsultationWorker } from '../../packages/integrations/autoloop/consultation-runtime.js';
 import { openDatabase } from '../../packages/storage/src/database.js';
-import { startPinnedHub, type PinnedHub } from './pinned-hub.js';
+import { pinnedAutoloopSource, startPinnedHub, type PinnedHub } from './pinned-hub.js';
 
 type Send = Parameters<ConsultationBackend['send']>[0];
+
+// Resolve the pinned source before the selected cases start their local Hub interactions.
+beforeAll(() => {
+  pinnedAutoloopSource();
+}, 60_000);
 
 test('a paused Hub records a lost POST but does not dispatch until the owner explicitly replays it', async () => {
   const fx = await fixture();

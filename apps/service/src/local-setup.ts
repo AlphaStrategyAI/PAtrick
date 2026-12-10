@@ -11,7 +11,7 @@ import {
   type HttpLlmProtocol,
 } from '@patrick/executor/http-llm';
 import { detectLocalCli, envWithManagedToolsPath } from '@patrick/executor/local-cli';
-import { piAgentConfigFromEnv, type PiAgentConfig } from '@patrick/executor/pi-agent';
+import { piAgentConfigFromEnv, probePiAgent, resolvePiAgentModel, type PiAgentConfig } from '@patrick/executor/pi-agent';
 import { classifyQuotaError, isQuotaExceededError } from '@patrick/executor/quota';
 import type { BackendId } from '@patrick/executor/types';
 import type { ConnectorCredentialStore, CredentialStore } from '@patrick/host';
@@ -95,6 +95,7 @@ export type StoredAiBackendConfig = {
   modelId: string;
   baseUrl: string | null;
   protocol: string | null;
+  piCatalogApi?: Api;
   command: string | null;
   args: string[];
   /** Opaque `conn_*` reference into ConnectorCredentialStore (0600 file). Never holds plaintext secret. */
@@ -235,6 +236,10 @@ function toPiApi(protocol: HttpLlmProtocol): Api {
   return 'openai-completions';
 }
 
+function piProtocolName(api: Api): string {
+  return api === 'openai-completions' ? 'openai-chat' : api;
+}
+
 function providerPreset(provider: string): AiProviderPreset | undefined {
   return AI_PROVIDER_PRESETS.find((preset) => preset.id !== 'custom'
     && preset.provider === (provider === 'gemini' ? 'google' : provider));
@@ -264,19 +269,24 @@ function resolveCommand(input: Partial<SetupSaveAiInput>, backend: StoredAiBacke
 function resolveAiMetadata(
   input: SetupSaveAiInput,
   existing: StoredAiBackendConfig | null,
+  catalogRoute?: { api: Api; baseUrl: string },
 ): Omit<StoredAiBackendConfig, 'credentialRef' | 'updatedAt'> {
   const { backend } = input;
   const preset = AI_PROVIDER_PRESETS.find((candidate) => candidate.id === input.preset_id);
   const provider = (input.provider?.trim() || preset?.provider || existing?.provider || 'openai').toLowerCase();
   const prior = existing?.provider.toLowerCase() === provider ? existing : null;
   const defaults = providerPreset(provider);
-  const protocol = normalizeHttpProtocol(input.protocol ?? preset?.protocol ?? prior?.protocol ?? defaults?.protocol, provider);
+  const requestedProtocol = input.protocol ?? preset?.protocol ?? prior?.protocol ?? defaults?.protocol;
+  const protocol = normalizeHttpProtocol(requestedProtocol, provider);
   const command = resolveCommand(input, backend, existing);
   const isCli = CLI_BACKENDS.has(backend);
-  const baseUrl = isCli ? prior?.baseUrl ?? null : normalizeApiBase(
-    input.base_url !== undefined ? input.base_url : preset?.base_url ?? prior?.baseUrl ?? defaults?.base_url,
-    protocol,
-  );
+  const requestedBase = input.base_url !== undefined ? input.base_url : preset?.base_url ?? prior?.baseUrl ?? defaults?.base_url;
+  const retainedCatalogApi = backend === 'pi' && prior?.piCatalogApi && requestedProtocol === prior.protocol
+    && (requestedBase === prior.baseUrl || toPiApi(protocol) !== prior.piCatalogApi) ? prior.piCatalogApi : undefined;
+  const piCatalogApi = catalogRoute?.api ?? retainedCatalogApi;
+  const baseUrl = isCli ? prior?.baseUrl ?? null : piCatalogApi
+    ? normalizeHttpUrl(catalogRoute?.baseUrl ?? requestedBase)
+    : normalizeApiBase(requestedBase, protocol);
   const modelId = input.model_id?.trim() ?? preset?.default_model ?? prior?.modelId ?? defaults?.default_model ?? '';
   if (!isCli && (!modelId || !baseUrl)) {
     throw new Error('INVALID_AI_CONFIG: base_url and model_id are required');
@@ -284,7 +294,8 @@ function resolveAiMetadata(
   return {
     backend, provider, modelId, baseUrl, command,
     presetId: input.preset_id !== undefined ? input.preset_id : prior?.presetId ?? null,
-    protocol: protocol === 'anthropic' ? 'anthropic-messages' : protocol,
+    protocol: piCatalogApi ? piProtocolName(piCatalogApi) : protocol === 'anthropic' ? 'anthropic-messages' : protocol,
+    ...(piCatalogApi ? { piCatalogApi } : {}),
     args: input.args ?? (existing?.backend === backend ? existing.args : []),
   };
 }
@@ -315,6 +326,7 @@ export function readStoredAiConfig(db: SqliteDatabase): StoredAiBackendConfig | 
     modelId: typeof parsed.modelId === 'string' ? parsed.modelId : '',
     baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl ? parsed.baseUrl : null,
     protocol: typeof parsed.protocol === 'string' && parsed.protocol ? parsed.protocol : null,
+    ...(typeof parsed.piCatalogApi === 'string' && parsed.piCatalogApi ? { piCatalogApi: parsed.piCatalogApi } : {}),
     command: typeof parsed.command === 'string' && parsed.command ? parsed.command : null,
     args: Array.isArray(parsed.args) ? parsed.args.filter((v): v is string => typeof v === 'string') : [],
     credentialRef: typeof parsed.credentialRef === 'string' && parsed.credentialRef ? parsed.credentialRef : null,
@@ -355,13 +367,14 @@ export function saveStoredAiConfig(
   input: SetupSaveAiInput,
   now: () => Date = () => new Date(),
   env: NodeJS.ProcessEnv = process.env,
+  catalogRoute?: { api: Api; baseUrl: string },
 ): StoredAiBackendConfig {
   if (!VALID_BACKENDS.has(input.backend)) {
     throw new Error(`INVALID_AI_CONFIG: unsupported backend ${String(input.backend)}`);
   }
 
   const existing = readStoredAiConfig(db);
-  const metadata = resolveAiMetadata(input, existing);
+  const metadata = resolveAiMetadata(input, existing, catalogRoute);
   const key = input.api_key?.trim();
   const retainedRef = existing && !input.clear_api_key && sameApiBase(existing, metadata) ? existing.credentialRef : null;
   if (!CLI_BACKENDS.has(input.backend) && !key && !input.clear_api_key && !credentialText(retainedRef, credentials)
@@ -403,15 +416,20 @@ export function clearStoredAiConfig(db: SqliteDatabase, credentials: ConnectorCr
   return res.changes > 0;
 }
 
-type ApiDestination = Pick<StoredAiBackendConfig, 'provider' | 'baseUrl' | 'protocol'>;
+type ApiDestination = Pick<StoredAiBackendConfig, 'provider' | 'baseUrl' | 'protocol' | 'piCatalogApi'>;
+
+function credentialScopeBase(config: ApiDestination, provider: string, fallback: string | undefined): string | null {
+  return config.piCatalogApi
+    ? normalizeHttpUrl(config.baseUrl)
+    : normalizeApiBase(config.baseUrl ?? fallback, normalizeHttpProtocol(config.protocol, provider));
+}
 
 function sameApiBase(previous: ApiDestination, current: ApiDestination): boolean {
   const provider = current.provider.toLowerCase();
   if (previous.provider.toLowerCase() !== provider) return false;
   try {
     const fallback = providerPreset(provider)?.base_url;
-    return normalizeApiBase(previous.baseUrl ?? fallback, normalizeHttpProtocol(previous.protocol, provider))
-      === normalizeApiBase(current.baseUrl ?? fallback, normalizeHttpProtocol(current.protocol, provider));
+    return credentialScopeBase(previous, provider, fallback) === credentialScopeBase(current, provider, fallback);
   } catch {
     return false;
   }
@@ -429,9 +447,10 @@ function readEnvironmentApiKey(destination: ApiDestination, env: NodeJS.ProcessE
   const envProvider = declaredProvider === 'gemini' ? 'google' : declaredProvider;
   const routeToken = env[env.PATRICK_MODEL_TOKEN_ENV?.trim() || 'PATRICK_MODEL_TOKEN']?.trim();
   const routeBase = env.PATRICK_MODEL_BASE_URL?.trim();
+  const { piCatalogApi } = destination;
   if (routeToken && routeBase && (!envProvider || envProvider === provider)) {
     const routeProtocol = env.PATRICK_MODEL_API ?? env.PATRICK_MODEL_PROTOCOL ?? httpLlmConfigFromEnv(env)?.protocol ?? null;
-    if (sameApiBase({ provider, baseUrl: routeBase, protocol: routeProtocol }, destination)) return routeToken;
+    if (sameApiBase({ provider, baseUrl: routeBase, protocol: routeProtocol, piCatalogApi }, destination)) return routeToken;
   }
 
   let key: string | undefined;
@@ -447,7 +466,7 @@ function readEnvironmentApiKey(destination: ApiDestination, env: NodeJS.ProcessE
   const preset = providerPreset(provider);
   const baseUrl = providerBase?.trim() || preset?.base_url || null;
   const protocol = preset?.protocol ?? null;
-  if (!sameApiBase({ provider, baseUrl, protocol }, destination)) return undefined;
+  if (!sameApiBase({ provider, baseUrl, protocol, piCatalogApi }, destination)) return undefined;
   return key?.trim() || (!routeBase && (envProvider ?? 'openai') === provider ? routeToken : undefined);
 }
 
@@ -479,6 +498,12 @@ function localCliBackend(backend: BackendId, env: NodeJS.ProcessEnv, command?: s
   return { kind: 'local-cli', backend, executorOptions: { env, ...(command ? { commands: { [backend]: command } } : {}) } };
 }
 
+function catalogPiConfig(settings: ApiDestination & { modelId: string }, apiKey: string): PiAgentConfig {
+  const config = { provider: settings.provider, modelId: settings.modelId, baseUrl: settings.baseUrl ?? undefined, apiKey };
+  const api = settings.piCatalogApi;
+  return api && api !== resolvePiAgentModel(config).api ? { ...config, api } : config;
+}
+
 export function storedAiToWorkBackend(
   stored: StoredAiBackendConfig,
   credentials: CredentialStore | ConnectorCredentialStore | undefined,
@@ -503,6 +528,7 @@ export function storedAiToWorkBackend(
   const apiKey = readStoredApiKey(stored, credentials, env) || (isLoopbackHttpUrl(stored.baseUrl) ? 'local' : undefined);
   if (!apiKey) return null;
   try {
+    if (stored.backend === 'pi' && stored.piCatalogApi) return { kind: 'pi-agent', config: catalogPiConfig(stored, apiKey) };
     const config = apiHttpConfig(stored, apiKey);
     if (stored.backend === 'http-llm') return config ? { kind: 'http-llm', config } : null;
     // The SDK adds its protocol path. The probe instead sends directly to the same endpoint.
@@ -675,6 +701,7 @@ export async function adoptDetectedEnvConfig(
   }
   const piCfg = piAgentConfigFromEnv(env);
   if (piCfg && (preferred === 'pi' || preferred === 'pi-agent' || !httpLlmConfigFromEnv(env))) {
+    const catalogRoute = piCfg.api ? undefined : resolvePiAgentModel(piCfg);
     return saveStoredAiConfig(db, credentials, {
       backend: 'pi',
       preset_id: providerPreset(piCfg.provider)?.id,
@@ -683,7 +710,7 @@ export async function adoptDetectedEnvConfig(
       base_url: piCfg.baseUrl,
       protocol: piCfg.api ?? null,
       api_key: piCfg.apiKey ?? null,
-    }, now);
+    }, now, env, catalogRoute);
   }
   const httpCfg = httpLlmConfigFromEnv(env);
   if (httpCfg) {
@@ -857,6 +884,26 @@ function probeResponseMatches(protocol: HttpLlmProtocol, body: unknown): boolean
   return Array.isArray(payload.choices);
 }
 
+function probeHttpFailure(status: number, text: string, provider: string): [TestAiConnectionResult['status'], string] {
+  const quota = classifyQuotaError({ statusCode: status, message: text, provider });
+  if (isQuotaExceededError(quota) || status === 402) {
+    return ['quota_exceeded', `API quota exceeded (HTTP ${status})`];
+  }
+  if (status === 401 || status === 403) {
+    return ['invalid_key', `Authentication rejected (HTTP ${status}). Check the API key, endpoint, and permissions.`];
+  }
+  if (status === 429) return ['unreachable', 'API rate limit reached (HTTP 429). Try again later.'];
+  if (status >= 400 && status < 500) {
+    const upstream = parseJsonSafe<Record<string, unknown>>(text)?.error;
+    if (upstream && typeof upstream === 'object' && 'param' in upstream
+      && (upstream.param === 'max_tokens' || upstream.param === 'max_completion_tokens' || upstream.param === 'max_output_tokens')) {
+      return ['invalid_config', `The API rejected ${upstream.param} (HTTP ${status}). Check model and protocol compatibility.`];
+    }
+    return ['invalid_config', `API request rejected (HTTP ${status}). Check the base URL, protocol, and model id.`];
+  }
+  return ['unreachable', `API endpoint unavailable (HTTP ${status})`];
+}
+
 function cliProbeFailure(error: string | null): string {
   if (error === 'aborted') return 'Connection test cancelled';
   if (error?.startsWith('timeout ')) return 'CLI version check timed out';
@@ -927,20 +974,41 @@ export async function testAiBackendConnection(
     ...result(status, detail), credential_source: credentialSource,
   });
   const key = providedKey || savedKey || envKey || (isLoopbackHttpUrl(metadata.baseUrl) ? 'local' : undefined);
-  const config = key ? apiHttpConfig(metadata, key) : null;
-  if (!config) return apiResult('invalid_config', 'Base URL, model id, and API key are required for connection test');
-
-  const prompt = 'Reply with OK.';
-  const messages = [{ role: 'user', content: prompt }];
-  const payload = config.protocol === 'anthropic'
-    ? { model, max_tokens: 64, messages }
-    : config.protocol === 'openai-responses'
-      ? { model, input: prompt, max_output_tokens: 64 }
-      : { model, [chatOutputLimitField(config.baseUrl)]: 64, messages };
+  if (!key) return apiResult('invalid_config', 'Base URL, model id, and API key are required for connection test');
   const timeout = AbortSignal.timeout(15_000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   try {
-    const response = await (options.fetchImpl ?? globalThis.fetch)(resolveHttpLlmEndpoint(config), {
+    if (metadata.piCatalogApi) {
+      let httpStatus: number | undefined;
+      const completion = await probePiAgent(catalogPiConfig(metadata, key), async (request, init) => {
+        const response = await fetchImpl(request, { ...init, signal, redirect: 'error' });
+        httpStatus = response.status;
+        return response;
+      }, signal);
+      signal.throwIfAborted();
+      if (completion.stopReason !== 'error' && completion.stopReason !== 'aborted') {
+        return apiResult('ok', httpStatus === undefined ? 'Connected' : `Connected (HTTP ${httpStatus})`);
+      }
+      if (httpStatus !== undefined && httpStatus >= 400) {
+        return apiResult(...probeHttpFailure(httpStatus, completion.errorMessage ?? '', provider));
+      }
+      if (httpStatus !== undefined && httpStatus >= 200 && httpStatus < 300) {
+        return apiResult('invalid_config', 'The endpoint returned an unexpected response. Check the base URL and protocol.');
+      }
+      return apiResult('unreachable', connectionFailure(null));
+    }
+
+    const config = apiHttpConfig(metadata, key);
+    if (!config) return apiResult('invalid_config', 'Base URL, model id, and API key are required for connection test');
+    const prompt = 'Reply with OK.';
+    const messages = [{ role: 'user', content: prompt }];
+    const payload = config.protocol === 'anthropic'
+      ? { model, max_tokens: 64, messages }
+      : config.protocol === 'openai-responses'
+        ? { model, input: prompt, max_output_tokens: 64 }
+        : { model, [chatOutputLimitField(config.baseUrl)]: 64, messages };
+    const response = await fetchImpl(resolveHttpLlmEndpoint(config), {
       method: 'POST',
       headers: buildHttpLlmHeaders(config),
       body: JSON.stringify(payload),
@@ -948,29 +1016,12 @@ export async function testAiBackendConnection(
       redirect: 'error',
     });
     const text = await response.text();
-    const body = parseJsonSafe<Record<string, unknown>>(text);
     if (response.ok) {
-      return probeResponseMatches(config.protocol, body)
+      return probeResponseMatches(config.protocol, parseJsonSafe(text))
         ? apiResult('ok', `Connected (HTTP ${response.status})`)
         : apiResult('invalid_config', 'The endpoint returned an unexpected response. Check the base URL and protocol.');
     }
-    const quota = classifyQuotaError({ statusCode: response.status, message: text, provider });
-    if (isQuotaExceededError(quota) || response.status === 402) {
-      return apiResult('quota_exceeded', `API quota exceeded (HTTP ${response.status})`);
-    }
-    if (response.status === 401 || response.status === 403) {
-      return apiResult('invalid_key', `Authentication rejected (HTTP ${response.status}). Check the API key, endpoint, and permissions.`);
-    }
-    if (response.status === 429) return apiResult('unreachable', 'API rate limit reached (HTTP 429). Try again later.');
-    if (response.status >= 400 && response.status < 500) {
-      const upstream = body?.error;
-      if (upstream && typeof upstream === 'object' && 'param' in upstream
-        && (upstream.param === 'max_tokens' || upstream.param === 'max_completion_tokens' || upstream.param === 'max_output_tokens')) {
-        return apiResult('invalid_config', `The API rejected ${upstream.param} (HTTP ${response.status}). Check model and protocol compatibility.`);
-      }
-      return apiResult('invalid_config', `API request rejected (HTTP ${response.status}). Check the base URL, protocol, and model id.`);
-    }
-    return apiResult('unreachable', `API endpoint unavailable (HTTP ${response.status})`);
+    return apiResult(...probeHttpFailure(response.status, text, provider));
   } catch (error) {
     if (options.signal?.aborted) return apiResult('unreachable', 'Connection test cancelled');
     if (timeout.aborted) return apiResult('unreachable', 'API connection test timed out after 15 seconds');

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { sourceEntrySchema, vaultConnectionSchema, vaultInitResultSchema } from '@patrick/contracts/resources';
+import { Link } from 'react-router';
+import { settingsDashboardSchema, sourceEntrySchema, vaultConnectionSchema, vaultInitResultSchema } from '@patrick/contracts/resources';
 import { z } from 'zod';
 import { asClientError, useScopedSnapshot, useService } from '../../api/query.js';
 import { LocalizedError } from '../../components/shared.js';
@@ -20,7 +21,7 @@ const facetKeys: Record<string, MessageKey> = {
 };
 type Directory = z.infer<typeof sourceEntrySchema>;
 type Vault = z.infer<typeof vaultPage>['items'][number];
-type PendingVaultInit = { vaultId: string; deviceId: string; revision: number; rootPath: string };
+type SettingsOperation = z.infer<typeof settingsDashboardSchema>['groups'][number]['operations'][number];
 
 /** The work materials of the account: the approved work directory and the Vault.
  *
@@ -28,13 +29,16 @@ type PendingVaultInit = { vaultId: string; deviceId: string; revision: number; r
  * never reads as a missing library.
  */
 export function WorkMaterials() {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
+  const { scope, scopeOperations } = useService();
   const queryClient = useQueryClient();
   const sources = useScopedSnapshot('listSources', {}, sourcePage.parse);
   const vaults = useScopedSnapshot('listVaults', {}, vaultPage.parse);
-  const [pendingInit, setPendingInit] = useState<PendingVaultInit | null>(null);
+  const settings = useScopedSnapshot('getSettings', {}, settingsDashboardSchema.parse);
+  const operations = settings.data?.data.groups.find((item) => item.id === 'materials')?.operations ?? [];
   const directories = (sources.data?.data.items ?? []).filter((item) => item.connector_type === 'directory');
-  const vault = vaults.data?.data.items[0];
+  const vault = vaults.data?.data.items.find((item) => item.data_domain === scope?.data_domain);
+  const owner = scopeOperations.includes('owner');
   function invalidateVaultQueries() {
     void vaults.refetch();
     void queryClient.invalidateQueries({
@@ -46,33 +50,33 @@ export function WorkMaterials() {
     <section className="card" aria-label={t('materials.workDirectory')}>
       <h2>{t('materials.workDirectory')}</h2>
       {sources.error && <LocalizedError code={asClientError(sources.error).code} onRetry={() => { void sources.refetch(); }} />}
-      {directories.length === 0 && <p role="status">{t('materials.noWorkDirectory')}</p>}
+      {directories.every((directory) => directory.status === 'disconnected') && <>
+        <p role="status">{t('materials.noWorkDirectory')}</p>
+        {owner && <Link to="/settings/collection">
+          {locale === 'zh' ? '登记工作目录' : 'Register a work directory'}
+        </Link>}
+      </>}
       {directories.map((directory) => <WorkDirectoryCard key={directory.source_id} directory={directory}
-        onChanged={() => { void sources.refetch(); }} />)}
+        owner={owner} onChanged={() => { void sources.refetch(); }} />)}
     </section>
     <section className="card" aria-label={t('materials.vault')}>
       <h2>{t('materials.vault')}</h2>
       {vaults.error && <LocalizedError code={asClientError(vaults.error).code} onRetry={() => { void vaults.refetch(); }} />}
-      {!vault && <>
+      {vaults.data && !vault && <>
         <p role="status">{t('materials.noVault')}</p>
-        <ConnectVaultForm onInitialized={(created) => {
-          setPendingInit(created);
-          invalidateVaultQueries();
-        }} />
+        {owner && <ConnectVaultForm onInitialized={invalidateVaultQueries} />}
       </>}
       {vault && <VaultConnectionCard
+        key={vault.vault_id}
         vault={vault}
-        pendingInit={pendingInit?.vaultId === vault.vault_id ? pendingInit : null}
-        onConfirmed={() => {
-          setPendingInit(null);
-          invalidateVaultQueries();
-        }}
+        operations={operations}
+        onChanged={invalidateVaultQueries}
       />}
     </section>
   </>;
 }
 
-function ConnectVaultForm({ onInitialized }: { onInitialized: (init: PendingVaultInit) => void }) {
+function ConnectVaultForm({ onInitialized }: { onInitialized: () => void }) {
   const { locale } = useLocale();
   const { api, scope } = useService();
   const [rootPath, setRootPath] = useState('');
@@ -92,13 +96,8 @@ function ConnectVaultForm({ onInitialized }: { onInitialized: (init: PendingVaul
         initialize_kit: initializeKit,
         ...(scope ? { domain: scope.data_domain } : {}),
       }) as { data: unknown };
-      const created = vaultInitResultSchema.parse(response.data);
-      onInitialized({
-        vaultId: created.vault_id,
-        deviceId: created.device_id ?? created.capture_host,
-        revision: created.config_revision,
-        rootPath: trimmed,
-      });
+      vaultInitResultSchema.parse(response.data);
+      onInitialized();
     } catch (cause) {
       setError(asClientError(cause).code);
     } finally {
@@ -120,7 +119,7 @@ function ConnectVaultForm({ onInitialized }: { onInitialized: (init: PendingVaul
         disabled={busy}
         autoComplete="off"
         spellCheck={false}
-        placeholder={locale === 'zh' ? '/path/to/your-vault' : '/path/to/your-vault'}
+        placeholder="/path/to/your-vault"
         data-testid="vault-root-path-input"
         onChange={(event) => setRootPath(event.target.value)}
       />
@@ -149,7 +148,7 @@ function ConnectVaultForm({ onInitialized }: { onInitialized: (init: PendingVaul
   </form>;
 }
 
-function WorkDirectoryCard({ directory, onChanged }: { directory: Directory; onChanged: () => void }) {
+function WorkDirectoryCard({ directory, owner, onChanged }: { directory: Directory; owner: boolean; onChanged: () => void }) {
   const { locale, t } = useLocale();
   const [frequency, setFrequency] = useState(directory.frequency);
   const [action, setAction] = useState<'modify' | 'pause' | 'resume' | 'disconnect'>();
@@ -163,7 +162,7 @@ function WorkDirectoryCard({ directory, onChanged }: { directory: Directory; onC
       <p>{t('materials.sourceId')}: <code>{directory.source_id}</code></p>
       <p>{t('settings.snapshotAsOf')}: <time dateTime={directory.updated_at}>{formatDate(locale, directory.updated_at)}</time></p>
     </details>
-    {!disconnected && <div className="actions">
+    {owner && !disconnected && <div className="actions">
       {(['modify', directory.status === 'enabled' ? 'pause' : 'resume', 'disconnect'] as const).map((next) =>
         <button key={next} type="button" aria-pressed={action === next}
           onClick={() => { setFrequency(directory.frequency); setAction(next); }}>
@@ -187,19 +186,31 @@ function WorkDirectoryCard({ directory, onChanged }: { directory: Directory; onC
   </>;
 }
 
-function VaultConnectionCard({ vault, pendingInit, onConfirmed }: {
+function VaultConnectionCard({ vault, operations, onChanged }: {
   vault: Vault;
-  pendingInit: PendingVaultInit | null;
-  onConfirmed: () => void;
+  operations: SettingsOperation[];
+  onChanged: () => void;
 }) {
   const { locale, t } = useLocale();
-  const connection = useScopedSnapshot('getVaultConnection', { id: vault.vault_id }, vaultConnectionSchema.parse);
+  const connection = useScopedSnapshot('getVaultConnection', { id: vault.vault_id }, vaultConnectionSchema.parse, {
+    refetchInterval: 5000,
+  });
   const state = connection.data?.data;
-  const effectiveStatus = state?.status ?? vault.status;
-  const deviceId = pendingInit?.deviceId ?? state?.capture_host ?? null;
-  const revision = pendingInit?.revision ?? state?.config_revision ?? 1;
+  const [replacement, setReplacement] = useState('');
+  const pending = operations.find((item) => item.operation === 'connect_vault');
+  const relocation = operations.find((item) => item.operation === 'change_vault');
+  const connectTargets = pending?.registered ? pending.targets.filter((target) => target.target === vault.vault_id) : [];
+  const changeTargets = relocation?.registered ? relocation.targets.filter((target) => target.target === vault.vault_id) : [];
+  const rootPath = changeTargets[0]?.label;
+  const nextPath = replacement.trim();
+  function completeChange() {
+    setReplacement('');
+    void connection.refetch();
+    onChanged();
+  }
   return <>
     <p><code>{t('materials.vault')}: {vault.vault_id}</code></p>
+    {rootPath && <p>{locale === 'zh' ? '当前 Vault 目录' : 'Current Vault directory'} <code>{rootPath}</code></p>}
     {connection.error && <LocalizedError code={asClientError(connection.error).code}
       onRetry={() => { void connection.refetch(); }} />}
     {state && <>
@@ -207,27 +218,32 @@ function VaultConnectionCard({ vault, pendingInit, onConfirmed }: {
       <p>{t('materials.material')}: {t(facetKeys[state.collection_status] ?? 'status.unknown')}</p>
       <p>{t('materials.writeBack')}: {t(facetKeys[state.projection_status] ?? 'status.unknown')}</p>
     </>}
-    {effectiveStatus === 'awaiting_confirmation' && deviceId && <>
+    {connectTargets.length > 0 && <>
       <p role="status">
         {locale === 'zh'
           ? '资料库目录已初始化并等待确认，请完成下方核验与确认。'
           : 'Vault directory initialized and awaiting confirmation. Complete validation and confirmation below.'}
       </p>
       <SettingsChangeWizard
-        key={`${vault.vault_id}:${revision}:${deviceId}`}
         operation="connect_vault"
-        targets={[{
-          target: vault.vault_id,
-          device: deviceId,
-          label: pendingInit?.rootPath ? `${vault.vault_id} (${pendingInit.rootPath})` : vault.vault_id,
-          revision,
-        }]}
+        targets={connectTargets}
         entryLabel="settings.connectVault"
-        onChanged={() => {
-          void connection.refetch();
-          onConfirmed();
-        }}
+        onChanged={completeChange}
       />
+    </>}
+    {changeTargets.length > 0 && <>
+      <label>{locale === 'zh' ? '新的 Vault 目录路径' : 'New Vault directory path'}
+        <input value={replacement} autoComplete="off" spellCheck={false}
+          onChange={(event) => setReplacement(event.target.value)} />
+      </label>
+      {nextPath && nextPath !== rootPath && <SettingsChangeWizard
+        key={nextPath}
+        operation="change_vault"
+        targets={changeTargets.map((target) => ({ ...target, label: nextPath,
+          input: { device_id: target.device, root_path: nextPath } }))}
+        entryLabel="settings.changeVault"
+        onChanged={completeChange}
+      />}
     </>}
   </>;
 }

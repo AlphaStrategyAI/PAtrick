@@ -110,14 +110,69 @@ describe('local-setup dynamic config & credential isolation', () => {
   });
 
   test.each([
-    ['deepseek', { DEEPSEEK_API_KEY: 'integration-fixture' }, 'https://api.deepseek.com/v1', 'deepseek-chat'],
-    ['google', { GEMINI_API_KEY: 'integration-fixture' }, 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.5-flash'],
-  ] as const)('adopts the detected %s key with its own endpoint', async (provider, env, baseUrl, modelId) => {
+    ['deepseek', { DEEPSEEK_API_KEY: 'integration-fixture' }, 'https://api.deepseek.com/v1', 'deepseek-chat', 'openai-chat'],
+    ['google', { GEMINI_API_KEY: 'integration-fixture' }, 'https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-flash', 'google-generative-ai'],
+  ] as const)('adopts the detected %s key with its effective endpoint and protocol', async (provider, env, baseUrl, modelId, protocol) => {
     const dir = makeTempDir('patrick-setup-env-provider-');
     const db = openDatabase(join(dir, 'patrick.db'));
     try {
       const credentials = createConnectorCredentialStore(join(dir, 'creds'));
-      expect(await adoptDetectedEnvConfig(db, credentials, env)).toMatchObject({ provider, baseUrl, modelId });
+      expect(await adoptDetectedEnvConfig(db, credentials, env)).toMatchObject({ provider, baseUrl, modelId, protocol });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('keeps the explicit wire protocol of an existing Gemini compatible configuration', () => {
+    const dir = makeTempDir('patrick-setup-pi-compatible-');
+    const db = openDatabase(join(dir, 'patrick.db'));
+    try {
+      const credentials = createConnectorCredentialStore(join(dir, 'creds'));
+      saveStoredAiConfig(db, credentials, {
+        backend: 'pi', preset_id: 'gemini', api_key: 'fixture-gemini-key',
+      });
+      expect(resolveEffectiveWorkBackend(db, credentials, {})).toMatchObject({
+        kind: 'pi-agent', config: {
+          provider: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', api: 'openai-completions',
+        },
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('probes an adopted native Pi route with its saved key and scopes the environment key to the SDK base', async () => {
+    const dir = makeTempDir('patrick-setup-native-pi-');
+    const db = openDatabase(join(dir, 'patrick.db'));
+    try {
+      const credentials = createConnectorCredentialStore(join(dir, 'creds'));
+      const baseUrl = 'https://gemini.fixture.test/team/chat/completions';
+      const env = {
+        PATRICK_BACKEND: 'pi',
+        PATRICK_PI_PROVIDER: 'google',
+        PATRICK_MODEL_BASE_URL: baseUrl,
+        PATRICK_MODEL_TOKEN: '{{SECRET_7iat8jyf}}',
+      };
+      const adopted = await adoptDetectedEnvConfig(db, credentials, env);
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(`data: ${JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }],
+      })}\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
+      const unchanged = { backend: 'pi', provider: 'google', protocol: 'google-generative-ai', base_url: baseUrl } as const;
+      expect(await testAiBackendConnection(unchanged, { db, credentials, env: {}, fetchImpl })).toMatchObject({
+        ok: true, credential_source: 'saved',
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const [request, options] = fetchImpl.mock.calls[0]!;
+      const requestUrl = new URL(request instanceof Request ? request.url : request);
+      expect(requestUrl.pathname).toBe('/team/chat/completions/models/gemini-2.5-flash:streamGenerateContent');
+      expect(options?.redirect).toBe('error');
+      expect(saveStoredAiConfig(db, credentials, unchanged, undefined, {}).credentialRef).toBe(adopted.credentialRef);
+
+      const newAddress = { ...unchanged, base_url: 'https://gemini.fixture.test/team' };
+      expect(await testAiBackendConnection(newAddress, { db, credentials, env, fetchImpl })).toMatchObject({
+        ok: false, status: 'invalid_config', credential_source: 'none',
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     } finally {
       db.close();
     }

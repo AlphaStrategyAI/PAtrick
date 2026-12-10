@@ -1,5 +1,7 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { storedPreferences } from '@patrick/contracts/resources';
+import { useScopedSnapshot } from '../api/query.js';
 import { getLocalStorage } from '../state/browserStorage.js';
 import { browserLanguages, isLocaleMode, message, resolveLocale } from './locale.js';
 import type { Locale, LocaleMode, MessageKey } from './locale.js';
@@ -13,31 +15,52 @@ type Preference = {
   t: (key: MessageKey) => string;
   setMode: (mode: LocaleMode) => void;
   setReducedMotion: (enabled: boolean) => void;
-  applyPreferences: (mode: LocaleMode, reduced: boolean) => void;
+  acknowledgePresentation: (changes: { mode?: LocaleMode; reduced_motion?: boolean }) => void;
 };
 
 const LocaleContext = createContext<Preference | null>(null);
 
-function initialPreferences(account: string | null) {
-  if (!account) return { mode: 'system' as const, reduced: false };
+type LocalPresentation = { mode?: LocaleMode; reduced?: boolean };
+type LocaleProviderProps = { account: string | null; children: ReactNode };
+type AccountPresentation = { mode: LocaleMode; reduced_motion: boolean };
+
+function initialPreferences(account: string | null): LocalPresentation {
+  if (!account) return {};
   try {
     const data: unknown = JSON.parse(getLocalStorage()?.getItem(preferenceKey(account)) ?? 'null');
-    if (data && typeof data === 'object' && 'mode' in data && isLocaleMode(data.mode)) {
-      return { mode: data.mode, reduced: 'reduced' in data && data.reduced === true };
+    if (data && typeof data === 'object') {
+      return {
+        mode: 'mode' in data && isLocaleMode(data.mode) ? data.mode : undefined,
+        reduced: 'reduced' in data && typeof data.reduced === 'boolean' ? data.reduced : undefined,
+      };
     }
   } catch { /* Unavailable local preferences fall back to the system. */ }
-  return { mode: 'system' as const, reduced: false };
+  return {};
 }
 
 function preferenceKey(account: string): string {
   return `patrick:preferences:v1:${encodeURIComponent(account)}`;
 }
 
-export function LocaleProvider({ account, children }: { account: string | null; children: ReactNode }) {
+export function LocaleProvider(props: LocaleProviderProps) {
+  return props.account && props.account !== 'demo'
+    ? <AccountLocaleProvider {...props} />
+    : <PresentationProvider {...props} />;
+}
+
+function AccountLocaleProvider(props: LocaleProviderProps) {
+  const preferences = useScopedSnapshot('getPreferences', {}, storedPreferences.parse);
+  return <PresentationProvider {...props} saved={preferences.data?.data} />;
+}
+
+function PresentationProvider({ account, children, saved }: LocaleProviderProps & { saved?: AccountPresentation }) {
   const [local, setLocal] = useState(() => initialPreferences(account));
+  const localEdits = useRef(local);
+  const mode = local.mode ?? saved?.mode ?? 'system';
+  const reduced = local.reduced ?? saved?.reduced_motion ?? false;
   const [storageFailed, setStorageFailed] = useState(false);
   const [languages, setLanguages] = useState(() => browserLanguages(navigator));
-  const locale = resolveLocale(local.mode, languages);
+  const locale = resolveLocale(mode, languages);
   const [presentation, setPresentation] = useState({ locale, epoch: 0 });
   if (presentation.locale !== locale) setPresentation({ locale, epoch: presentation.epoch + 1 });
   useEffect(() => {
@@ -47,15 +70,16 @@ export function LocaleProvider({ account, children }: { account: string | null; 
   }, []);
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
-    document.documentElement.dataset.reducedMotion = String(local.reduced);
-  }, [locale, local.reduced]);
+    document.documentElement.dataset.reducedMotion = String(reduced);
+  }, [locale, reduced]);
 
-  function save(mode: LocaleMode, reduced: boolean) {
-    setLocal({ mode, reduced });
+  function saveLocal(next: LocalPresentation) {
+    localEdits.current = next;
+    setLocal(next);
     try {
       const storage = getLocalStorage();
       if (account && storage) {
-        storage.setItem(preferenceKey(account), JSON.stringify({ mode, reduced }));
+        storage.setItem(preferenceKey(account), JSON.stringify(next));
         setStorageFailed(false);
         return;
       }
@@ -63,12 +87,19 @@ export function LocaleProvider({ account, children }: { account: string | null; 
     setStorageFailed(true);
   }
 
+  function acknowledgePresentation(changes: { mode?: LocaleMode; reduced_motion?: boolean }) {
+    const current = localEdits.current;
+    const mode = changes.mode === current.mode ? undefined : current.mode;
+    const reduced = changes.reduced_motion === current.reduced ? undefined : current.reduced;
+    if (mode !== current.mode || reduced !== current.reduced) saveLocal({ mode, reduced });
+  }
+
   return <LocaleContext.Provider value={{
-    locale, mode: local.mode, presentation_epoch: presentation.epoch, reducedMotion: local.reduced, storageFailed,
+    locale, mode, presentation_epoch: presentation.epoch, reducedMotion: reduced, storageFailed,
     t: (key) => message(locale, key),
-    setMode: (mode) => save(mode, local.reduced),
-    setReducedMotion: (reduced) => save(local.mode, reduced),
-    applyPreferences: save,
+    setMode: (mode) => saveLocal({ ...localEdits.current, mode }),
+    setReducedMotion: (reduced) => saveLocal({ ...localEdits.current, reduced }),
+    acknowledgePresentation,
   }}>{children}</LocaleContext.Provider>;
 }
 

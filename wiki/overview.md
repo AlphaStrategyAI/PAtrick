@@ -1,7 +1,7 @@
 ---
 title: "PAtrick 架构全景与阅读指南"
 category: overview
-updated: 2026-12-09
+updated: 2026-12-10
 sources:
   - apps/service/src/server.ts
   - apps/service/src/factory.ts
@@ -12,6 +12,7 @@ sources:
   - docs/plans/PAtrick无虚拟机与安装阶段依赖管理-技术设计.md
   - docs/requirements/PAtrick零门槛安装与自愈体验优化-产品设计.md
   - docs/plans/PAtrick零门槛安装与自愈体验优化-技术设计.md
+  - docs/plans/PAtrick-设置端到端验收与修复.md
   - docs/plans/PAtrick-AI连接与Markdown目录设置-技术设计.md
 tags: [overview, architecture, v2-lite, onboarding]
 ---
@@ -91,6 +92,8 @@ flowchart TB
    - **新本机路径不再强制不可变撤回链、不设执行前硬预算预留** → 改用内嵌单库同步引擎 `Passes`（`N+1` 优先槽）、直连执行 + `QUOTA_EXCEEDED` 即时分类 + `spend_logs` 事后记账 + `/why` 因果时间线；
    - **默认 SQLite 切换为 Node 原生 `node:sqlite`**，免除日常运行期的 C++ 编译耦合。详情见 [v2-lite 轻量化演进架构](./concepts/v2-lite-architecture.md)。
 4. **一键安装、Web 零阻断引导与 macOS 菜单栏桌面壳（`0034_local_setup_config.sql`）**：服务启动零阻塞（无 `.env`/API Key 亦秒级就绪）、端口自动顺延、Web `/setup` 1 步配置实时热生效、可选集成后置 `/settings/*`，以及阶段一 CLI / 阶段二原生 Swift `PAtrick.app`。详情见 [零阻断启动、Web 引导与热生效配置](./concepts/zero-block-onboarding.md)。
+
+[设置验收清单](../docs/plans/PAtrick-设置端到端验收与修复.md)覆盖六组设置、首次引导和应用后的任务、采集、文件读写及通知行为。
 5. **零门槛安装与自愈体验优化（P0/P1/P2）**：[build-standalone.mjs](../scripts/build-standalone.mjs) 生成零 `node_modules` 的自包含单文件运行时与闭合侧挂物料，配合 `--standalone` `.app`/`.dmg`、Windows `install.ps1` ZIP 入口、双平台双击启动器与 GitHub Release 流水线（[release-desktop.yml](../.github/workflows/release-desktop.yml)）；源码模式下 `install-deps.mjs` 具备深层能力探测、直接驱动 `vite/bin/vite.js`、受限 `--ignore-scripts` 降级与 `patrick repair` 自愈。详情见 [一键安装、CLI 与 macOS 菜单栏启动器](./modules/installer-cli-and-macos-app.md)。
 
 ---

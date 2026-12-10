@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router';
 import { z } from 'zod';
 import { channelTestSchema, feishuConnectionSchema } from '@patrick/contracts/resources';
 import type { Json } from '@patrick/contracts';
@@ -57,12 +58,17 @@ export function FeishuSetup({ onChanged }: { onChanged: () => void }) {
 function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
   const { api, scope, accessGeneration } = useService();
   const { locale } = useLocale();
+  const [search] = useSearchParams();
+  const changeId = search.get('change');
+  const lastChange = useRef(changeId);
   const copy = feishuSetupCopy[locale];
   const [rotation, setRotation] = useState<string>();
   const [configuration, setConfiguration] = useState<{ credential_ref: string; app_id: string }>();
   const titleId = useId();
   const connection = useScopedSnapshot('getFeishuChannel', {}, feishuConnectionSchema.parse);
   const pairing = useScopedSnapshot('getFeishuBinding', { id: 'current' }, pairingSchema.parse);
+  const refreshConnection = connection.refetch;
+  const refreshPairing = pairing.refetch;
   const details = pairing.data?.data;
   const status = connection.data?.data.status;
   const testId = details?.current_test_id ?? '';
@@ -78,6 +84,15 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
     lifetime.current = controller;
     return () => controller.abort();
   }, [accessGeneration, scope?.account_id, scope?.data_domain, scope?.permission_epoch]);
+
+  useEffect(() => {
+    if (changeId === lastChange.current) return;
+    lastChange.current = changeId;
+    if (changeId) {
+      void refreshConnection();
+      void refreshPairing();
+    }
+  }, [changeId, refreshConnection, refreshPairing]);
 
   useEffect(() => {
     if (!pairCode) return;
@@ -186,6 +201,8 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
   const checkedStatus = status === 'ready' && !transportAvailable ? copy.activeUnverified
     : status ? copy.connection[status] : copy.checking;
   const active = connection.data?.data.transport_mode === 'active' || connection.data?.data.transport_mode === 'draining';
+  const channel = connection.data?.data;
+  const canRebind = details?.owner_actions_available && status !== 'draining' && (details.destination || status === 'disabled');
 
   return <section className="receipt" aria-labelledby={titleId}>
     <h2 id={titleId}>{copy.title}</h2>
@@ -215,8 +232,6 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
             input: { credential_ref: configuration.credential_ref, app_id: configuration.app_id } }]}
           entryLabel="settings.feishuConfigure" onChanged={() => {
             setConfiguration(undefined);
-            void connection.refetch();
-            void pairing.refetch();
             onChanged();
           }} />}
         {nativeProbeRequired && <p>{copy.nativeProbeRequired}</p>}
@@ -231,11 +246,12 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
               revision: connection.data.data.config_revision ?? 0, input: { credential_ref: rotation } }]}
             entryLabel="settings.feishuRotate" onChanged={() => {
               setRotation(undefined);
-              void connection.refetch();
-              void pairing.refetch();
               onChanged();
             }} />}
         </section>}
+        {canRebind && channel?.connection_id && <SettingsChangeWizard operation="rebind_feishu"
+          targets={[{ target: channel.connection_id, device: null, revision: channel.config_revision ?? 0 }]}
+          entryLabel="settings.feishuRebind" onChanged={onChanged} />}
         {active && <p>{copy.managed}</p>}
         {!active && status !== 'not_configured' && details?.app_id && <>
           <h3>{copy.bindingStage}</h3>
@@ -258,6 +274,7 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
           )}
           {(status === 'needs_test' || status === 'needs_enable') && details.destination && <>
             <h3>{copy.testStage}</h3>
+            {!transportAvailable && <p>{copy.transportUnavailable}</p>}
             {details.owner_actions_available && (!testId || currentTest?.status === 'expired') && status === 'needs_test' && <button type="button" disabled={busy} onClick={() => {
               act(async (signal) => { await command('createFeishuTest', signal, { destination: details.destination }); });
             }}>{copy.preview}</button>}
@@ -287,7 +304,6 @@ function FeishuSetupDetails({ onChanged }: { onChanged: () => void }) {
             </>}
           </>}
         </>}
-        {!transportAvailable && <p>{copy.transportUnavailable}</p>}
       </>}
     </details>
   </section>;

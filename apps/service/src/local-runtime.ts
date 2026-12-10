@@ -1,8 +1,9 @@
 import { dirname } from 'node:path';
 import type { ConnectorCredentialStore, CredentialStore } from '@patrick/host';
 import { httpLlmConfigFromEnv } from '@patrick/executor/http-llm';
-import { piAgentConfigFromEnv } from '@patrick/executor/pi-agent';
-import { createLocalExecutorReadinessProbe } from '@patrick/executor/readiness';
+import { envWithManagedToolsPath } from '@patrick/executor/local-cli';
+import { piAgentConfigFromEnv, piAgentHttpProbeConfig } from '@patrick/executor/pi-agent';
+import { probeLocalExecutorReadiness } from '@patrick/executor/readiness';
 import { startNativeWorkWorker } from '@patrick/integrations/autoloop/native-work-runtime';
 import { PINNED_HUB_COMMIT, assertHubIdentity } from '@patrick/integrations/autoloop/client';
 import { createGitHubClient } from '../../../packages/integrations/publisher/github.js';
@@ -30,7 +31,7 @@ import { createSourceCollectionWorker } from './source-collection.js';
 import { createLocalWorkOrchestrator, type LocalWorkBackendConfig } from './work-orchestrator.js';
 import { registerDeliverySettingsOperations, readActiveDeliveryTarget } from './settings/delivery.js';
 import type { InspectionLiveCheck } from './settings/inspections.js';
-import type { SettingsDraft, SettingsHandler } from './settings/changes.js';
+import { createLocalConnectivityInspection } from './settings/network.js';
 
 export type LocalFeishuWiring = {
   credentials: CredentialStore;
@@ -50,6 +51,7 @@ export type LocalRuntimeConfig = {
   backend?: LocalWorkBackendConfig;
   /** GitHub transport for delivery settings and reachability checks (defaults to global fetch). */
   githubFetch?: typeof fetch;
+  inspectConnectivity: boolean;
   feishu?: LocalFeishuWiring | null;
   /** Poll overrides so tests and fast local setups need not wait for the default cadence. */
   sourcePollMs?: number;
@@ -126,43 +128,6 @@ export function resolveConsultationMode(
   return null;
 }
 
-function mapStagedCredential(
-  draft: SettingsDraft,
-  seal: (ref: string) => string,
-): SettingsDraft {
-  const input = draft.input;
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return draft;
-  const next: Record<string, unknown> = { ...(input as Record<string, unknown>) };
-  for (const key of ['credential_ref', 'credentialRef']) {
-    const value = next[key];
-    if (typeof value === 'string' && /^cred_/u.test(value)) next[key] = seal(value);
-  }
-  return { ...draft, input: next as SettingsDraft['input'] };
-}
-
-/** A delivery credential staged from the browser lives ten minutes. Applying the setting re-seals it
- * into durable 0600 storage so PR delivery keeps working after restarts. */
-function withDurableDeliveryCredential(
-  handlers: Record<string, SettingsHandler>,
-  store: ConnectorCredentialStore,
-  accountId: string,
-): Record<string, SettingsHandler> {
-  const configure = handlers.configure_github_delivery;
-  if (!configure) return handlers;
-  const seal = (domain: string) => (ref: string) =>
-    store.sealStagedCredential(store, ref, `github-delivery:${accountId}:${domain}`);
-  return {
-    ...handlers,
-    configure_github_delivery: {
-      ...configure,
-      apply: (principal, draft, proof, beforeWrite) =>
-        configure.apply(principal, mapStagedCredential(draft, seal(draft.domain)), proof, beforeWrite),
-      recheck: (principal, draft, applied) =>
-        configure.recheck(principal, mapStagedCredential(draft, seal(draft.domain)), applied),
-    },
-  };
-}
-
 function secretText(bytes: Uint8Array | null | undefined): string | undefined {
   if (!bytes) return undefined;
   const text = Buffer.from(bytes).toString('utf8').trim();
@@ -189,6 +154,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       workers,
       liveChecks,
     };
+    if (config.inspectConnectivity) liveChecks.push(createLocalConnectivityInspection(db));
 
     workers.push(createSourceCollectionWorker({
       db, registry, now, signal, pollMs: config.sourcePollMs, onError: reportError,
@@ -199,6 +165,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
     }));
 
     const backendEnv = { ...env, PATRICK_DATA_DIR: dirname(config.artifactsRoot) };
+    const dynamicWorkBackend = () => resolveEffectiveWorkBackend(db, connectorCredentials, backendEnv, config.backend);
     const dynamicConsultationMode = () => resolveEffectiveConsultationMode(db, connectorCredentials, backendEnv, config.backend);
     if (hub) {
       const orchestrator = createLocalWorkOrchestrator({
@@ -211,7 +178,7 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
         artifactsRoot: config.artifactsRoot,
         ledgerRoot: config.nativeLedgerRoot,
         backend: config.backend ?? { kind: 'auto', env },
-        resolveDynamicBackend: () => resolveEffectiveWorkBackend(db, connectorCredentials, backendEnv, config.backend),
+        resolveDynamicBackend: dynamicWorkBackend,
         onStateChanged: ({ dataDomain }) => {
           notifySessionEvent({ type: 'projection.updated', account_id: accountId, domain: dataDomain });
         },
@@ -252,12 +219,12 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
     }));
 
     const githubFetch = config.githubFetch ?? globalThis.fetch;
-    contribution.settingsHandlers = withDurableDeliveryCredential(registerDeliverySettingsOperations({
+    contribution.settingsHandlers = registerDeliverySettingsOperations({
       db, credentials, now,
       deliveryCredentials: connectorCredentials,
       resolveToken: (ref) => secretText(connectorCredentials.resolveWithFallback(ref, 'GITHUB_TOKEN')),
       fetch: githubFetch,
-    }), connectorCredentials, accountId);
+    });
     liveChecks.push({
       target: 'delivery:github',
       async run(checkSignal) {
@@ -278,7 +245,18 @@ export function createLocalRuntime(config: LocalRuntimeConfig): (resources: Loca
       },
     });
 
-    contribution.executorProbes = createLocalExecutorReadinessProbe({ env });
+    contribution.executorProbes = (_scope, signal) => {
+      const backend = dynamicWorkBackend();
+      const cli = backend?.kind === 'local-cli' ? backend.executorOptions : undefined;
+      const http = backend?.kind === 'http-llm' ? backend : null;
+      const pi = backend?.kind === 'pi-agent' ? piAgentHttpProbeConfig(backend.config) : null;
+      const rpc = backend?.kind === 'acp-rpc' && backend.mode !== 'command'
+        ? { backend: backend.mode, command: backend.command, env: backend.env } : undefined;
+      return probeLocalExecutorReadiness({
+        env: envWithManagedToolsPath(cli?.env ?? backendEnv), commands: cli?.commands, rpc,
+        httpLlm: http?.config ?? pi, httpBackend: pi ? 'pi-agent' : undefined, fetch: http?.fetch, signal,
+      });
+    };
 
     if (config.feishu) {
       const feishuCredentials = config.feishu.credentials;

@@ -8,8 +8,10 @@ import { runCommand } from './command.js';
 import { evidenceSha256 } from './hash.js';
 import type { BackendId, LocalBackendId } from './types.js';
 
+type RpcReadinessBackend = 'pi-rpc' | 'acp';
+
 export type ExecutorReadiness = {
-  backend: LocalBackendId;
+  backend: LocalBackendId | 'pi-agent' | RpcReadinessBackend;
   status: 'verified' | 'blocked';
   command: string;
   version: string | null;
@@ -34,15 +36,18 @@ export type ExecutorReadinessProbe = (
 export type LocalExecutorReadinessOptions = {
   env?: NodeJS.ProcessEnv;
   httpLlm?: HttpLlmConfig | null;
+  /** Identifies the executor whose configured HTTP model is being checked. */
+  httpBackend?: 'http-llm' | 'pi-agent';
   /** Performs a lightweight GET /models reachability & auth check when http-llm is configured (default true). */
   checkHttpEndpoint?: boolean;
   fetch?: typeof fetch;
   commands?: Partial<Record<BackendId, string>>;
+  rpc?: { backend: RpcReadinessBackend; command: string; env?: NodeJS.ProcessEnv };
   timeoutMs?: number;
   signal?: AbortSignal;
 };
 
-const LOCAL_INSTALL_NEXT_STEPS: Readonly<Record<LocalBackendId, string>> = Object.freeze({
+const LOCAL_INSTALL_NEXT_STEPS: Readonly<Record<LocalBackendId | RpcReadinessBackend, string>> = Object.freeze({
   'http-llm':
     'Set PATRICK_MODEL_BASE_URL, PATRICK_MODEL_ID, and PATRICK_MODEL_TOKEN (or OPENAI_API_KEY / ANTHROPIC_API_KEY).',
   codex:
@@ -51,6 +56,8 @@ const LOCAL_INSTALL_NEXT_STEPS: Readonly<Record<LocalBackendId, string>> = Objec
     'Install Grok CLI on PATH, then authenticate locally or configure PATRICK_MODEL_* env vars.',
   dsh:
     'Install DeepSeek Shell (`dsh`) on PATH, then authenticate locally or configure PATRICK_MODEL_* env vars.',
+  'pi-rpc': 'Check the configured Pi executable in Settings.',
+  acp: 'Check the configured ACP executable in Settings.',
 });
 
 export async function probeExecutorReadiness(): Promise<ExecutorReadiness[]> {
@@ -72,12 +79,13 @@ export async function probeLocalExecutorReadiness(
 ): Promise<ExecutorReadiness[]> {
   const env = options.env ?? process.env;
   const timeoutMs = options.timeoutMs ?? 5000;
-  const [httpRecord, ...cliRecords] = await Promise.all([
-    probeLocalHttpLlm(env, options, timeoutMs),
-    ...(['codex', 'grok', 'dsh'] as const).map((backend) =>
-      probeLocalCliBackend(backend, env, options, timeoutMs)),
-  ]);
-  return [httpRecord, ...cliRecords];
+  const cliProbes = (['codex', 'grok', 'dsh'] as const).map((backend) =>
+    probeLocalCliBackend(backend, options.commands?.[backend]?.trim() || backend, env, timeoutMs, options.signal));
+  if (options.rpc) {
+    const { backend, command, env: rpcEnv } = options.rpc;
+    cliProbes.push(probeLocalCliBackend(backend, command, rpcEnv ?? env, timeoutMs, options.signal));
+  }
+  return Promise.all([probeLocalHttpLlm(env, options, timeoutMs), ...cliProbes]);
 }
 
 export function createLocalExecutorReadinessProbe(
@@ -91,15 +99,16 @@ async function probeLocalHttpLlm(
   options: LocalExecutorReadinessOptions,
   timeoutMs: number,
 ): Promise<ExecutorReadiness> {
+  const backend = options.httpBackend ?? 'http-llm';
   const config = options.httpLlm !== undefined ? options.httpLlm : httpLlmConfigFromEnv(env);
   if (!config) {
-    const reason = 'http-llm not configured';
+    const reason = `${backend} not configured`;
     const nextStep = LOCAL_INSTALL_NEXT_STEPS['http-llm'];
-    const observation = `http-llm: ${reason}. Next step: ${nextStep}`;
+    const observation = `${backend}: ${reason}. Next step: ${nextStep}`;
     return {
-      backend: 'http-llm',
+      backend,
       status: 'blocked',
-      command: 'http-llm',
+      command: backend,
       version: null,
       reason,
       nextStep,
@@ -113,9 +122,9 @@ async function probeLocalHttpLlm(
   const version = `${config.protocol}:${config.model}`;
 
   if (options.checkHttpEndpoint === false) {
-    const observation = `http-llm: configured (${config.protocol}, model=${config.model}, endpoint check skipped)`;
+    const observation = `${backend}: configured (${config.protocol}, model=${config.model}, endpoint check skipped)`;
     return {
-      backend: 'http-llm',
+      backend,
       status: 'verified',
       command,
       version,
@@ -123,7 +132,7 @@ async function probeLocalHttpLlm(
       nextStep: null,
       observation,
       evidenceSha256: evidenceSha256(observation),
-      operations: localOperations('http-llm'),
+      operations: localOperations(backend),
     };
   }
 
@@ -143,12 +152,12 @@ async function probeLocalHttpLlm(
   }, timeoutMs);
 
   try {
-    const response = await fetchImpl(modelsUrl, { method: 'GET', headers, signal: controller.signal });
+    const response = await fetchImpl(modelsUrl, { method: 'GET', headers, redirect: 'error', signal: controller.signal });
     await response.body?.cancel().catch(() => {});
     if (response.ok) {
-      const observation = `http-llm: verified (${config.protocol}, model=${config.model}, HTTP ${response.status})`;
+      const observation = `${backend}: verified (${config.protocol}, model=${config.model}, HTTP ${response.status})`;
       return {
-        backend: 'http-llm',
+        backend,
         status: 'verified',
         command,
         version,
@@ -156,7 +165,7 @@ async function probeLocalHttpLlm(
         nextStep: null,
         observation,
         evidenceSha256: evidenceSha256(observation),
-        operations: localOperations('http-llm'),
+        operations: localOperations(backend),
       };
     }
     const reason = response.status === 401 || response.status === 403
@@ -165,9 +174,9 @@ async function probeLocalHttpLlm(
     const nextStep = response.status === 401 || response.status === 403
       ? 'Verify PATRICK_MODEL_TOKEN (or OPENAI_API_KEY / ANTHROPIC_API_KEY) and retry.'
       : `Verify PATRICK_MODEL_BASE_URL (${config.baseUrl}) is reachable and serves ${config.protocol}.`;
-    const observation = `http-llm: ${reason}. Next step: ${nextStep}`;
+    const observation = `${backend}: ${reason}. Next step: ${nextStep}`;
     return {
-      backend: 'http-llm',
+      backend,
       status: 'blocked',
       command,
       version: null,
@@ -183,9 +192,9 @@ async function probeLocalHttpLlm(
         ? 'endpoint probe aborted'
         : `endpoint unreachable (${redactSecret(error instanceof Error ? error.message : String(error), config.apiKey)})`;
     const nextStep = `Ensure PATRICK_MODEL_BASE_URL (${config.baseUrl}) is running and reachable, then retry.`;
-    const observation = `http-llm: ${reason}. Next step: ${nextStep}`;
+    const observation = `${backend}: ${reason}. Next step: ${nextStep}`;
     return {
-      backend: 'http-llm',
+      backend,
       status: 'blocked',
       command,
       version: null,
@@ -201,14 +210,14 @@ async function probeLocalHttpLlm(
 }
 
 async function probeLocalCliBackend(
-  backend: BackendId,
+  backend: BackendId | RpcReadinessBackend,
+  executable: string,
   env: NodeJS.ProcessEnv,
-  options: LocalExecutorReadinessOptions,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<ExecutorReadiness> {
-  const executable = options.commands?.[backend]?.trim() || backend;
   const command = `${executable} --version`;
-  const result = await runCommand(executable, ['--version'], timeoutMs, { env, signal: options.signal });
+  const result = await runCommand(executable, ['--version'], timeoutMs, { env, signal });
   const version = firstLine(result.stdout) || firstLine(result.stderr);
   if (result.exitCode === 0 && result.error === null && version.length > 0) {
     const observation = `${backend}: verified (${version})`;
@@ -221,7 +230,7 @@ async function probeLocalCliBackend(
       nextStep: null,
       observation,
       evidenceSha256: evidenceSha256(observation),
-      operations: localOperations(backend),
+      ...(backend !== 'acp' && backend !== 'pi-rpc' ? { operations: localOperations(backend) } : {}),
     };
   }
   const detail = result.error?.includes('ENOENT')
@@ -241,7 +250,7 @@ async function probeLocalCliBackend(
   };
 }
 
-function localOperations(backend: LocalBackendId): readonly ExecutorOperationReadiness[] {
+function localOperations(backend: ExecutorReadiness['backend']): readonly ExecutorOperationReadiness[] {
   return [
     { operation: 'judge', mode: 'start', status: 'verified', reason: null },
     { operation: 'consult', mode: 'start', status: 'verified', reason: null },

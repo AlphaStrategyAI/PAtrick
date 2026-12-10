@@ -99,6 +99,12 @@ const PRESET_GUIDES: Record<string, { zh: string; en: string; url?: string }> = 
 };
 
 const ADVANCED_FIELD = /\b(?:base[ _-]?url|model[ _-]?id|protocol|backend|execution engine|invalid model|model.{0,40}(?:not found|does not exist|not supported))\b/i;
+const HTTP_PROTOCOLS = new Set(['openai-chat', 'openai-responses', 'anthropic-messages']);
+
+function formatCliArgs(args: readonly string[]): string {
+  return args[0]?.startsWith('[') || args.some((arg) => !arg || /\s/.test(arg))
+    ? JSON.stringify(args) : args.join(' ');
+}
 
 const COPY = {
   zh: {
@@ -120,7 +126,8 @@ const COPY = {
     apiKeyPlaceholderNew: '填入 sk-...（以 0600 权限文件单独保存）',
     cliSelectLabel: '本机命令 / 协议模式',
     commandLabel: '执行命令路径',
-    argsLabel: '附加参数（空格分隔）',
+    argsLabel: '附加参数（空格分隔或 JSON 数组）',
+    invalidArgs: '附加参数的 JSON 必须是字符串数组。',
     advancedOptions: '高级参数（模型 / 接口地址 / 引擎）',
     providerConsole: '打开官方控制台',
     testAndStart: '测试并开始使用',
@@ -167,7 +174,8 @@ const COPY = {
     apiKeyPlaceholderNew: 'sk-... (sealed in mode 0600 file)',
     cliSelectLabel: 'Local Agent / Protocol Mode',
     commandLabel: 'Executable Command',
-    argsLabel: 'Extra Arguments (space-separated)',
+    argsLabel: 'Extra Arguments (space-separated or JSON array)',
+    invalidArgs: 'Enter extra arguments as a JSON array of strings.',
     advancedOptions: 'Advanced Options',
     providerConsole: 'Open official console',
     testAndStart: 'Test & Start',
@@ -236,7 +244,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
   const [protocol, setProtocol] = useState(() => initialStatus?.ai.protocol ?? 'openai-chat');
   const [apiKey, setApiKey] = useState('');
   const [command, setCommand] = useState(() => initialStatus?.ai.command ?? 'pi');
-  const [argsText, setArgsText] = useState(() => (initialStatus?.ai.args ?? []).join(' '));
+  const [argsText, setArgsText] = useState(() => formatCliArgs(initialStatus?.ai.args ?? []));
 
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -244,23 +252,27 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const hydrateFromStatus = useCallback((next: SetupStatusDto) => {
+  const hydrateFromStatus = useCallback((next: SetupStatusDto, resetEmpty = false) => {
     setStatus(next);
-    if (!next.ai.backend) return;
-    if (next.ai.backend === 'codex' || next.ai.backend === 'grok' || next.ai.backend === 'dsh'
-      || next.ai.backend === 'pi-rpc' || next.ai.backend === 'acp') {
+    const { ai } = next;
+    if (!ai.backend && !resetEmpty) return;
+    if (ai.backend === 'codex' || ai.backend === 'grok' || ai.backend === 'dsh'
+      || ai.backend === 'pi-rpc' || ai.backend === 'acp') {
       setTab('cli');
-      setBackendKind(next.ai.backend);
-      setCommand(next.ai.command ?? next.ai.backend);
-      setArgsText((next.ai.args ?? []).join(' '));
+      setBackendKind(ai.backend);
+      setCommand(ai.command ?? (ai.backend === 'pi-rpc' ? 'pi' : ai.backend === 'acp' ? '' : ai.backend));
+      setArgsText(formatCliArgs(ai.args));
     } else {
+      const preset = next.presets.find((candidate) => candidate.id === ai.preset_id)
+        ?? DEFAULT_PRESETS.find((candidate) => candidate.provider === ai.provider)
+        ?? DEFAULT_PRESETS[0];
       setTab('api');
-      setBackendKind(next.ai.backend);
-      if (next.ai.preset_id) setPresetId(next.ai.preset_id);
-      if (next.ai.provider) setProvider(next.ai.provider);
-      if (next.ai.model_id) setModelId(next.ai.model_id);
-      if (next.ai.base_url !== null) setBaseUrl(next.ai.base_url);
-      if (next.ai.protocol) setProtocol(next.ai.protocol === 'openai-completions' ? 'openai-chat' : next.ai.protocol);
+      setBackendKind(ai.backend ?? preset.backend);
+      setPresetId(preset.id);
+      setProvider(ai.provider ?? preset.provider);
+      setModelId(ai.model_id ?? preset.default_model);
+      setBaseUrl(ai.base_url ?? preset.base_url);
+      setProtocol(ai.protocol === 'openai-completions' ? 'openai-chat' : ai.protocol ?? preset.protocol);
     }
   }, []);
 
@@ -300,10 +312,18 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
       const cliKind: SetupAiBackendKindDto = (
         backendKind === 'codex' || backendKind === 'grok' || backendKind === 'dsh' || backendKind === 'pi-rpc' || backendKind === 'acp'
       ) ? backendKind : 'pi-rpc';
+      const text = argsText.trim();
+      let args = text ? text.split(/\s+/) : [];
+      if (text.startsWith('[')) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(text); } catch { throw new Error(copy.invalidArgs); }
+        if (!Array.isArray(parsed) || !parsed.every((value) => typeof value === 'string')) throw new Error(copy.invalidArgs);
+        args = parsed;
+      }
       return {
         backend: cliKind,
-        command: command.trim() || (cliKind === 'pi-rpc' ? 'pi' : cliKind),
-        args: argsText.trim() ? argsText.trim().split(/\s+/) : [],
+        command: command.trim() || (cliKind === 'pi-rpc' ? 'pi' : cliKind === 'acp' ? null : cliKind),
+        args,
       };
     }
     const apiBackend: SetupAiBackendKindDto = backendKind === 'http-llm' ? 'http-llm' : 'pi';
@@ -357,12 +377,12 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
 
   async function handleTestAndSave() {
     if (busy || testing || !api || typeof api.testSetupAi !== 'function' || typeof api.saveSetupAi !== 'function') return;
-    const payload = buildPayload();
     setTesting(true);
     setErrorMessage(null);
     setTestResult(null);
     setFeedback(null);
     try {
+      const payload = buildPayload();
       await runTestAndSaveAi({
         payload,
         testSetupAi: (input) => api.testSetupAi(input),
@@ -418,6 +438,8 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     setErrorMessage(null);
     try {
       const next = await api.adoptEnvSetup();
+      setApiKey('');
+      setTestResult(null);
       hydrateFromStatus(next);
       setFeedback(copy.savedOk);
       onCompleted?.(next);
@@ -449,7 +471,8 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
     setErrorMessage(null);
     try {
       const next = await api.clearSetupAi();
-      setStatus(next);
+      setApiKey('');
+      hydrateFromStatus(next, true);
       setFeedback(null);
       setTestResult(null);
     } catch (error) {
@@ -513,6 +536,8 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
             if (backendKind === 'pi' || backendKind === 'http-llm') {
               setBackendKind('pi-rpc');
               setCommand('pi');
+              setArgsText('');
+              setTestResult(null);
             }
           }}
         >
@@ -575,7 +600,13 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
                   {copy.backendLabel}
                   <select
                     value={backendKind === 'http-llm' ? 'http-llm' : 'pi'}
-                    onChange={(e) => setBackendKind(e.target.value as SetupAiBackendKindDto)}
+                    onChange={(e) => {
+                      const next = e.target.value as SetupAiBackendKindDto;
+                      setBackendKind(next);
+                      if (next === 'http-llm' && !HTTP_PROTOCOLS.has(protocol)) {
+                        setProtocol(presets.find((preset) => preset.id === presetId)?.protocol ?? 'openai-chat');
+                      }
+                    }}
                   >
                     <option value="pi">pi-agent-core (Tool-capable Multi-Model Agent)</option>
                     <option value="http-llm">http-llm (Direct HTTP Endpoint)</option>
@@ -588,6 +619,7 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
                     <option value="openai-chat">openai-chat (/chat/completions)</option>
                     <option value="openai-responses">openai-responses (/responses)</option>
                     <option value="anthropic-messages">anthropic-messages (/messages)</option>
+                    {!HTTP_PROTOCOLS.has(protocol) && <option value={protocol}>{protocol}</option>}
                   </select>
                 </label>
 
@@ -624,8 +656,9 @@ export function AiSetupCard({ mode, initialStatus, onCompleted, onDismissed }: A
                 onChange={(e) => {
                   const nextKind = e.target.value as SetupAiBackendKindDto;
                   setBackendKind(nextKind);
-                  if (nextKind === 'pi-rpc') setCommand('pi');
-                  else if (nextKind === 'codex' || nextKind === 'grok' || nextKind === 'dsh') setCommand(nextKind);
+                  setCommand(nextKind === 'pi-rpc' ? 'pi' : nextKind === 'acp' ? '' : nextKind);
+                  setArgsText('');
+                  setTestResult(null);
                 }}
               >
                 <option value="pi-rpc">pi-rpc (pi --mode rpc)</option>

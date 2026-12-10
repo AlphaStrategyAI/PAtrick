@@ -8,6 +8,7 @@ import { SetupOnboardingBanner } from '../../apps/web/src/components/SetupOnboar
 import { LocaleProvider } from '../../apps/web/src/i18n/LocaleProvider.js';
 
 vi.mock('../../apps/web/src/api/query.js', () => ({
+  useScopedSnapshot: () => ({ data: undefined }),
   useService: () => ({
     scope: { account_id: 'owner', data_domain: 'personal' },
     api: {

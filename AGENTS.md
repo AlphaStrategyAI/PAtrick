@@ -91,6 +91,7 @@ npm run test:t00                  # T00 锁定设计输入与 registered-mac 合
 npm run test:unit                 # Vitest 单元测试
 npm run test:contract             # 协议契约测试
 npm run test:integration          # 集成与端到端测试
+npm run test:settings:e2e         # 构建工作台并用 Chromium 验证设置和实际运行效果
 npm run test:recovery             # 恢复与隔离门禁测试
 node scripts/doctor.mjs --json    # 只读环境健康自检
 ```

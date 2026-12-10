@@ -98,10 +98,11 @@ export function createLocalWorkspaceSettings(options: {
     if (startupRoot !== undefined) throw new ApiError(409, 'CONFLICT', { reason: 'directory_managed_by_startup' });
     try {
       const selected = directory === null ? null : selectDirectory(directory);
-      if (selected === null && defaultRoot === defaultPath) createDefaultDirectory(defaultPath);
+      const targetRoot = selected ?? resolveDefaultDirectory(defaultPath, dataRoot);
+      if (selected === null && targetRoot === defaultPath) createDefaultDirectory(defaultPath);
       const stamp = now().toISOString();
       workspace.switchDirectory(selected ?? defaultDirectory, {
-        realDirectory: selected ?? defaultRoot,
+        realDirectory: targetRoot,
         persist: () => {
           if (selected === null) {
             db.prepare('DELETE FROM local_runtime_settings WHERE setting_key = ?').run(SETTING_KEY);

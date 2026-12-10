@@ -9,6 +9,7 @@ import { AiSetupCard } from '../../components/AiSetupCard.js';
 import { useLocale } from '../../i18n/LocaleProvider.js';
 import { formatDate, type MessageKey } from '../../i18n/locale.js';
 import { FeishuSetup } from './FeishuSetup.js';
+import { GithubDeliverySettings } from './GithubDeliverySettings.js';
 import { SettingsChangeWizard } from './SettingsChangeWizard.js';
 
 const effectKeys: Record<string, MessageKey> = {
@@ -16,6 +17,7 @@ const effectKeys: Record<string, MessageKey> = {
   vault_connection: 'settings.connectVault', feishu_mode: 'settings.enableFeishu',
   feishu_draining: 'settings.feishuDraining', feishu_disabled: 'settings.feishuDisabled',
   feishu_rebind: 'settings.feishuRebind', feishu_credential: 'settings.feishuRotate',
+  delivery_target: 'settings.githubDelivery', delivery_target_disable: 'settings.githubDisable',
 };
 const operationKeys: Record<string, MessageKey> = {
   configure_source: 'settings.configureSource', connect_vault: 'settings.connectVault', change_vault: 'settings.changeVault',
@@ -54,6 +56,8 @@ export function SettingsGroup({ group }: { group: string }) {
   const settings = useScopedSnapshot('getSettings', {}, settingsDashboardSchema.parse);
   const snapshot = settings.data;
   const current = snapshot?.data.groups.find((entry) => entry.id === group);
+  const delivery = current?.operations.find((entry) => entry.operation === 'configure_github_delivery')?.targets[0];
+  const disableDelivery = current?.operations.find((entry) => entry.operation === 'disable_github_delivery')?.targets[0];
   const [records, setRecords] = useState<Array<{ target: string; observed: string }>>();
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string>();
@@ -77,12 +81,15 @@ export function SettingsGroup({ group }: { group: string }) {
     {snapshot && current && <>
       {group === 'execution' && <AiSetupCard key={JSON.stringify(snapshot.scope)} mode="settings" onCompleted={() => { void settings.refetch(); }} />}
       {group === 'interaction' && <FeishuSetup key={JSON.stringify(snapshot.scope)} onChanged={() => { void settings.refetch(); }} />}
+      {delivery && <GithubDeliverySettings key={JSON.stringify([snapshot.scope, delivery.target, delivery.revision])}
+        target={delivery} disableTarget={disableDelivery} onChanged={() => { void settings.refetch(); }} />}
       <ul>
-        {current.operations.map(({ operation, registered, kind, targets }) => <li key={operation}>
+        {current.operations.filter(({ operation }) => !['configure_github_delivery', 'disable_github_delivery'].includes(operation))
+          .map(({ operation, registered, kind, targets }) => <li key={operation}>
           {t(operationKeys[operation] ?? 'status.unknown')}: {t(registered ? 'settings.registered' : 'settings.notConfigured')}
           {operation === 'set_connectivity_targets' && registered && targets[0] &&
             <ConnectivityTargets target={targets[0]} onChanged={() => { void settings.refetch(); }} />}
-          {operation !== 'set_connectivity_targets' && registered && kind === 'change' && targets.length > 0 &&
+          {group !== 'materials' && operation !== 'set_connectivity_targets' && registered && kind === 'change' && targets.length > 0 &&
             <SettingsChangeWizard operation={operation} targets={targets}
               entryLabel={operationKeys[operation] ?? 'status.unknown'} onChanged={() => { void settings.refetch(); }} />}
           {registered && kind === 'inspect' && <button type="button" disabled={checking}
@@ -97,6 +104,15 @@ export function SettingsGroup({ group }: { group: string }) {
       <ChangeReceipt />
     </>}
   </section>;
+}
+
+function groupForChange(operation: string) {
+  if (operation.includes('vault') || operation.includes('work_directory')) return 'materials';
+  if (operation.includes('source')) return 'collection';
+  if (['set_connectivity_targets', 'repair_network', 'reconcile_network', 'start_backup', 'start_restore',
+    'readback_recovery_backup', 'readback_recovery_drill', 'configure_github_delivery', 'disable_github_delivery']
+    .includes(operation)) return 'operation';
+  return 'interaction';
 }
 
 export function ChangeReceipt({ system = false }: { system?: boolean }) {
@@ -128,8 +144,7 @@ export function ChangeReceipt({ system = false }: { system?: boolean }) {
       {receipt.operation === 'repair_network' && !receipt.verified && (receipt.phase !== 'observed' ||
         receipt.effects.some(({ item }) => ['network:unresolved', 'network:in_progress', 'network:repaired'].includes(item))) &&
         <NetworkRecovery changeId={id} onChanged={() => { void result.refetch(); }} />}
-      {system ? <Link to={`/settings/${receipt.operation.includes('vault') ? 'materials'
-        : ['repair_network', 'inspect_host', 'start_backup', 'start_restore'].includes(receipt.operation) ? 'operation' : 'interaction'}?change=${id}`}>{t('nav.settings')}</Link>
+      {system ? <Link to={`/settings/${groupForChange(receipt.operation)}?change=${id}`}>{t('nav.settings')}</Link>
         : <Link to={`/system?change=${id}`}>{t('nav.system')}</Link>}
     </>}
   </section>;

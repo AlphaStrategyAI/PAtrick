@@ -1,7 +1,7 @@
 ---
 title: "文件真源 Markdown 工作区与三路 Diff"
 category: concepts
-updated: 2026-12-09
+updated: 2026-12-10
 sources:
   - packages/storage/src/markdown-store.ts
   - apps/service/src/routes/workspace-docs.ts
@@ -13,6 +13,7 @@ sources:
   - apps/web/src/components/ThreeWayDiffViewer.tsx
   - tests/unit/markdown-store.test.ts
   - tests/integration/workspace-docs.test.ts
+  - tests/e2e/settings-markdown-workspace.spec.ts
 tags: [markdown, workspace, fts5, 3-way-diff, file-first]
 ---
 
@@ -21,6 +22,8 @@ tags: [markdown, workspace, fts5, 3-way-diff, file-first]
 活动目录中的 `.md` 原稿是权威真源。SQLite 中的 `workspace_docs` 与 `docs_fts` 保存派生的全文索引和元数据。外部编辑器可以直接编辑同一批文件。
 
 默认目录为 `<dataDir>/workspace/`。本机「设置 → 工作资料区 → Markdown 保存目录」接受已存在的绝对路径。配置与新根路径的索引在一次 SQLite 事务中更新。提交后切换监听，原稿留在原处。启动参数或 `PATRICK_WORKSPACE_DIR` 可指定受启动配置管理的目录。自定义目录暂时失联时，工作区返回不可用，用户仍可在设置页恢复默认目录或重新选择。
+
+恢复默认目录时重新检查默认路径的解析结果与数据目录的边界，使用恢复动作当时的目录身份。
 
 ## 1. 统一目录拓扑（`WORKSPACE_STANDARD_DIRS`）
 

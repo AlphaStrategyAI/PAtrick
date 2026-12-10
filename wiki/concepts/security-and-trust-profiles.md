@@ -1,10 +1,12 @@
 ---
 title: "安全、信任边界与无虚拟机门禁"
 category: concepts
-updated: 2026-12-09
+updated: 2026-12-10
 sources:
   - apps/service/src/auth.ts
   - apps/service/src/routes/setup.ts
+  - apps/service/src/settings/builtin.ts
+  - packages/integrations/vault/connection.ts
   - apps/service/src/routes/http.ts
   - packages/host/src/connector-credentials.ts
   - deploy/lib/deployment-templates.mjs
@@ -38,6 +40,8 @@ PAtrick 将**安全默认模式（`hardened`）**与**本机托管回环模式�
 
 - Markdown 工作区与安装器均使用 `realpathSync` 做目录前缀验证，拒绝符号链接跳出目标目录与 `..` 路径逃逸。
 - 本机目录设置写操作校验 Origin 和所有者权限。服务检查路径、读写权限和运行时目录身份。
+- 更换 Vault 位置使用可信设置变更。候选目录的物理身份、已登记编辑设备和配置版本参与核验，应用前重验，旧目录原稿保留。
+- Vault 发布和草稿保存期间保留原目录绑定。换址时为尚未收录的编辑记录冲突，避免新位置的文件完成旧编辑。
 - 外部进程（`local-cli.ts`、`acp-rpc.ts`、`install-deps.mjs`、`build-macos-app.mjs`、`patrick-cli.mjs`）统一采用参数数组调用，禁止 `shell: true` 拼接用户输入。
 
 ## 4. 彻底去除虚拟机与容器的准入门禁

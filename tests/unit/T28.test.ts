@@ -253,7 +253,9 @@ it('ties the documented Settings limits to the current operation and UI entry po
   expect(builtin).not.toContain('inspect_executor:');
   expect(builtin).not.toContain('inspect_host:');
   const preferences = read('apps/web/src/features/settings/AccountPreferences.tsx');
-  expect(preferences).toContain('changes: { mode, reduced_motion: reducedMotion, notifications, quiet_hours: quiet }');
+  for (const field of ['mode', 'reduced_motion', 'notifications', 'quiet_hours']) {
+    expect(preferences).toContain(`changes.${field} =`);
+  }
   expect(read('apps/web/src/features/settings/FeishuSetup.tsx')).toContain('disabled={busy || !transportAvailable}');
 });
 
