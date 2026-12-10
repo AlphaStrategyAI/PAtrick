@@ -4,6 +4,7 @@ category: operations
 updated: 2026-12-10
 sources:
   - deploy/lib/emitted-release.mjs
+  - scripts/build-runtime.mjs
   - eslint.config.js
   - tsconfig.json
   - tests/contract/T00.test.mjs
@@ -33,6 +34,7 @@ tags: [invariants, guardrails, nodejs26, typescript, eslint]
 
 Darwin 发布候选归档包含执行器辅助材料时，归档校验器核对整套文件的路径、角色与摘要，并核实清单中的工具入口对应已登记文件。
 校验器静态读取归档中构建生成的模块引用，从共用入口核对各分片的可达性，并验证静态及字面量动态引用指向已登记的文件。
+Darwin 运行时归档使用 YAML 库的 ESM 入口，使归档中的解析器可直接被 Node 的 ESM 加载器导入。
 
 ## 2. 运行时与语言红线（Node 26 + ESM + SQLite + ESLint 10）
 
