@@ -97,7 +97,7 @@ describe('Phase 1 one-click installation, CLI, packager, and auto port fallback'
     const version = spawnSync(join(binDir, 'patrick'), ['--version'], { env, encoding: 'utf8', timeout: 10_000 });
     expect(version.status, version.stderr).toBe(0);
     expect(version.stdout).toContain('patrick ');
-  });
+  }, 45_000); // Two 15s installs and a 10s version check, plus fixture I/O.
 
   test('help, --dry-run and --no-modify-path do not write any sandbox shell rc file', () => {
     const { sandbox, home, installDir, dataDir, binDir, env, run } = installerSandbox();

@@ -81,10 +81,17 @@ closure.set('node_modules/bindings/bindings.js', 'runtime-package-code');
 closure.set('node_modules/file-uri-to-path/index.js', 'runtime-package-code');
 closure.set(addon, 'native-addon');
 const fixed = new Map([...closure, ...entries.map(path => [path, 'runtime-entry']), ['migrations/manifest.json', 'storage-migration-manifest'], ['web/index.html', 'web-entry']]);
+const harnessManifestPath = 'harness/manifest.json';
+const harnessToolEntries = ['patrick-bridge.ts', 'patrick-judgment.ts', 'patrick-memory.ts'];
+const harnessRoles = new Map([
+  [harnessManifestPath, 'executor-harness-manifest'],
+  ...['mcp-server.ts', ...harnessToolEntries].map(name => ['harness/' + name, 'executor-harness-file']),
+]);
 function role(path, profile) {
   if (profile === nativeProfile && path === directoryPath) return directoryRole;
   if (completeProfile(profile) && deploymentRole(path)) return deploymentRole(path);
   if (fixed.has(path)) return fixed.get(path);
+  if (harnessRoles.has(path)) return harnessRoles.get(path);
   if (/^runtime\/chunk-[A-Z0-9]+\.mjs$/.test(path)) return 'runtime-shared-chunk';
   if (/^migrations\/\d{4}_[a-z0-9_]+\.sql$/.test(path)) return 'storage-migration';
   if (/^web\/(?:assets\/[A-Za-z0-9_.-]+\.(?:js|css|woff2?)|fonts\/[A-Za-z0-9_./-]+\.(?:woff2?|txt))$/.test(path)) return 'web-asset';
@@ -111,6 +118,16 @@ function materialGraph(files, rows) {
   check(Array.isArray(migrations) && migrations.length > 0 && migrations.length <= 128, 'invalid migration manifest');
   migrations.forEach(row => shape(row, 'file sha256', 'migration'));
   equal(migrations, byRole('storage-migration').map(r => ({ file: r.path.slice('migrations/'.length), sha256: r.sha256 })), 'migration manifest mismatch');
+  // Older inventories predate harness staging. An inventory with harness files must contain the full bundle.
+  const harnessPaths = rows.filter(row => row.path.startsWith('harness/')).map(row => row.path).sort();
+  if (harnessPaths.length) {
+    equal(harnessPaths, [...harnessRoles.keys()].sort(), 'executor harness closure mismatch');
+    const manifest = json(files.get(harnessManifestPath));
+    check(manifest?.name === 'patrick-harness' && manifest.schemaVersion === 1 && Array.isArray(manifest.tools) &&
+      manifest.tools.length === harnessToolEntries.length && manifest.tools.every(tool => typeof tool?.entry === 'string'),
+    'invalid executor harness manifest');
+    equal(manifest.tools.map(tool => tool.entry).sort(), harnessToolEntries, 'executor harness manifest mismatch');
+  }
   const refs = [...files.get('web/index.html').toString('utf8').matchAll(/\b(?:src|href)\s*=\s*["']([^"']+)["']/gi)].map(m => m[1]);
   check(refs.some(p => p.endsWith('.js')) && refs.some(p => p.endsWith('.css')) &&
     refs.every(p => /^\/assets\/[A-Za-z0-9_.-]+$/.test(p) && files.has('web' + p)), 'web entry references missing assets');

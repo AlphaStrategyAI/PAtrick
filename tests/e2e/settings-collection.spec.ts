@@ -128,7 +128,7 @@ async function stage(page: Page, token: string) {
 
 async function openGithub(page: Page, repo: string, path: string) {
   const type = page.getByLabel('Source type');
-  expect(await type.locator('option').evaluateAll((items) => items.map((item) => item.getAttribute('value'))))
+  await expect.poll(() => type.locator('option').evaluateAll((items) => items.map((item) => item.getAttribute('value'))))
     .toEqual(['rss', 'webpage', 'github', 'directory']);
   await type.selectOption('github');
   await expect(page.getByLabel('Branch')).toHaveValue('main');

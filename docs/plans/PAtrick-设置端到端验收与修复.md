@@ -62,3 +62,7 @@
 | Vault 并发和受控恢复 | [vault-relocation.test.ts](../../tests/integration/vault-relocation.test.ts)、[vault-edit-relocation.test.ts](../../tests/integration/vault-edit-relocation.test.ts)、[恢复套件](../../tests/recovery) | 文件身份、并发写回、历史索引、错误重试、受控备份、恢复和网络修复回执 |
 
 本机用真实 Codex、Grok 和 DSH 运行版本探针，并向公开 GitHub 测试仓库核对 REST 路径。模型推理、飞书与 GitHub 写入使用受控协议环境。受控设备的网络动作和恢复入口通过登记设备测试配置验证。
+
+远程首轮验收中，Linux 的 GitHub 仓库根目录用例在表单载入前读取了选项。断言改为等待预期选项齐全，随后重复运行仓库根目录用例 12 次。macOS 的安装幂等用例包含两次实际安装和一次版本读取，用例时限覆盖三个子进程各自的时限。
+
+Darwin 发布候选构建已收录执行器辅助材料，归档校验器此前拒绝其清单路径。校验器现在登记整个文件集合，并核对文件角色、摘要及清单入口。测试覆盖两个 macOS 架构的签名候选验证、解包和异常归档拒绝。
